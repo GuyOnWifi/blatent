@@ -100,8 +100,16 @@ fun FriendsScreen(nav: NavHostController) {
         searchFailed = false
         delay(300)
         val outcome = FriendsRepository.search(query)
-        results = outcome.getOrDefault(emptyList())
-        searchFailed = outcome.isFailure
+        // search_people only answers with people you've never added, so a friend
+        // you type by name came back as "No one found". Fold the graph we already
+        // hold in by hand: friends, incoming and sent all match the same query.
+        val q = query.trim().removePrefix("@").lowercase()
+        val known = FriendsRepository.state.value.let { it.friends + it.incoming + it.sent }
+            .filter { p ->
+                p.handle.lowercase().contains(q) || p.displayName.lowercase().contains(q)
+            }
+        results = (outcome.getOrDefault(emptyList()) + known).distinctBy { it.id }
+        searchFailed = outcome.isFailure && results.isEmpty()
         searching = false
     }
 

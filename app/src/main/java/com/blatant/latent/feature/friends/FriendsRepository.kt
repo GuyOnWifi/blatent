@@ -1,6 +1,7 @@
 package com.blatant.latent.feature.friends
 
 import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.data.remote.withNetworkTimeout
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
@@ -207,7 +208,11 @@ object FriendsRepository {
     }
 
     private suspend fun rpcList(name: String, args: JsonObject = buildJsonObject {}): List<Person> =
-        Supabase.client.postgrest.rpc(name, args).decodeList<JsonObject>().mapNotNull { it.toPerson() }
+        // Ceiling every call: a hanging socket used to leave the friends page on
+        // "Loading…" for the OS timeout (~35s) with no way to say what went wrong.
+        withNetworkTimeout {
+            Supabase.client.postgrest.rpc(name, args).decodeList<JsonObject>().mapNotNull { it.toPerson() }
+        }
 
     private fun JsonObject.toPerson(): Person? {
         val id = str("id") ?: return null

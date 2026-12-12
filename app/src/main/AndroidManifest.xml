@@ -57,12 +57,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- latent://welcome reopens the onboarding flow (QA, and a stable link). -->
+            <!-- latent://welcome reopens the onboarding flow (QA, and a stable link);
+                 latent://record is what the daily reminder notification points at, so
+                 tapping it opens the camera instead of landing on Home. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="latent" android:host="welcome" />
+                <data android:scheme="latent" android:host="record" />
             </intent-filter>
             <!-- Mirrors iOS's applinks:trylatent.co. Verification needs
                  https://trylatent.co/.well-known/assetlinks.json with the release

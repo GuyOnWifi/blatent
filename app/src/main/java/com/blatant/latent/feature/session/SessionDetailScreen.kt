@@ -299,7 +299,9 @@ private fun CommentRow(c: FeedComment) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "@${c.authorHandle}",
+                    // RLS hides a stranger's profile row, so an embedded author can
+                    // arrive empty. Say "Someone" rather than a bare "@".
+                    if (c.authorHandle.isBlank()) "Someone" else "@${c.authorHandle}",
                     style = LatentTypography.sans.copy(fontSize = 13.sp),
                     color = LatentColors.Text3,
                     modifier = Modifier.weight(1f),

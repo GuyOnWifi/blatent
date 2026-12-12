@@ -16,10 +16,18 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        com.blatant.latent.ui.DeepLinks.submit(intent?.dataString)
         setContent {
             LatentTheme {
                 LatentRoot()
             }
         }
+    }
+
+    /** A notification tap while we're already running: the graph never sees it. */
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        com.blatant.latent.ui.DeepLinks.submit(intent.dataString)
     }
 }

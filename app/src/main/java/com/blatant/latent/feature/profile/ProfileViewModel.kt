@@ -62,7 +62,14 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ProfileUi(handle == null, handle ?: ""))
 
     init {
-        if (handle == null) viewModelScope.launch { refreshMe() }
+        if (handle == null) {
+            // Re-hydrate whenever the signed-in account changes: signing back in
+            // used to leave the header blank until a cold start, because this ran
+            // exactly once, at construction.
+            viewModelScope.launch {
+                Supabase.userId.collect { if (it != null) refreshMe() }
+            }
+        }
     }
 
     private fun mine() = combine(

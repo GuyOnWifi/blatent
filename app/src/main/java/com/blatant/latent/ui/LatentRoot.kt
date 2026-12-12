@@ -101,6 +101,27 @@ fun LatentRoot() {
     val route = backStack?.destination?.route
     AuthSheetHost()
 
+    // A notification tapped while we're open (single-top activity) leaves its URI
+    // here; navigate to it the same way a cold start would.
+    LaunchedEffect(Unit) {
+        DeepLinks.pending.collect { uri ->
+            if (uri == null) return@collect
+            when {
+                uri.startsWith("latent://record") -> {
+                    DeepLinks.take()
+                    nav.navigate(Routes.RECORD) {
+                        popUpTo(Routes.HOME) { saveState = true }
+                        launchSingleTop = true
+                    }
+                }
+                uri.startsWith("latent://welcome") -> {
+                    DeepLinks.take()
+                    nav.navigate(Routes.WELCOME) { launchSingleTop = true }
+                }
+            }
+        }
+    }
+
     // Back after 30+ days away: ask once why. The gap is measured between app opens.
     var surveyOpen by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -168,7 +189,12 @@ fun LatentRoot() {
                 },
             ) {
                 composable(Routes.HOME) { HomeScreen(nav) }
-                composable(Routes.RECORD) { RecordScreen(nav, bottomInset = barInset) }
+                // latent://record is the reminder notification's target: it must open
+                // the camera, not the home screen.
+                composable(
+                    Routes.RECORD,
+                    deepLinks = listOf(navDeepLink { uriPattern = "latent://record" }),
+                ) { RecordScreen(nav, bottomInset = barInset) }
                 composable(Routes.PROFILE) { ProfileScreen(nav, handle = null) }
                 composable(Routes.FRIEND) { entry ->
                     ProfileScreen(nav, handle = entry.arguments?.getString("handle"))

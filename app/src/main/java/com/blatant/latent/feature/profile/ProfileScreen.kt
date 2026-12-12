@@ -72,6 +72,7 @@ import com.blatant.latent.core.LatentColors
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.formatDuration
+import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.friends.FriendsRepository
 import com.blatant.latent.feature.friends.Standing
 import com.blatant.latent.ui.Routes
@@ -328,9 +329,14 @@ private fun Header(
                 onDismissRequest = { menu = false },
                 containerColor = LatentColors.Control,
             ) {
-                if (isMe) MenuRow("Edit profile") { menu = false; onEdit() }
+                // Signed out, there is no profile to edit and no session to end.
+                // Offering both made the menu lie about what was possible.
+                val signedIn = rememberSignedIn()
+                if (isMe && signedIn == true) MenuRow("Edit profile") { menu = false; onEdit() }
                 MenuRow("Settings") { menu = false; onSettings() }
-                if (Supabase.enabled) MenuRow("Sign out", destructive = true) { menu = false; onSignOut() }
+                if (Supabase.enabled && signedIn == true) {
+                    MenuRow("Sign out", destructive = true) { menu = false; onSignOut() }
+                }
             }
         }
     }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -107,6 +108,7 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -222,6 +224,9 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        // A 48dp minimum: at 2dp padding these rows measured ~26dp
+                        // and adjacent options were easy to mis-tap.
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .selectable(
                             selected = privacy == p,
@@ -1064,7 +1069,18 @@ private fun DeletedPane() {
                         style = SubtitleStyle, color = LatentColors.Text3,
                     )
                 }
-                TextButton(onClick = { scope.launch { repo.restore(s.id) } }) { Text("Restore", color = LatentColors.Accent) }
+                TextButton(onClick = {
+                    scope.launch {
+                        repo.restore(s.id)
+                        // Restoring the post used to leave its tag missing from the
+                        // picker, so the profile filtered by a tag it couldn't show.
+                        val t = s.tag?.takeIf { it.isNotBlank() }
+                        if (t != null) {
+                            val current = Prefs.tags.first()
+                            if (t !in current) Prefs.setTags(current + t)
+                        }
+                    }
+                }) { Text("Restore", color = LatentColors.Accent) }
             }
         }
         Spacer(Modifier.height(24.dp))

@@ -22,6 +22,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CancellationException
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -304,7 +306,19 @@ class SocialRepository(private val db: AppDatabase) {
                 commentCount = row.commentCount,
                 sharedAtSec = row.sharedAtSec,
             ),
-            author = FriendProfile(id = "me", handle = "you", displayName = "You"),
+            // Your own post wears your real name when we have the profile cached;
+            // "You / @you" was a placeholder leaking into the detail header.
+            author = runCatching {
+                val rows = withContext(Dispatchers.IO) { db.profileDao().observeAll().first() }
+                rows.firstOrNull { it.id == "me" }
+            }.getOrNull()?.let { me ->
+                FriendProfile(
+                    id = me.id,
+                    handle = me.handle,
+                    displayName = me.displayName.ifBlank { "You" },
+                    avatarUrl = me.avatarUrl,
+                )
+            } ?: FriendProfile(id = "me", handle = "you", displayName = "You"),
             kudosUsers = emptyList(),
         )
     }

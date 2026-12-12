@@ -35,7 +35,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +50,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -66,6 +66,7 @@ import com.blatant.latent.feature.home.Avatar
 import com.blatant.latent.feature.home.SessionCard
 import com.blatant.latent.feature.home.relativeTime
 import com.blatant.latent.ui.Routes
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -76,8 +77,14 @@ import java.io.File
 @Composable
 fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
     val repo = SocialRepository.shared
-    val item by remember(sessionId) { repo.feedItem(sessionId) }.collectAsState(initial = null)
-    val comments by remember(sessionId) { repo.comments(sessionId) }.collectAsState(initial = emptyList())
+    // Boxed so "still looking" (nothing emitted yet) is not the same thing as
+    // "gone" (the flow answered null). Both used to read as null, which left a
+    // deleted or private session spinning on "Finding this session…" forever.
+    val found by remember(sessionId) { repo.feedItem(sessionId) }
+        .collectAsStateWithLifecycle(initialValue = null)
+    // loading / failed / empty are three different answers: only "empty" gets the copy
+    val comments by remember(sessionId) { repo.comments(sessionId) }
+        .collectAsStateWithLifecycle(initialValue = null)
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val signedIn = rememberSignedIn() == true
@@ -96,14 +103,22 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
         )
         LazyColumn(Modifier.weight(1f), state = listState) {
             item(key = "card") {
-                when (val it = item) {
-                    null -> Text(
+                val box = found
+                when {
+                    box == null || !box.loaded -> Text(
                         "Finding this session…",
                         style = LatentTypography.mono,
                         color = LatentColors.Text3,
                         modifier = Modifier.padding(24.dp),
                     )
-                    else -> DetailCard(it, onComments = {
+                    box.item == null -> Text(
+                        if (box.failed) "Couldn't reach Latent just now."
+                        else "This session isn't available. It may have been deleted.",
+                        style = LatentTypography.sans,
+                        color = LatentColors.Text2,
+                        modifier = Modifier.padding(24.dp),
+                    )
+                    else -> DetailCard(box.item, onComments = {
                         scope.launch { listState.animateScrollToItem(1) }
                     })
                 }
@@ -116,27 +131,32 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                     modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 8.dp),
                 )
             }
-            if (comments.isEmpty()) {
+            val loaded = comments?.items
+            if (comments?.loaded == true && loaded?.isEmpty() == true) {
                 item(key = "no-comments") {
                     Text(
                         if (signedIn) "No comments yet. Say something kind."
                         else "Comments appear here once you sign in.",
                         style = LatentTypography.sans.copy(fontSize = 14.sp),
-                        color = LatentColors.Text3,
+                        // Readable body copy: Text3 is ~3.6:1 on Ink.
+                        color = LatentColors.Text2,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
                 }
             }
-            items(comments, key = { it.id }) { CommentRow(it) }
+            items(loaded.orEmpty(), key = { it.id }) { CommentRow(it) }
             item { Spacer(Modifier.height(16.dp)) }
         }
         CommentInput(
             enabled = signedIn,
             onSignIn = { AuthPrompt.show() },
-            onSend = { body -> scope.launch { repo.addComment(sessionId, body) } },
+            onSend = { body -> repo.addComment(sessionId, body) },
         )
     }
 }
+
+/** Present whether or not the fetch found anything; see the note in [SessionDetailScreen]. */
+private class Found(val item: FeedItem?)
 
 @Composable
 private fun TopBar(onBack: () -> Unit, onShare: () -> Unit) {
@@ -248,12 +268,20 @@ private fun CommentRow(c: FeedComment) {
 }
 
 @Composable
-private fun CommentInput(enabled: Boolean, onSignIn: () -> Unit, onSend: (String) -> Unit) {
+private fun CommentInput(enabled: Boolean, onSignIn: () -> Unit, onSend: suspend (String) -> Boolean) {
     var text by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val send = {
-        if (text.isNotBlank()) {
-            onSend(text)
-            text = ""
+        if (text.isNotBlank() && !sending) {
+            val body = text
+            sending = true
+            scope.launch {
+                // Only clear the draft once the server has the comment. It used to
+                // clear first, so a failed send silently ate what you wrote.
+                if (onSend(body)) text = ""
+                sending = false
+            }
         }
     }
     Row(
@@ -275,7 +303,9 @@ private fun CommentInput(enabled: Boolean, onSignIn: () -> Unit, onSend: (String
                 Text(
                     if (enabled) "Add a comment…" else "Sign in to comment",
                     style = LatentTypography.sans,
-                    color = LatentColors.Text3,
+                    // On Control, Text3 is only 3.0:1 — this hint is the only label
+                    // the field has.
+                    color = LatentColors.Text2,
                 )
             }
             BasicTextField(
@@ -291,7 +321,7 @@ private fun CommentInput(enabled: Boolean, onSignIn: () -> Unit, onSend: (String
             )
         }
         Spacer(Modifier.width(10.dp))
-        val ready = enabled && text.isNotBlank()
+        val ready = enabled && text.isNotBlank() && !sending
         Box(
             Modifier
                 .size(44.dp)

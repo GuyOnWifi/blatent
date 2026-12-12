@@ -34,6 +34,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import androidx.compose.runtime.LaunchedEffect
+import com.blatant.latent.data.Prefs
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,7 +114,12 @@ private val Pages = listOf(
  */
 @Composable
 fun OnboardingScreen(nav: NavHostController) {
-    fun start() = nav.navigate(Routes.RECORD) { popUpTo(Routes.HOME) }
+    // Land on Home with Record on top, whether welcome was the first screen or a deep-link replay.
+    fun start() {
+        nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
+        nav.navigate(Routes.RECORD) { launchSingleTop = true }
+    }
+    LaunchedEffect(Unit) { Prefs.setWelcomeSeen() }
 
     val pager = rememberPagerState { Pages.size + 1 }
     val scope = rememberCoroutineScope()
@@ -318,8 +326,16 @@ private fun TourPage(page: WelcomePage, active: Boolean, load: Boolean, isLast: 
         if (isLast) {
             Column(Modifier.widthIn(max = 460.dp).padding(horizontal = 28.dp)) {
                 Spacer(Modifier.height(20.dp))
+                Text(
+                    stringResource(R.string.prompt_first_session),
+                    style = LatentTypography.sans.copy(fontSize = 14.sp),
+                    color = LatentColors.Text2,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                )
                 ButterButton("Start your first session", onStart)
-                if (Supabase.enabled) {
+                // Once you're signed in the account card has nothing left to offer.
+                if (Supabase.enabled && com.blatant.latent.feature.auth.rememberSignedIn() == false) {
                     Spacer(Modifier.height(20.dp))
                     SignInCard(onSkip = onStart)
                 }

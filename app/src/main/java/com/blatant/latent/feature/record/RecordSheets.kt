@@ -233,7 +233,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             .background(if (selected) LatentColors.Accent else LatentColors.Surface)
             .border(1.dp, if (selected) Color.Transparent else LatentColors.Border, CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 11.dp),
     ) {
         Text(
             label,

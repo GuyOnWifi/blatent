@@ -2,7 +2,6 @@ package com.blatant.latent.data
 
 import com.blatant.latent.data.local.AppDatabase
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -16,6 +15,25 @@ import java.time.ZoneId
  * they take whatever sessions you hand them, so a friend's profile fetched from
  * Supabase gets the exact same math as yours.
  */
+/**
+ * How tags relate, from Settings → Tags. [parents] maps a subtag to the tag it sits
+ * inside; [outsideAllTime] holds the top-level tags whose time is left out of All time.
+ */
+data class TagRules(
+    val parents: Map<String, String> = emptyMap(),
+    val outsideAllTime: Set<String> = emptySet(),
+) {
+    /** A subtag follows its parent's "Counts toward All time" setting. */
+    fun countsTowardAllTime(tag: String?): Boolean {
+        if (tag == null) return true
+        return (parents[tag] ?: tag) !in outsideAllTime
+    }
+
+    /** A post is in [tag] when it carries it, or carries one of its subtags. */
+    fun isIn(sessionTag: String?, tag: String): Boolean =
+        sessionTag != null && (sessionTag == tag || parents[sessionTag] == tag)
+}
+
 class StatsRepository(private val db: AppDatabase) {
 
     fun totalBetween(from: Long, to: Long): Flow<Long> =
@@ -26,28 +44,13 @@ class StatsRepository(private val db: AppDatabase) {
 
     fun totalSince(from: Long): Flow<Long> = db.sessionDao().totalSince(from)
 
-    /** Seconds per day-of-month for a month: feeds the heatmap. */
-    fun monthHeatmap(year: Int, month: Int): Flow<Map<Int, Long>> =
-        db.sessionDao().observeAll().map { rows ->
-            val zone = ZoneId.systemDefault()
-            rows.filter {
-                val d = Instant.ofEpochSecond(it.startedAtSec).atZone(zone)
-                d.year == year && d.monthValue == month
-            }.groupBy {
-                Instant.ofEpochSecond(it.startedAtSec).atZone(zone).dayOfMonth
-            }.mapValues { (_, list) -> list.sumOf { it.durationSec } }
-        }
-
-    /** Seconds per weekday for a week starting [weekStart]: feeds the bar chart. */
-    fun weekdayBars(weekStart: LocalDate): Flow<List<Long>> =
-        db.sessionDao().observeAll().map { rows ->
-            val zone = ZoneId.systemDefault()
-            val days = (0..6).map { weekStart.plusDays(it.toLong()).atStartOfDay(zone).toEpochSecond() }
-            val ends = days.drop(1) + (weekStart.plusDays(7).atStartOfDay(zone).toEpochSecond())
-            days.zip(ends).map { (from, to) ->
-                rows.filter { it.startedAtSec in from until to }.sumOf { it.durationSec }
-            }
-        }
+    /**
+     * Seconds per day-of-month for a month: feeds the heatmap.
+     *
+     * Deliberately takes the same in-memory list the screen already has
+     * ([heatmapFor]) instead of a second Room query: the caller's list is
+     * already scoped to the signed-in account and the active tag filter.
+     */
 
     /** Hours split by tag inside a range: the leaderboard bars and "split by what you worked on". */
     fun tagSplits(sessions: List<Session>): Map<String, Long> =
@@ -88,6 +91,10 @@ class StatsRepository(private val db: AppDatabase) {
 
     /** Sum of every session: the "All time" number. */
     fun totalOf(sessions: List<Session>): Long = sessions.sumOf { it.durationSec }
+
+    /** "All time" with the tags that opted out left out. */
+    fun allTimeOf(sessions: List<Session>, rules: TagRules): Long =
+        sessions.filter { rules.countsTowardAllTime(it.tag) }.sumOf { it.durationSec }
 
     /** The single longest sitting: the "Longest" number. */
     fun longestSession(sessions: List<Session>): Long =

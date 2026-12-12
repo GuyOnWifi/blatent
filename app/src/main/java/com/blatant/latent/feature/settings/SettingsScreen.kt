@@ -2,6 +2,7 @@ package com.blatant.latent.feature.settings
 
 import android.content.Context
 import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -31,9 +34,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -58,6 +63,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,7 +72,18 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.navigation.NavHostController
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.R
+import com.blatant.latent.analytics.Analytics
+import com.blatant.latent.core.formatDuration
 import com.blatant.latent.data.Prefs
+import com.blatant.latent.data.Session
+import com.blatant.latent.data.SessionRepository
+import com.blatant.latent.data.TagRules
+import com.blatant.latent.data.local.AppDatabase
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import com.blatant.latent.core.EmojiPickerDialog
 import androidx.compose.material.icons.rounded.AddReaction
 import com.blatant.latent.data.Privacy
@@ -80,7 +98,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Settings has two drill-ins; they live here as panes rather than routes. */
-private enum class Pane { Main, BlockedApps, Tags }
+private enum class Pane { Main, BlockedApps, Tags, Deleted }
 
 @Composable
 fun SettingsScreen(nav: NavHostController) {
@@ -98,6 +116,7 @@ fun SettingsScreen(nav: NavHostController) {
                 Pane.Main -> "Settings"
                 Pane.BlockedApps -> "Blocked apps"
                 Pane.Tags -> "Tags"
+                Pane.Deleted -> "Recently deleted"
             },
             onBack = { if (pane == Pane.Main) nav.popBackStack() else pane = Pane.Main },
         )
@@ -105,6 +124,7 @@ fun SettingsScreen(nav: NavHostController) {
             Pane.Main -> MainPane(nav, onOpen = { pane = it })
             Pane.BlockedApps -> BlockedAppsPane()
             Pane.Tags -> TagsPane()
+            Pane.Deleted -> DeletedPane()
         }
     }
 }
@@ -175,6 +195,7 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
                 "${blocked.size} blocked · notifications off while recording",
         ) { onOpen(Pane.BlockedApps) }
         NavCard("Tags", tags.joinToString(" · ").ifEmpty { "No tags yet" }) { onOpen(Pane.Tags) }
+        NavCard("Recently deleted", "Posts from deleted tags stay for 30 days.") { onOpen(Pane.Deleted) }
 
         SectionLabel("SHARING")
         Card {
@@ -190,13 +211,19 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { scope.launch { Prefs.setDefaultPrivacy(p) } }
+                        .selectable(
+                            selected = privacy == p,
+                            role = Role.RadioButton,
+                            onClick = { scope.launch { Prefs.setDefaultPrivacy(p) } },
+                        )
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(
                         selected = privacy == p,
-                        onClick = { scope.launch { Prefs.setDefaultPrivacy(p) } },
+                        // the row owns the action; a second live target would make
+                        // TalkBack read this option twice
+                        onClick = null,
                         colors = RadioButtonDefaults.colors(
                             selectedColor = LatentColors.Accent,
                             unselectedColor = LatentColors.Text3,
@@ -212,6 +239,9 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
             notifications,
         ) { scope.launch { Prefs.setNotificationsOn(it) } }
 
+        SectionLabel("INVITE")
+        InviteCard()
+
         SectionLabel("ACCOUNT")
         AccountCard(nav)
 
@@ -224,6 +254,42 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+private const val INVITE_SLOTS = 5
+private const val INVITE_URL = "https://trylatent.co"
+
+/** "Invite friend 1 of 5": hands the invite line to the share sheet and counts it as sent. */
+@Composable
+private fun InviteCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sent by Prefs.invitesSent.collectAsState(initial = 0)
+    val next = (sent + 1).coerceAtMost(INVITE_SLOTS)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(LatentColors.Control)
+            .clickable {
+                val line = "${context.getString(R.string.invite_sender)}: come lock in with me on Latent. " +
+                    "Prop your phone up, hit record, and watch the hours stack up. $INVITE_URL"
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, line)
+                context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Analytics.capture("invite_shared", mapOf("surface" to "settings", "slot" to next))
+                scope.launch { Prefs.bumpInvitesSent() }
+            }
+            .padding(16.dp),
+    ) {
+        Text(
+            stringResource(R.string.invite_friend_n_of, next, INVITE_SLOTS),
+            style = LatentTypography.sansSemibold, color = LatentColors.Paper,
+        )
+        Text(
+            stringResource(R.string.invite_n_of_sent, sent.coerceAtMost(INVITE_SLOTS), INVITE_SLOTS),
+            style = SubtitleStyle, color = LatentColors.Text3,
+        )
     }
 }
 
@@ -254,7 +320,7 @@ private fun AccountCard(nav: NavHostController) {
                 PillButton("Sign out", busy) {
                     busy = true
                     scope.launch {
-                        runCatching { Supabase.client.auth.signOut() }
+                        com.blatant.latent.feature.auth.signOutAndClear()
                         busy = false
                     }
                 }
@@ -351,88 +417,194 @@ private suspend fun loadLauncherApps(context: Context): List<LauncherApp> = with
 
 // ─────────────────────────────── tags ───────────────────────────────
 
+/** posts + time for one tag, counting posts in its subtags too ("count in the tag you pick too"). */
+private data class TagTotals(val posts: Int, val seconds: Long)
+
+private fun totalsFor(tag: String, sessions: List<Session>, rules: TagRules): TagTotals {
+    val mine = sessions.filter { rules.isIn(it.tag, tag) }
+    return TagTotals(mine.size, mine.sumOf { it.durationSec })
+}
+
+private fun postsLabel(n: Int) = if (n == 1) "1 post" else "$n posts"
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TagsPane() {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tags by Prefs.tags.collectAsState(initial = emptyList())
     val emoji by Prefs.tagEmoji.collectAsState(initial = emptyMap())
+    val rules by Prefs.tagRules.collectAsState(initial = TagRules())
+    val archived by Prefs.tagsArchived.collectAsState(initial = emptyMap())
+    val repo = remember { SessionRepository(AppDatabase.instance) }
+    val sessions by repo.sessions.collectAsState(initial = emptyList())
+
     var editing by remember { mutableStateOf<String?>(null) } // null = closed, "" = new tag
     var draft by remember { mutableStateOf("") }
     var draftEmoji by remember { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf<String?>(null) }        // tag being moved: choosing the parent
+    var moveInto by remember { mutableStateOf<Pair<String, String>?>(null) } // (tag, parent): confirming
+    var deleting by remember { mutableStateOf<String?>(null) }
 
-    fun save(list: List<String>) = scope.launch { Prefs.setTags(list) }
-    fun remove(tag: String) = scope.launch {
-        Prefs.setTags(tags - tag)
-        Prefs.setTagEmoji(emoji - tag)
+    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+
+    fun archive(tag: String) {
+        val t = totalsFor(tag, sessions, rules)
+        val family = listOf(tag) + rules.parents.filterValues { it == tag }.keys
+        scope.launch {
+            val now = System.currentTimeMillis() / 1000
+            // one transaction: the list and the stamps can't disagree mid-tap
+            Prefs.editTags { st ->
+                st.copy(
+                    archived = st.archived + family.associateWith { now },
+                    tags = st.tags - family.toSet(),
+                )
+            }
+        }
+        toast(context.getString(R.string.tags_archived_toast, tag, postsLabel(t.posts), formatDuration(t.seconds)))
+    }
+
+    fun unarchive(tag: String) = scope.launch {
+        Prefs.editTags { st ->
+            val parent = st.parents[tag]
+            st.copy(
+                archived = st.archived - tag,
+                tags = if (tag in st.tags) st.tags else st.tags + tag,
+                // restored without its parent: it comes back as a top-level tag
+                parents = if (parent != null && parent !in st.tags) st.parents - tag else st.parents,
+            )
+        }
+    }
+
+    fun delete(tag: String) = scope.launch {
+        val ids = sessions.filter { it.tag == tag }.map { it.id }
+        if (ids.isNotEmpty()) repo.moveToRecentlyDeleted(ids)
+        Prefs.editTags { st ->
+            st.copy(
+                tags = st.tags - tag,
+                emoji = st.emoji - tag,
+                // its subtags step up to the top level; the flag only matters while a tag is top-level
+                parents = st.parents.filterKeys { it != tag }.filterValues { it != tag },
+                outsideAllTime = st.outsideAllTime - tag,
+            )
+        }
+    }
+
+    fun setCounts(tag: String, counts: Boolean) = scope.launch {
+        Prefs.editTags { st ->
+            st.copy(outsideAllTime = if (counts) st.outsideAllTime - tag else st.outsideAllTime + tag)
+        }
+    }
+
+    fun move(tag: String, parent: String) {
+        val before = rules.countsTowardAllTime(tag)
+        val after = (parent !in rules.outsideAllTime)
+        scope.launch { Prefs.editTags { st -> st.copy(parents = st.parents + (tag to parent)) } }
+        toast(
+            context.getString(
+                when {
+                    before == after -> R.string.tags_inside_same
+                    after -> R.string.tags_inside_counts
+                    else -> R.string.tags_inside_not_counts
+                },
+                tag, parent,
+            ),
+        )
     }
 
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             "Every session carries a tag. Tap one to rename it.",
             style = SubtitleStyle,
             color = LatentColors.Text3,
-            modifier = Modifier.padding(bottom = 14.dp),
+            modifier = Modifier.padding(bottom = 6.dp),
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            tags.forEach { tag ->
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(LatentColors.Control)
-                        .clickable { editing = tag; draft = tag; draftEmoji = emoji[tag] }
-                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val e = emoji[tag]
-                    if (e != null) {
-                        Text(e, fontSize = 15.sp)
-                    } else {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(com.blatant.latent.core.LatentTagPalette.forTag(tag)))
-                    }
-                    Spacer(Modifier.width(if (e != null) 6.dp else 8.dp))
-                    Text(tag, style = LatentTypography.sans, color = LatentColors.Paper)
-                    Spacer(Modifier.width(4.dp))
-                    Box(
-                        Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .clickable { remove(tag) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Close, "Remove $tag", tint = LatentColors.Text3, modifier = Modifier.size(14.dp))
-                    }
-                }
-            }
-            Row(
-                Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(LatentColors.Accent)
-                    .clickable { editing = ""; draft = ""; draftEmoji = null }
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Add, null, tint = LatentColors.OnAccent, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Add tag", style = LatentTypography.sansSemibold, color = LatentColors.OnAccent)
+        val topLevel = tags.filter { it !in rules.parents }
+        topLevel.forEach { tag ->
+            TagRow(
+                tag = tag, emoji = emoji[tag], totals = totalsFor(tag, sessions, rules),
+                subtag = false, counts = tag !in rules.outsideAllTime,
+                canMove = rules.parents.none { it.value == tag } && topLevel.any { it != tag },
+                onRename = { editing = tag; draft = tag; draftEmoji = emoji[tag] },
+                onCounts = { setCounts(tag, it) },
+                onMove = { moving = tag },
+                onUnnest = null,
+                onArchive = { archive(tag) },
+                onDelete = { if (sessions.any { it.tag == tag }) deleting = tag else delete(tag) },
+            )
+            tags.filter { rules.parents[it] == tag }.forEach { sub ->
+                TagRow(
+                    tag = sub, emoji = emoji[sub], totals = totalsFor(sub, sessions, rules),
+                    subtag = true, counts = tag !in rules.outsideAllTime,
+                    canMove = false,
+                    onRename = { editing = sub; draft = sub; draftEmoji = emoji[sub] },
+                    onCounts = {},
+                    onMove = {},
+                    onUnnest = { scope.launch { Prefs.editTags { st -> st.copy(parents = st.parents - sub) } } },
+                    onArchive = { archive(sub) },
+                    onDelete = { if (sessions.any { it.tag == sub }) deleting = sub else delete(sub) },
+                )
             }
         }
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(20.dp))
+                .background(LatentColors.Accent)
+                .clickable { editing = ""; draft = ""; draftEmoji = null }
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Add, null, tint = LatentColors.OnAccent, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Add tag", style = LatentTypography.sansSemibold, color = LatentColors.OnAccent)
+        }
+
+        if (archived.isNotEmpty()) {
+            SectionLabel(stringResource(R.string.tags_archived_section))
+            val fmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()) }
+            archived.entries.sortedByDescending { it.value }.forEach { (tag, at) ->
+                val t = totalsFor(tag, sessions, rules)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(LatentColors.Control)
+                        .padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(
+                                R.string.tags_archived_row,
+                                tag,
+                                Instant.ofEpochSecond(at).atZone(ZoneId.systemDefault()).format(fmt),
+                            ),
+                            style = LatentTypography.sansSemibold, color = LatentColors.Paper,
+                        )
+                        Text("${postsLabel(t.posts)} · ${formatDuration(t.seconds)}", style = SubtitleStyle, color = LatentColors.Text3)
+                    }
+                    TextButton(onClick = { unarchive(tag) }) { Text("Restore", color = LatentColors.Accent) }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
     }
 
+    // ---- rename / new
     val original = editing
     if (original != null) {
         // Commas are the storage delimiter in Prefs, so they can't live inside a tag.
         val clean = draft.replace(",", " ").trim()
-        val clash = clean.isNotEmpty() && clean != original && tags.any { it.equals(clean, ignoreCase = true) }
+        val clash = clean.isNotEmpty() && clean != original &&
+            (tags + archived.keys).any { it.equals(clean, ignoreCase = true) }
         AlertDialog(
             onDismissRequest = { editing = null },
             containerColor = LatentColors.Surface,
@@ -480,10 +652,25 @@ private fun TagsPane() {
                     onClick = {
                         val chosen = draftEmoji
                         scope.launch {
-                            Prefs.setTags(if (original.isEmpty()) tags + clean else tags.map { if (it == original) clean else it })
-                            val next = (emoji - original).toMutableMap()
-                            if (chosen != null) next[clean] = chosen else next.remove(clean)
-                            Prefs.setTagEmoji(next)
+                            // read the live tag state inside the transaction: a rename
+                            // can't resurrect a tag another tap just deleted
+                            Prefs.editTags { st ->
+                                val nextEmoji = (st.emoji - original).toMutableMap()
+                                if (chosen != null) nextEmoji[clean] = chosen else nextEmoji.remove(clean)
+                                st.copy(
+                                    tags = if (original.isEmpty()) st.tags + clean
+                                        else st.tags.map { if (it == original) clean else it },
+                                    emoji = nextEmoji,
+                                    // keep the tag's relations and its All-time flag through a rename
+                                    parents = if (original.isEmpty()) st.parents
+                                        else st.parents.entries.associate { (k, v) ->
+                                            (if (k == original) clean else k) to (if (v == original) clean else v)
+                                        },
+                                    outsideAllTime = if (original in st.outsideAllTime) {
+                                        st.outsideAllTime - original + clean
+                                    } else st.outsideAllTime,
+                                )
+                            }
                         }
                         editing = null
                     },
@@ -499,6 +686,200 @@ private fun TagsPane() {
                 onDismiss = { picking = false },
             )
         }
+    }
+
+    // ---- move into: pick the parent
+    moving?.let { tag ->
+        val candidates = tags.filter { it != tag && it !in rules.parents }
+        AlertDialog(
+            onDismissRequest = { moving = null },
+            containerColor = LatentColors.Surface,
+            title = { Text("Move $tag into", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    candidates.forEach { c ->
+                        Text(
+                            (emoji[c]?.let { "$it  " } ?: "") + c,
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { moveInto = tag to c; moving = null }
+                                .padding(horizontal = 8.dp, vertical = 12.dp),
+                            style = LatentTypography.sans, color = LatentColors.Paper,
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { moving = null }) { Text("Cancel", color = LatentColors.Text2) } },
+        )
+    }
+
+    // ---- move into: confirm
+    moveInto?.let { (tag, parent) ->
+        val t = totalsFor(tag, sessions, rules)
+        AlertDialog(
+            onDismissRequest = { moveInto = null },
+            containerColor = LatentColors.Surface,
+            // iOS: "Move %lld into %@" — the %lld is the posts travelling with the tag.
+            title = { Text(stringResource(R.string.tags_move_title, t.posts, parent), style = LatentTypography.serif.copy(fontSize = 24.sp)) },
+            text = {
+                Text(
+                    stringResource(R.string.tags_move_body, postsLabel(t.posts), formatDuration(t.seconds)),
+                    style = LatentTypography.sans, color = LatentColors.Text2,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { move(tag, parent); moveInto = null }) { Text("Move", color = LatentColors.Accent) }
+            },
+            dismissButton = { TextButton(onClick = { moveInto = null }) { Text("Cancel", color = LatentColors.Text2) } },
+        )
+    }
+
+    // ---- delete
+    deleting?.let { tag ->
+        val own = sessions.filter { it.tag == tag }
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            containerColor = LatentColors.Surface,
+            title = { Text("Delete $tag?", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
+            text = {
+                val total = formatDuration(own.sumOf { it.durationSec })
+                Text(
+                    if (own.size == 1) stringResource(R.string.tags_delete_body_one, total)
+                    else stringResource(R.string.tags_delete_body, own.size, total),
+                    style = LatentTypography.sans, color = LatentColors.Text2,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { delete(tag); deleting = null }) { Text("Delete", color = LatentColors.Recording) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel", color = LatentColors.Text2) } },
+        )
+    }
+}
+
+/** One tag: emoji or colour dot, name, how much is in it, and a menu for everything you can do to it. */
+@Composable
+private fun TagRow(
+    tag: String,
+    emoji: String?,
+    totals: TagTotals,
+    subtag: Boolean,
+    counts: Boolean,
+    canMove: Boolean,
+    onRename: () -> Unit,
+    onCounts: (Boolean) -> Unit,
+    onMove: () -> Unit,
+    onUnnest: (() -> Unit)?,
+    onArchive: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Row(
+        Modifier
+            .padding(start = if (subtag) 28.dp else 0.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(LatentColors.Control)
+            .clickable(onClick = onRename)
+            .padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (emoji != null) {
+            Text(emoji, fontSize = 18.sp)
+        } else {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(com.blatant.latent.core.LatentTagPalette.forTag(tag)))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(tag, style = LatentTypography.sansSemibold, color = LatentColors.Paper, maxLines = 1)
+            Text(
+                "${postsLabel(totals.posts)} · ${formatDuration(totals.seconds)}",
+                style = SubtitleStyle, color = LatentColors.Text3, maxLines = 1,
+            )
+        }
+        Box {
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).clickable { menu = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.MoreHoriz, "More for $tag", tint = LatentColors.Text2, modifier = Modifier.size(20.dp))
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = LatentColors.Control) {
+                DropdownMenuItem(
+                    text = { Text("Counts toward All time", style = LatentTypography.sans, color = if (subtag) LatentColors.Text3 else LatentColors.Paper) },
+                    trailingIcon = { LatentSwitch(counts) { if (!subtag) onCounts(it) } },
+                    onClick = { if (!subtag) onCounts(!counts) },
+                )
+                if (canMove) MenuItem("Move into…") { menu = false; onMove() }
+                onUnnest?.let { MenuItem("Make top-level") { menu = false; it() } }
+                MenuItem("Archive") { menu = false; onArchive() }
+                MenuItem("Delete", destructive = true) { menu = false; onDelete() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuItem(label: String, destructive: Boolean = false, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(label, style = LatentTypography.sans, color = if (destructive) LatentColors.Recording else LatentColors.Paper) },
+        onClick = onClick,
+    )
+}
+
+// ─────────────────────────── recently deleted ───────────────────────────
+
+@Composable
+private fun DeletedPane() {
+    val scope = rememberCoroutineScope()
+    val repo = remember { SessionRepository(AppDatabase.instance) }
+    val deleted by repo.recentlyDeleted.collectAsState(initial = emptyList())
+    val fmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()) }
+    LaunchedEffect(Unit) { repo.purgeExpired() }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            "Posts from a deleted tag stay here for 30 days.",
+            style = SubtitleStyle, color = LatentColors.Text3,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
+        if (deleted.isEmpty()) {
+            Text("Nothing here.", style = LatentTypography.sans, color = LatentColors.Text2)
+        }
+        val now = System.currentTimeMillis() / 1000
+        deleted.forEach { (s, at) ->
+            val daysLeft = (SessionRepository.DELETED_KEEP_DAYS - (now - at) / 86_400).coerceAtLeast(1).toInt()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(LatentColors.Control)
+                    .padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(s.tag ?: "Untagged", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
+                    val daysLeftLabel =
+                        if (daysLeft == 1) stringResource(R.string.tags_days_one)
+                        else stringResource(R.string.tags_days, daysLeft)
+                    Text(
+                        "${formatDuration(s.durationSec)} · ${Instant.ofEpochSecond(s.startedAtSec).atZone(ZoneId.systemDefault()).format(fmt)} · $daysLeftLabel",
+                        style = SubtitleStyle, color = LatentColors.Text3,
+                    )
+                }
+                TextButton(onClick = { scope.launch { repo.restore(s.id) } }) { Text("Restore", color = LatentColors.Accent) }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -528,7 +909,9 @@ private fun SwitchCard(title: String, caption: String, checked: Boolean, onChang
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(LatentColors.Control)
-            .clickable { onChange(!checked) }
+            // One focus node: the row is the switch. A live Switch beside a
+            // toggleable row gives TalkBack two targets for one setting.
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -537,7 +920,7 @@ private fun SwitchCard(title: String, caption: String, checked: Boolean, onChang
             Text(caption, style = SubtitleStyle, color = LatentColors.Text3)
         }
         Spacer(Modifier.width(12.dp))
-        LatentSwitch(checked, onChange)
+        LatentSwitch(checked, null)
     }
 }
 
@@ -561,7 +944,7 @@ private fun NavCard(title: String, caption: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun LatentSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun LatentSwitch(checked: Boolean, onChange: ((Boolean) -> Unit)?) {
     Switch(
         checked = checked,
         onCheckedChange = onChange,

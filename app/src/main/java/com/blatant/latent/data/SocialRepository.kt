@@ -1,7 +1,10 @@
 package com.blatant.latent.data
 
+import com.blatant.latent.analytics.Analytics
 import com.blatant.latent.data.local.AppDatabase
+import com.blatant.latent.data.remote.MediaUrls
 import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.data.remote.withNetworkTimeout
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
@@ -14,10 +17,14 @@ import io.github.jan.supabase.realtime.channel
 import io.github.jan.supabase.realtime.postgresChangeFlow
 import io.github.jan.supabase.realtime.realtime
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -28,6 +35,8 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -54,6 +63,41 @@ data class GroupBoard(
     val daily: Map<String, LongArray>,
     val meHandle: String?,
     val weekStartSec: Long,
+    /** False until the first answer lands, so the board can say "loading" instead of "nobody". */
+    val loaded: Boolean = false,
+    /** True when the last try got no answer at all (offline, a server refusal, a timeout). */
+    val failed: Boolean = false,
+)
+
+/** Everyone's non-private time for one calendar month, summed per day, for "The group's time". */
+data class GroupMonth(val secondsByDay: Map<Int, Long>, val firstLogDay: java.time.LocalDate?)
+
+/** The feed's answer, with enough state to tell "still loading" and "didn't answer" from "nothing yet". */
+data class FeedState(
+    val items: List<FeedItem> = emptyList(),
+    val loaded: Boolean = false,
+    val failed: Boolean = false,
+)
+
+/** One session's answer for the detail page. */
+data class FeedItemState(
+    val item: FeedItem? = null,
+    val loaded: Boolean = false,
+    val failed: Boolean = false,
+)
+
+/** A session's comments, with the same loading/failed distinction. */
+data class CommentsState(
+    val items: List<FeedComment> = emptyList(),
+    val loaded: Boolean = false,
+    val failed: Boolean = false,
+)
+
+/** Who's recording right now. */
+data class LiveNowState(
+    val users: List<LiveNowUser> = emptyList(),
+    val loaded: Boolean = false,
+    val failed: Boolean = false,
 )
 
 /**
@@ -88,6 +132,14 @@ class SocialRepository(private val db: AppDatabase) {
     /** Session ids you've given kudos to. Updated optimistically on tap. */
     val myKudos: StateFlow<Set<String>> = _myKudos.asStateFlow()
 
+    /**
+     * Forget this account's optimistic local state. Sign-out calls it, so the next
+     * account's first paint doesn't inherit the last one's filled hearts.
+     */
+    fun clearLocal() {
+        _myKudos.value = emptySet()
+    }
+
     /** Pokes every open flow to refetch, after we write something ourselves. */
     private val localChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
 
@@ -97,10 +149,30 @@ class SocialRepository(private val db: AppDatabase) {
     // ---------------------------------------------------------------- feed
 
     /** Friends' shared sessions, newest first. Refetches on realtime changes. */
-    fun feed(): Flow<List<FeedItem>> = whenSignedIn(emptyList()) {
+    fun feed(): Flow<FeedState> = whenSignedIn(FeedState(loaded = true)) {
         flow {
-            emit(fetchFeed())
-            changes("feed", listOf("sessions", "kudos", "comments")).collect { emit(fetchFeed()) }
+            // First paint waits only on the PostgREST round trip. The media bucket
+            // probes (up to 15 round trips per uncached key) resolve afterwards and
+            // patch the URLs in a second emit, so the feed never blocks on them.
+            var last: List<FeedItem> = emptyList()
+            val first = fetchFeed(withMedia = false)
+            if (first == null) {
+                emit(FeedState(loaded = true, failed = true))
+            } else {
+                last = first
+                emit(FeedState(last, loaded = true))
+                emit(FeedState(withMedia(last), loaded = true))
+            }
+            changes("feed", listOf("sessions", "kudos", "comments")).collect {
+                val next = fetchFeed(withMedia = false)
+                if (next == null) {
+                    // keep whatever we had; say the refresh didn't land
+                    emit(FeedState(last, loaded = true, failed = true))
+                } else {
+                    last = next
+                    emit(FeedState(withMedia(last), loaded = true))
+                }
+            }
         }
     }
 
@@ -108,11 +180,27 @@ class SocialRepository(private val db: AppDatabase) {
      * One card by id. Tries the shared backend first, then your own phone, so
      * your own sessions open even when you're signed out.
      */
-    fun feedItem(sessionId: String): Flow<FeedItem?> = flow {
-        emit(fetchOne(sessionId) ?: localItem(sessionId))
+    fun feedItem(sessionId: String): Flow<FeedItemState> = flow {
+        var last: FeedItem? = null
+        var lastFailed = false
+
+        suspend fun load(): FeedItemState {
+            val remote = if (Supabase.enabled && myId != null) {
+                runCatching { withNetworkTimeout { fetchOne(sessionId) } }
+            } else {
+                Result.success(null)
+            }
+            val local = localItem(sessionId)
+            val item = remote.getOrNull() ?: local
+            lastFailed = remote.isFailure && local == null
+            if (item != null) last = item
+            return FeedItemState(item ?: last, loaded = true, failed = lastFailed)
+        }
+
+        emit(load())
         if (myId == null) return@flow
         changes("session-$sessionId", listOf("kudos", "comments")).collect {
-            emit(fetchOne(sessionId) ?: localItem(sessionId))
+            emit(load())
         }
     }
 
@@ -121,37 +209,77 @@ class SocialRepository(private val db: AppDatabase) {
     private fun <T> whenSignedIn(empty: T, block: () -> Flow<T>): Flow<T> =
         Supabase.userId.flatMapLatest { if (it == null) flowOf(empty) else block() }
 
-    private suspend fun fetchFeed(): List<FeedItem> = runCatching {
-        Supabase.client.from("sessions")
-            .select(Columns.raw(FEED_COLUMNS)) {
-                filter {
-                    neq("visibility", Privacy.Private.wire)
-                    // drafts that were never posted don't belong in a feed
-                    filterNot("feed_published_at", FilterOperator.IS, "null")
-                }
-                order("started_at", Order.DESCENDING)
-                limit(50)
-            }
-            .decodeList<JsonObject>()
-            .map(::toFeedItem)
-    }.getOrDefault(emptyList())
-
-    private suspend fun fetchOne(sessionId: String): FeedItem? {
-        if (!Supabase.enabled || myId == null) return null
-        return runCatching {
+    /** Null when the server didn't answer, so the feed can say that instead of "no sessions". */
+    private suspend fun fetchFeed(withMedia: Boolean = true): List<FeedItem>? = runCatching {
+        val items = withNetworkTimeout {
             Supabase.client.from("sessions")
                 .select(Columns.raw(FEED_COLUMNS)) {
-                    filter { eq("id", sessionId) }
-                    limit(1)
+                    filter {
+                        neq("visibility", Privacy.Private.wire)
+                        // drafts that were never posted don't belong in a feed
+                        filterNot("feed_published_at", FilterOperator.IS, "null")
+                    }
+                    order("started_at", Order.DESCENDING)
+                    limit(50)
                 }
                 .decodeList<JsonObject>()
-                .firstOrNull()
-                ?.let(::toFeedItem)
-        }.getOrNull()
+                .map(::toFeedItem)
+        }
+        if (withMedia) withMedia(items) else items
+    }.getOrNull()
+
+    /** Throws when the server refuses or doesn't answer; null means it answered "no such session". */
+    private suspend fun fetchOne(sessionId: String): FeedItem? {
+        if (!Supabase.enabled || myId == null) return null
+        return Supabase.client.from("sessions")
+            .select(Columns.raw(FEED_COLUMNS)) {
+                filter { eq("id", sessionId) }
+                limit(1)
+            }
+            .decodeList<JsonObject>()
+            .firstOrNull()
+            ?.let { row -> withMedia(listOf(toFeedItem(row))).first() }
     }
 
+    /**
+     * Fills each item's clip and poster URLs from its `media` row. The bucket
+     * name is a secret the backend never tells us, so [MediaUrls] tries the
+     * plausible homes and memoises the winner; until one answers, remote media
+     * stays null and the card shows its poster gradient.
+     *
+     * Every distinct key is probed in parallel: probing them one after another
+     * made a cold first feed render wait on a chain of round trips per card.
+     */
+    private suspend fun withMedia(items: List<FeedItem>): List<FeedItem> {
+        if (items.isEmpty()) return items
+        val rows = runCatching {
+            Supabase.client.from("media")
+                .select(Columns.raw("session_id, kind, storage_key, thumbnail_key")) { limit(500) }
+                .decodeList<JsonObject>()
+        }.getOrDefault(emptyList())
+        val urls = coroutineScope {
+            rows.flatMap { listOfNotNull(it.str("storage_key"), it.str("thumbnail_key")) }
+                .distinct()
+                .map { key -> async { key to MediaUrls.resolve(key) } }
+                .awaitAll()
+                .toMap()
+        }
+        return items.map { item ->
+            val row = rows.firstOrNull { it.str("session_id") == item.session.id } ?: return@map item
+            val videoKey = if (row.str("kind") == "timelapse") row.str("storage_key") else null
+            item.copy(
+                session = item.session.copy(
+                    videoRemoteUrl = videoKey?.let { urls[it] },
+                    thumbnailRemoteUrl = row.str("thumbnail_key")?.let { urls[it] },
+                ),
+            )
+        }
+    }
+
+    /** Your own row, only if it belongs to whoever is signed in (or is device-local). */
     private suspend fun localItem(sessionId: String): FeedItem? {
-        val row = runCatching { db.sessionDao().byId(sessionId) }.getOrNull() ?: return null
+        val owner = Supabase.currentOwnerId()
+        val row = runCatching { db.sessionDao().byIdFor(sessionId, owner) }.getOrNull() ?: return null
         return FeedItem(
             session = Session(
                 id = row.id,
@@ -191,7 +319,10 @@ class SocialRepository(private val db: AppDatabase) {
                 // can't reach, so remote media stays null until that is wired
                 videoRemoteUrl = null,
                 thumbnailRemoteUrl = null,
-                kudosCount = row.count("kudos") ?: kudos.size,
+                // `kudos_total` is a server-side aggregate: the plain embed only
+                // returns PostgREST's row cap (1000), so a viral post would show
+                // "1000" forever. Fall back to the list length when it's absent.
+                kudosCount = row.count("kudos_total") ?: kudos.size,
                 commentCount = row.count("comments") ?: 0,
                 sharedAtSec = row.epochSec("feed_published_at"),
             ),
@@ -208,24 +339,74 @@ class SocialRepository(private val db: AppDatabase) {
 
     // --------------------------------------------------------------- kudos
 
-    /** Kudos: the heart. One tap, counted on everyone's side. */
+    /**
+     * One lock per session, so two rapid taps can't interleave their writes
+     * (tap 1's insert landing after tap 2's delete used to leave a stray row).
+     */
+    private val kudosLocks = mutableMapOf<String, Mutex>()
+    private val kudosLocksGuard = Mutex()
+
+    private suspend fun kudosLock(sessionId: String): Mutex =
+        kudosLocksGuard.withLock { kudosLocks.getOrPut(sessionId) { Mutex() } }
+
+    /**
+     * Flips the heart. The optimistic flag is toggled atomically from the
+     * current value, so a double tap resolves to on-then-off even when the
+     * composition hasn't recomposed in between.
+     */
+    suspend fun toggleKudos(sessionId: String) {
+        _myKudos.update { if (sessionId in it) it - sessionId else it + sessionId }
+        pushKudos(sessionId)
+    }
+
+    /** Sets the heart to [on]; the optimistic flag moves immediately. */
     suspend fun setKudos(sessionId: String, on: Boolean) {
         _myKudos.update { if (on) it + sessionId else it - sessionId }
+        pushKudos(sessionId)
+    }
+
+    /**
+     * Writes whatever the heart currently believes, then reads the row back and
+     * corrects local state if the server disagrees (failed insert, network
+     * drop). Serialised per session so a later tap's intent can't be undone by
+     * an earlier tap's reconcile.
+     */
+    private suspend fun pushKudos(sessionId: String) {
         if (!Supabase.enabled) return
         val me = myId ?: return
-        runCatching {
-            if (on) {
-                Supabase.client.from("kudos").insert(buildJsonObject {
-                    put("session_id", sessionId)
-                    put("actor_id", me)
-                })
-            } else {
-                Supabase.client.from("kudos").delete {
-                    filter {
-                        eq("session_id", sessionId)
-                        eq("actor_id", me)
+        kudosLock(sessionId).withLock {
+            val intent = sessionId in _myKudos.value
+            runCatching {
+                if (intent) {
+                    Supabase.client.from("kudos").insert(buildJsonObject {
+                        put("session_id", sessionId)
+                        put("actor_id", me)
+                    })
+                } else {
+                    Supabase.client.from("kudos").delete {
+                        filter {
+                            eq("session_id", sessionId)
+                            eq("actor_id", me)
+                        }
                     }
                 }
+            }
+            val has = runCatching {
+                Supabase.client.from("kudos")
+                    .select(Columns.raw("id")) {
+                        filter {
+                            eq("session_id", sessionId)
+                            eq("actor_id", me)
+                        }
+                        limit(1)
+                    }
+                    .decodeList<JsonObject>()
+                    .isNotEmpty()
+            }.getOrNull()
+            // Only reconcile our own intent: a tap that arrived while the read
+            // was in flight owns the state now and will write it itself.
+            if (has != null && has != intent && (sessionId in _myKudos.value) == intent) {
+                _myKudos.update { if (has) it + sessionId else it - sessionId }
             }
         }
         localChanges.tryEmit(Unit)
@@ -233,32 +414,48 @@ class SocialRepository(private val db: AppDatabase) {
 
     // ------------------------------------------------------------ comments
 
-    fun comments(sessionId: String): Flow<List<FeedComment>> = whenSignedIn(emptyList()) {
+    fun comments(sessionId: String): Flow<CommentsState> = whenSignedIn(CommentsState(loaded = true)) {
         flow {
-            emit(fetchComments(sessionId))
+            var last: List<FeedComment> = emptyList()
+            val first = fetchComments(sessionId)
+            if (first == null) {
+                emit(CommentsState(loaded = true, failed = true))
+            } else {
+                last = first
+                emit(CommentsState(last, loaded = true))
+            }
             changes("comments-$sessionId", listOf("comments")).collect {
-                emit(fetchComments(sessionId))
+                val next = fetchComments(sessionId)
+                if (next == null) {
+                    emit(CommentsState(last, loaded = true, failed = true))
+                } else {
+                    last = next
+                    emit(CommentsState(last, loaded = true))
+                }
             }
         }
     }
 
-    private suspend fun fetchComments(sessionId: String): List<FeedComment> = runCatching {
-        Supabase.client.from("comments")
-            .select(Columns.raw("id, body, created_at, author_id, author:profiles!author_id(username, avatar_url)")) {
-                filter { eq("session_id", sessionId) }
-                order("created_at", Order.ASCENDING)
-            }
-            .decodeList<JsonObject>()
-            .map { row ->
-                FeedComment(
-                    id = row.str("id") ?: UUID.randomUUID().toString(),
-                    authorHandle = row.obj("author")?.str("username") ?: "",
-                    authorAvatarUrl = row.obj("author")?.str("avatar_url"),
-                    body = row.str("body") ?: "",
-                    createdAtSec = row.epochSec("created_at") ?: 0,
-                )
-            }
-    }.getOrDefault(emptyList())
+    /** Null when the server didn't answer; an empty list is a real "no comments yet". */
+    private suspend fun fetchComments(sessionId: String): List<FeedComment>? = runCatching {
+        withNetworkTimeout {
+            Supabase.client.from("comments")
+                .select(Columns.raw("id, body, created_at, author_id, author:profiles!author_id(username, avatar_url)")) {
+                    filter { eq("session_id", sessionId) }
+                    order("created_at", Order.ASCENDING)
+                }
+                .decodeList<JsonObject>()
+                .map { row ->
+                    FeedComment(
+                        id = row.str("id") ?: UUID.randomUUID().toString(),
+                        authorHandle = row.obj("author")?.str("username") ?: "",
+                        authorAvatarUrl = row.obj("author")?.str("avatar_url"),
+                        body = row.str("body") ?: "",
+                        createdAtSec = row.epochSec("created_at") ?: 0,
+                    )
+                }
+        }
+    }.getOrNull()
 
     /** Returns true when the comment made it to the server. */
     suspend fun addComment(sessionId: String, body: String): Boolean {
@@ -278,10 +475,25 @@ class SocialRepository(private val db: AppDatabase) {
     // ------------------------------------------------------------ live now
 
     /** Friends (and you) locked in right now, with their clocks as of the fetch. */
-    fun liveNow(): Flow<List<LiveNowUser>> = whenSignedIn(emptyList()) {
+    fun liveNow(): Flow<LiveNowState> = whenSignedIn(LiveNowState(loaded = true)) {
         flow {
-            emit(fetchLive())
-            changes("live", listOf("presence")).collect { emit(fetchLive()) }
+            var last: List<LiveNowUser> = emptyList()
+            val first = fetchLive()
+            if (first == null) {
+                emit(LiveNowState(loaded = true, failed = true))
+            } else {
+                last = first
+                emit(LiveNowState(last, loaded = true))
+            }
+            changes("live", listOf("presence")).collect {
+                val next = fetchLive()
+                if (next == null) {
+                    emit(LiveNowState(last, loaded = true, failed = true))
+                } else {
+                    last = next
+                    emit(LiveNowState(last, loaded = true))
+                }
+            }
         }
     }
 
@@ -290,26 +502,28 @@ class SocialRepository(private val db: AppDatabase) {
      * and kept warm by heartbeats. A row whose heartbeat went quiet is a phone
      * that died mid-session, so only fresh ones count.
      */
-    private suspend fun fetchLive(): List<LiveNowUser> = runCatching {
-        val now = System.currentTimeMillis() / 1000
-        Supabase.client.from("presence")
-            .select(Columns.raw("user_id, started_at, last_heartbeat, profile:profiles!user_id(username, display_name, avatar_url)")) {
-                filter { eq("is_active", true) }
-            }
-            .decodeList<JsonObject>()
-            .filter { now - (it.epochSec("last_heartbeat") ?: 0) < PRESENCE_FRESH_SEC }
-            .map { row ->
-                val u = row.obj("profile")
-                LiveNowUser(
-                    handle = u?.str("username") ?: "",
-                    displayName = u?.str("display_name") ?: u?.str("username") ?: "",
-                    avatarUrl = u?.str("avatar_url"),
-                    elapsedSec = (now - (row.epochSec("started_at") ?: now)).coerceAtLeast(0),
-                )
-            }
-            .filter { it.handle.isNotBlank() }
-            .sortedByDescending { it.elapsedSec }
-    }.getOrDefault(emptyList())
+    private suspend fun fetchLive(): List<LiveNowUser>? = runCatching {
+        withNetworkTimeout {
+            val now = System.currentTimeMillis() / 1000
+            Supabase.client.from("presence")
+                .select(Columns.raw("user_id, started_at, last_heartbeat, profile:profiles!user_id(username, display_name, avatar_url)")) {
+                    filter { eq("is_active", true) }
+                }
+                .decodeList<JsonObject>()
+                .filter { now - (it.epochSec("last_heartbeat") ?: 0) < PRESENCE_FRESH_SEC }
+                .map { row ->
+                    val u = row.obj("profile")
+                    LiveNowUser(
+                        handle = u?.str("username") ?: "",
+                        displayName = u?.str("display_name") ?: u?.str("username") ?: "",
+                        avatarUrl = u?.str("avatar_url"),
+                        elapsedSec = (now - (row.epochSec("started_at") ?: now)).coerceAtLeast(0),
+                    )
+                }
+                .filter { it.handle.isNotBlank() }
+                .sortedByDescending { it.elapsedSec }
+        }
+    }.getOrNull()
 
     /** Tells friends you're locked in. Call when a session starts. */
     suspend fun startPresence(sessionId: String) {
@@ -345,11 +559,24 @@ class SocialRepository(private val db: AppDatabase) {
      */
     fun groupBoard(weekStartSec: Long): Flow<GroupBoard> {
         val empty = GroupBoard(emptyList(), emptyMap(), null, weekStartSec)
-        return whenSignedIn(empty) {
+        return whenSignedIn(empty.copy(loaded = true)) {
             flow {
-                emit(fetchBoard(weekStartSec) ?: empty)
+                var last: GroupBoard? = null
+                val first = fetchBoard(weekStartSec)
+                if (first == null) {
+                    emit(empty.copy(loaded = true, failed = true))
+                } else {
+                    last = first.copy(loaded = true)
+                    emit(last!!)
+                }
                 changes("group", listOf("sessions", "presence")).collect {
-                    fetchBoard(weekStartSec)?.let { emit(it) }
+                    val next = fetchBoard(weekStartSec)
+                    if (next == null) {
+                        last?.let { emit(it.copy(failed = true)) }
+                    } else {
+                        last = next.copy(loaded = true)
+                        emit(last!!)
+                    }
                 }
             }
         }
@@ -357,16 +584,18 @@ class SocialRepository(private val db: AppDatabase) {
 
     private suspend fun fetchBoard(weekStartSec: Long): GroupBoard? = runCatching {
         val me = myId
-        val rows = Supabase.client.from("sessions")
-            .select(Columns.raw("owner_id, started_at, duration_secs, work_type:work_types(label), owner:profiles!owner_id(id, username, display_name, avatar_url)")) {
-                filter {
-                    gte("started_at", Instant.ofEpochSecond(weekStartSec).toString())
-                    neq("visibility", Privacy.Private.wire)
+        val rows = withNetworkTimeout {
+            Supabase.client.from("sessions")
+                .select(Columns.raw("owner_id, started_at, duration_secs, work_type:work_types(label), owner:profiles!owner_id(id, username, display_name, avatar_url)")) {
+                    filter {
+                        gte("started_at", Instant.ofEpochSecond(weekStartSec).toString())
+                        neq("visibility", Privacy.Private.wire)
+                    }
+                    limit(1000)
                 }
-                limit(1000)
-            }
-            .decodeList<JsonObject>()
-        val live = fetchLive().associateBy { it.handle }
+                .decodeList<JsonObject>()
+        }
+        val live = fetchLive().orEmpty().associateBy { it.handle }
         val zone = ZoneId.systemDefault()
         val weekStartDay = Instant.ofEpochSecond(weekStartSec).atZone(zone).toLocalDate()
 
@@ -411,21 +640,73 @@ class SocialRepository(private val db: AppDatabase) {
         GroupBoard(standings, daily, meHandle, weekStartSec)
     }.getOrNull()
 
+    /** null when it couldn't be fetched (offline, signed out, a server refusal, a timeout). */
+    suspend fun groupMonth(month: java.time.YearMonth): GroupMonth? {
+        if (myId == null) return null
+        return runCatching {
+            withNetworkTimeout {
+                val zone = ZoneId.systemDefault()
+                val from = month.atDay(1).atStartOfDay(zone).toInstant()
+                val to = month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant()
+                val rows = Supabase.client.from("sessions")
+                    .select(Columns.raw("started_at, duration_secs")) {
+                        filter {
+                            gte("started_at", from.toString())
+                            lt("started_at", to.toString())
+                            neq("visibility", Privacy.Private.wire)
+                        }
+                        limit(5000)
+                    }
+                    .decodeList<JsonObject>()
+                val byDay = HashMap<Int, Long>()
+                for (r in rows) {
+                    val day = Instant.ofEpochSecond(r.epochSec("started_at") ?: continue).atZone(zone).dayOfMonth
+                    byDay[day] = (byDay[day] ?: 0) + (r.long("duration_secs") ?: 0)
+                }
+                val first = Supabase.client.from("sessions")
+                    .select(Columns.raw("started_at")) {
+                        filter { neq("visibility", Privacy.Private.wire) }
+                        order("started_at", Order.ASCENDING)
+                        limit(1)
+                    }
+                    .decodeList<JsonObject>().firstOrNull()?.epochSec("started_at")
+                    ?.let { Instant.ofEpochSecond(it).atZone(zone).toLocalDate() }
+                GroupMonth(byDay, first)
+            }
+        }.getOrNull()
+    }
+
     // --------------------------------------------------------------- nudge
 
-    /** "malcolm nudged you to lock in": a hand on someone's shoulder. Friends only. */
-    suspend fun nudge(handle: String): Boolean {
-        if (myId == null) return false
-        return runCatching {
+    /**
+     * "malcolm nudged you to lock in": a hand on someone's shoulder. Friends only.
+     * Returns null when it went out, otherwise the server's answer in plain words
+     * (it refuses until you've logged a session yourself that day).
+     */
+    suspend fun nudge(handle: String): String? {
+        if (myId == null) return "Sign in to nudge friends."
+        val failure = runCatching {
             val id = Supabase.client.from("profiles")
                 .select(Columns.raw("id")) { filter { eq("username", handle) }; limit(1) }
-                .decodeList<JsonObject>().firstOrNull()?.str("id") ?: return false
+                .decodeList<JsonObject>().firstOrNull()?.str("id") ?: return "Couldn't find @$handle."
             // the server also fires the push notification
             Supabase.client.postgrest.rpc("send_nudge", buildJsonObject {
                 put("p_recipient_id", id)
                 put("p_message", "Time to lock in.")
             })
-        }.isSuccess
+        }.exceptionOrNull()
+        if (failure == null) {
+            Analytics.capture("nudge_sent", mapOf("recipient" to handle))
+            return null
+        }
+        val m = failure.message.orEmpty()
+        return when {
+            m.contains("sender_has_not_logged_today") -> "Log a session today before you nudge someone."
+            m.contains("only nudge friends") -> "You can only nudge friends."
+            m.contains("rate", true) || m.contains("too many", true) -> "You've nudged them a lot already. Try later."
+            m.isBlank() -> "Couldn't reach Latent. Try again."
+            else -> "Couldn't nudge @$handle: " + m.lineSequence().first().take(80)
+        }
     }
 
     // ------------------------------------------------------------ realtime
@@ -440,7 +721,10 @@ class SocialRepository(private val db: AppDatabase) {
         launch { localChanges.collect { send(Unit) } }
 
         var channel: RealtimeChannel? = null
-        val live = runCatching {
+        // try/catch rather than runCatching: runCatching also swallows the
+        // CancellationException raised when the screen goes away mid-subscribe,
+        // which turned a plain cancel into "realtime is down, start polling".
+        val live = try {
             val ch = Supabase.client.channel("$name-${UUID.randomUUID()}")
             channel = ch
             for (t in tables) {
@@ -448,7 +732,11 @@ class SocialRepository(private val db: AppDatabase) {
                 launch { f.collect { send(Unit) } }
             }
             withTimeoutOrNull(REALTIME_TIMEOUT_MS) { ch.subscribe(blockUntilSubscribed = true) } != null
-        }.getOrDefault(false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
 
         if (!live) {
             launch {
@@ -480,6 +768,9 @@ class SocialRepository(private val db: AppDatabase) {
                 "owner:profiles!owner_id(id, username, display_name, avatar_url, bio), " +
                 "work_type:work_types(label), " +
                 "kudos(actor_id, actor:profiles!actor_id(username, display_name)), " +
+                // exact total: PostgREST caps the list embed above at 1000 rows,
+                // the count embed is computed by postgres and uncapped
+                "kudos_total:kudos(count), " +
                 "comments(count)"
 
         /** One shared instance, so kudos taps are seen by every screen. */

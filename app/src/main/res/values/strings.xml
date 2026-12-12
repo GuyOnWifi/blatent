@@ -2,4 +2,97 @@
     <string name="app_name">Latent</string>
     <string name="session_channel_name">Focus session</string>
     <string name="session_channel_desc">The clock that keeps running while you work.</string>
+
+    <!--
+        Canonical copy, ported verbatim from the iOS app's en.lproj/Localizable.strings.
+        iOS %@ / %lld become positional %1$s / %1$d. Do not reword.
+    -->
+
+    <!-- Study group presence -->
+    <string name="studying_one">%1$s is studying now.</string>
+    <string name="studying_one_other">%1$s and 1 other are studying now.</string>
+    <string name="studying_many_others">%1$s and %2$s others are studying now.</string>
+    <string name="group_time">The group\'s time</string>
+
+    <!-- Tags -->
+    <string name="tags_archived_section">Archived</string>
+    <string name="tags_days">%1$d days</string>
+    <!-- iOS spells the 1 case out ("1 post shared with other tags stays..."), so the
+         one-day / one-post forms follow the same grammar even though the dump only
+         carries the %lld plural. -->
+    <string name="tags_days_one">1 day</string>
+    <string name="tags_archived_toast">%1$s archived. Still %2$s and %3$s.</string>
+    <string name="tags_archived_row">%1$s · archived %2$s</string>
+    <string name="tags_move_title">Move %1$d into %2$s</string>
+    <string name="tags_move_body">It becomes a subtag. Its %1$s and %2$s stay, and count in the tag you pick too.</string>
+    <string name="tags_inside_counts">%1$s is now inside %2$s, and counts toward All time like it.</string>
+    <string name="tags_inside_not_counts">%1$s is now inside %2$s, and no longer counts toward All time, like it.</string>
+    <string name="tags_inside_same">%1$s is now inside %2$s. Your totals didn\'t change.</string>
+    <string name="tags_delete_body">%1$d posts go to Recently deleted, where they stay for 30 days. That\'s %2$s in all.</string>
+    <string name="tags_delete_body_one">1 post goes to Recently deleted, where it stays for 30 days. That\'s %1$s in all.</string>
+    <string name="tags_delete_shared_other">%1$d posts shared with other tags stay. This tag\'s %2$s on them moves to %3$s.</string>
+    <string name="tags_delete_shared_one">1 post shared with other tags stays. This tag\'s %1$s on it moves to %2$s.</string>
+    <string name="tags_moved_many">%1$d tags moved. They now follow %2$s’s Counts toward All time setting.</string>
+
+    <!-- Heatmap legend -->
+    <string name="heat_under_5">Under 5h</string>
+    <string name="heat_5_15">5–15h</string>
+    <string name="heat_15_30">15–30h</string>
+    <string name="heat_30_50">30–50h</string>
+    <string name="heat_50_plus">50h+</string>
+    <string name="heat_empty_day">Nobody logged time on this day.</string>
+    <string name="heat_before_first">Nobody had logged time by this date.</string>
+
+    <!-- Nudge / prompt variants -->
+    <string name="prompt_25_today">25 minutes today?</string>
+    <string name="prompt_beat_it">Beat it today?</string>
+    <string name="prompt_lock_in_25">Lock in for 25 today?</string>
+    <string name="prompt_finish_strong">Lock in today to finish it strong.</string>
+    <string name="prompt_whenever">Lock in whenever you\'re ready.</string>
+    <string name="prompt_once_this_week">You locked in once this week. Make it twice.</string>
+    <string name="prompt_twice_this_week">Twice this week already. Go again today.</string>
+    <string name="prompt_showed_up_once">You showed up once. Show up again today.</string>
+    <string name="prompt_locked_in_twice">You\'ve locked in twice. Lock in again today.</string>
+    <string name="prompt_camera_waiting">Your camera\'s been waiting all day.</string>
+    <string name="prompt_prop_up">Prop your phone up and lock in for 25 minutes.</string>
+    <string name="prompt_first_session">25 minutes is all it takes. Start your first session.</string>
+
+    <!-- Invite -->
+    <string name="invite_sender">Eddie from Latent</string>
+    <string name="invite_friend_n_of">Invite friend %1$d of %2$d</string>
+    <string name="invite_n_of_sent">%1$d of %2$d sent</string>
+    <string name="invite_n_of_friends">%1$d of %2$d friends</string>
+
+    <!-- Record -->
+    <string name="record_flip_front">Front</string>
+    <string name="record_flip_back">Back</string>
+
+    <!-- Retention survey -->
+    <string name="retention_survey">you stopped using Latent, pls pls pls tell us whyyyy</string>
+
+    <!-- Misc -->
+    <string name="you_colon">You: %1$s</string>
+    <string name="label_colon">%1$s: %2$s</string>
+    <string name="triple_dot">%1$s · %2$s · %3$s</string>
+    <string name="blocking_message_manage">Manage</string>
+    <string name="groups_member_blocked_short">Blocked</string>
+    <string name="text_color_black">Black</string>
+
+    <!-- Reminder notifications. Titles are the iPhone app's local-notification copy, verbatim. -->
+    <string name="reminders_channel_name">Reminders</string>
+    <string name="reminders_channel_desc">A daily nudge when you\'ve been away.</string>
+    <string name="notif_permission_rationale">Latent sends one reminder a day when you\'ve been away — nothing else.</string>
+    <string name="notif_permission_denied">Notifications are off in system settings.</string>
+    <string name="notif_tap_to_record">Tap to record.</string>
+    <string name="notif_min_yesterday">⏱️ %1$s min yesterday</string>
+    <string name="notif_last_day_first_week">⏳ Last day of your first week</string>
+    <string name="notif_first_session_waiting">🎥 Your first session is waiting</string>
+    <string name="notif_its_been_days">👀 It\'s been %1$s days</string>
+    <string name="notif_stop_for_now">👋 We\'ll stop these for now</string>
+    <string name="notif_keep_it_going">💪 Keep it going</string>
+    <string name="notif_go_again">🔁 Go again today</string>
+    <string name="notif_ready_to_lock_in">🔒 Ready to lock in?</string>
+    <string name="notif_on_a_roll">🔥 You\'re on a roll</string>
+    <string name="notif_make_habit">🧱 Make it a habit</string>
+    <string name="notif_desk_misses_you">🪑 Your desk misses you</string>
 </resources>

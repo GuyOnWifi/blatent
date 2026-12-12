@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +34,22 @@ object Prefs {
     private val BLOCKED_APPS = stringPreferencesKey("blocked_apps")
     private val TAGS = stringPreferencesKey("tags")
     private val TAG_EMOJI = stringPreferencesKey("tag_emoji")
+    private val TAG_PARENT = stringPreferencesKey("tag_parent")
+    private val TAG_ARCHIVED = stringPreferencesKey("tag_archived")
+    private val TAG_NO_ALL_TIME = stringPreferencesKey("tag_no_all_time")
+    private val DELETED_SESSIONS = stringPreferencesKey("deleted_sessions")
+    private val LAST_OPENED = longPreferencesKey("last_opened_sec")
+    private val SURVEY_SHOWN_FOR = longPreferencesKey("survey_shown_for_sec")
+    private val INVITES_SENT = intPreferencesKey("invites_sent")
+    private val WELCOME_SEEN = booleanPreferencesKey("welcome_seen")
+
+    /**
+     * Start of the newest session, mirrored here so the daily reminder worker
+     * can measure the gap without opening Room. 0 means "not measured yet";
+     * the worker backfills it from Room.
+     */
+    private val LAST_SESSION = longPreferencesKey("last_session_sec")
+    private val REMINDERS_STOPPED = booleanPreferencesKey("reminders_stopped")
 
     val cameraOn: Flow<Boolean> get() = store.data.map { it[CAMERA_ON] ?: true }
     val autoDim: Flow<Boolean> get() = store.data.map { it[AUTO_DIM] ?: true }
@@ -45,10 +63,17 @@ object Prefs {
         }
 
     val tags: Flow<List<String>> get() =
-        store.data.map {
-            it[TAGS]?.split(",")?.filter(String::isNotBlank)
-                ?: listOf("Building Latent", "Locked in", "Reading", "Studying", "Practice")
-        }
+        store.data.map { it[TAGS].toTagList() }
+
+    /** The tags a fresh install starts with, shown until the list is first written. */
+    private val defaultTags = listOf("Building Latent", "Locked in", "Reading", "Studying", "Practice")
+
+    private fun String?.toTagList(): List<String> =
+        this?.split(",")?.filter(String::isNotBlank) ?: defaultTags
+
+    /** Has the first-launch welcome flow been shown? (Deep link latent://welcome can replay it.) */
+    val welcomeSeen: Flow<Boolean> get() = store.data.map { it[WELCOME_SEEN] ?: false }
+    suspend fun setWelcomeSeen() = store.edit { it[WELCOME_SEEN] = true }
 
     suspend fun setCameraOn(on: Boolean) = store.edit { it[CAMERA_ON] = on }
     suspend fun setAutoDim(on: Boolean) = store.edit { it[AUTO_DIM] = on }
@@ -73,4 +98,110 @@ object Prefs {
     suspend fun setTagEmoji(map: Map<String, String>) = store.edit { prefs ->
         prefs[TAG_EMOJI] = map.entries.joinToString("\n") { "${it.key}\t${it.value}" }
     }
+
+    // ------------------------------------------------------- tag management
+
+    private fun String?.toPairs(): Map<String, String> = orEmpty().lineSequence()
+        .mapNotNull { line -> line.split('\t').takeIf { it.size == 2 && it[0].isNotBlank() }?.let { it[0] to it[1] } }
+        .toMap()
+
+    private fun Map<String, String>.fromPairs(): String =
+        entries.joinToString("\n") { "${it.key}\t${it.value}" }
+
+    /** child tag -> parent tag. One level deep: a tag with subtags can't itself become one. */
+    val tagParents: Flow<Map<String, String>> get() = store.data.map { it[TAG_PARENT].toPairs() }
+
+    /** Tags that don't count toward All time. Subtags follow their parent's setting. */
+    val tagsOutsideAllTime: Flow<Set<String>> get() =
+        store.data.map { it[TAG_NO_ALL_TIME].orEmpty().lines().filter(String::isNotBlank).toSet() }
+
+    /** Archived tags (hidden from pickers, still counted) with the epoch second they were archived. */
+    val tagsArchived: Flow<Map<String, Long>> get() =
+        store.data.map { p -> p[TAG_ARCHIVED].toPairs().mapNotNull { (k, v) -> v.toLongOrNull()?.let { k to it } }.toMap() }
+
+    /** Posts deleted from a tag: session id -> epoch second deleted. They stay recoverable for 30 days. */
+    val deletedSessions: Flow<Map<String, Long>> get() =
+        store.data.map { p -> p[DELETED_SESSIONS].toPairs().mapNotNull { (k, v) -> v.toLongOrNull()?.let { k to it } }.toMap() }
+
+    val tagRules: Flow<TagRules> get() =
+        kotlinx.coroutines.flow.combine(tagParents, tagsOutsideAllTime) { p, o -> TagRules(p, o) }
+
+    suspend fun setTagParents(map: Map<String, String>) = store.edit { it[TAG_PARENT] = map.fromPairs() }
+    suspend fun setTagsOutsideAllTime(tags: Set<String>) = store.edit { it[TAG_NO_ALL_TIME] = tags.joinToString("\n") }
+    suspend fun setTagsArchived(map: Map<String, Long>) =
+        store.edit { it[TAG_ARCHIVED] = map.mapValues { (_, v) -> v.toString() }.fromPairs() }
+
+    /**
+     * Every tag choice at once: the list, their emoji, nesting, the All time
+     * flag and the archive stamps.
+     */
+    data class TagState(
+        val tags: List<String>,
+        val emoji: Map<String, String>,
+        val parents: Map<String, String>,
+        val outsideAllTime: Set<String>,
+        val archived: Map<String, Long>,
+    )
+
+    private fun androidx.datastore.preferences.core.Preferences.tagState() = TagState(
+        tags = this[TAGS].toTagList(),
+        emoji = this[TAG_EMOJI].toPairs(),
+        parents = this[TAG_PARENT].toPairs(),
+        outsideAllTime = this[TAG_NO_ALL_TIME].orEmpty().lines().filter(String::isNotBlank).toSet(),
+        archived = this[TAG_ARCHIVED].toPairs().mapNotNull { (k, v) -> v.toLongOrNull()?.let { k to it } }.toMap(),
+    )
+
+    /**
+     * Read-modify-write of all tag keys inside one DataStore transaction.
+     *
+     * The tags screen draws from a snapshot of these values; writing that
+     * snapshot back loses anything changed while it was stale — two quick
+     * taps on two tags, or a delete racing a rename. Mutations therefore take
+     * the current state inside the transaction, the same way
+     * [editDeletedSessions] does for Recently deleted.
+     */
+    suspend fun editTags(block: (TagState) -> TagState) = store.edit { prefs ->
+        val next = block(prefs.tagState())
+        prefs[TAGS] = next.tags.joinToString(",")
+        prefs[TAG_EMOJI] = next.emoji.fromPairs()
+        prefs[TAG_PARENT] = next.parents.fromPairs()
+        prefs[TAG_NO_ALL_TIME] = next.outsideAllTime.joinToString("\n")
+        prefs[TAG_ARCHIVED] = next.archived.mapValues { (_, v) -> v.toString() }.fromPairs()
+    }
+
+    /** Read-modify-write inside one DataStore transaction, so two quick taps can't lose a delete. */
+    suspend fun editDeletedSessions(block: (Map<String, Long>) -> Map<String, Long>) = store.edit { p ->
+        val cur = p[DELETED_SESSIONS].toPairs().mapNotNull { (k, v) -> v.toLongOrNull()?.let { k to it } }.toMap()
+        p[DELETED_SESSIONS] = block(cur).mapValues { (_, v) -> v.toString() }.fromPairs()
+    }
+
+    // --------------------------------------------------------------- invites
+
+    /** Invite links you've handed to the share sheet (iOS: the invite_shared event). */
+    val invitesSent: Flow<Int> get() = store.data.map { it[INVITES_SENT] ?: 0 }
+    suspend fun bumpInvitesSent() = store.edit { it[INVITES_SENT] = (it[INVITES_SENT] ?: 0) + 1 }
+
+    // ------------------------------------------------------------ retention
+
+    val lastOpenedSec: Flow<Long> get() = store.data.map { it[LAST_OPENED] ?: 0L }
+    val surveyShownForSec: Flow<Long> get() = store.data.map { it[SURVEY_SHOWN_FOR] ?: 0L }
+    suspend fun setLastOpenedSec(sec: Long) = store.edit { it[LAST_OPENED] = sec }
+    suspend fun setSurveyShownFor(sec: Long) = store.edit { it[SURVEY_SHOWN_FOR] = sec }
+
+    // -------------------------------------------------------------- reminders
+
+    val lastSessionSec: Flow<Long> get() = store.data.map { it[LAST_SESSION] ?: 0L }
+
+    /**
+     * Record the newest session start. A new session also un-stops the
+     * "we'll stop these for now" run of reminders.
+     */
+    suspend fun bumpLastSessionSec(sec: Long) = store.edit { prefs ->
+        if (sec > (prefs[LAST_SESSION] ?: 0L)) prefs[LAST_SESSION] = sec
+        prefs[REMINDERS_STOPPED] = false
+    }
+
+    /** Set when the long-gap "we'll stop these" reminder has gone out, so it goes out once. */
+    val remindersStopped: Flow<Boolean> get() = store.data.map { it[REMINDERS_STOPPED] ?: false }
+    suspend fun setRemindersStopped(stopped: Boolean) = store.edit { it[REMINDERS_STOPPED] = stopped }
 }

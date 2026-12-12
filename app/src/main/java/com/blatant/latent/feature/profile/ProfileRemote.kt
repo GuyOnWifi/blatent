@@ -87,20 +87,6 @@ internal object ProfileRemote {
         }) { filter { eq("id", id) } }
     }
 
-    /**
-     * Friendship is a request the other person accepts, so "Friend" calls the
-     * send_friend_request rpc (the table itself isn't writable by clients).
-     * Latent has no Following or Muted state to map the other chips onto.
-     */
-    suspend fun setRelationship(friend: FriendProfile, status: Relationship) {
-        if (status != Relationship.Friend || currentUserId() == null) return
-        Supabase.client.postgrest.rpc("send_friend_request", buildJsonObject { put("p_username", friend.handle) })
-    }
-
-    suspend fun signOut() {
-        Supabase.client.auth.signOut()
-    }
-
     private fun JsonObject.toProfile(): FriendProfile? {
         val id = str("id") ?: return null
         return FriendProfile(
@@ -141,11 +127,4 @@ internal object ProfileRemote {
     /** Android writes epoch seconds; Postgres timestamptz comes back ISO. Take either. */
     private fun JsonObject.epochSec(key: String): Long? =
         long(key) ?: str(key)?.let { runCatching { OffsetDateTime.parse(it).toEpochSecond() }.getOrNull() }
-}
-
-/** Where you stand with someone: the "Friend ▾" chip. */
-enum class Relationship(val wire: String, val label: String) {
-    Friend("friend", "Friend"),
-    Following("following", "Following"),
-    Muted("muted", "Muted"),
 }

@@ -212,7 +212,7 @@ internal fun SpeedPill(
                     .background(LatentColors.Ink.copy(alpha = 0.72f))
                     .border(1.dp, LatentColors.Border, CircleShape)
                     .clickable(role = Role.Button, onClick = onToggle)
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(speedLabel(speed), color = LatentColors.Accent, style = LatentTypography.mono.copy(fontSize = 13.sp))
             }
@@ -232,7 +232,7 @@ internal fun SpeedPill(
                             .clip(CircleShape)
                             .background(if (selected) LatentColors.Accent else Color.Transparent)
                             .clickable(role = Role.Button) { onPick(choice) }
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         Text(
                             speedLabel(choice),
@@ -255,13 +255,6 @@ internal fun SpeedPill(
 internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val square by animateDpAsState(if (recording) 44.dp else 56.dp, label = "square")
     val corner by animateDpAsState(if (recording) 13.dp else 18.dp, label = "corner")
-    val spin = rememberInfiniteTransition(label = "spin")
-    val angle by spin.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(60_000, easing = LinearEasing), RepeatMode.Restart),
-        label = "angle",
-    )
     Box(
         modifier
             .size(96.dp)
@@ -275,25 +268,21 @@ internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> U
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(
-            Modifier
-                .fillMaxSize()
-                .rotate(if (recording) angle else 0f)
-        ) {
-            val ticks = 44
-            val outer = size.minDimension / 2f - 2.dp.toPx()
-            val inner = outer - 6.dp.toPx()
-            val c = center
-            for (i in 0 until ticks) {
-                val a = (2 * PI * i / ticks).toFloat()
-                drawLine(
-                    color = LatentColors.Paper.copy(alpha = if (recording) 0.9f else 0.7f),
-                    start = Offset(c.x + inner * cos(a), c.y + inner * sin(a)),
-                    end = Offset(c.x + outer * cos(a), c.y + outer * sin(a)),
-                    strokeWidth = 1.6.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            }
+        if (recording) {
+            // The second hand only ticks while a session runs. Reading `angle` in
+            // this branch — not in RecordButton — keeps the per-frame
+            // recomposition inside the ring child, and the idle button pays no
+            // animation at all.
+            val spin = rememberInfiniteTransition(label = "spin")
+            val angle by spin.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(tween(60_000, easing = LinearEasing), RepeatMode.Restart),
+                label = "angle",
+            )
+            TickRing(angle, recording)
+        } else {
+            TickRing(0f, recording)
         }
         Box(
             Modifier
@@ -301,6 +290,35 @@ internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> U
                 .shadow(10.dp, RoundedCornerShape(corner), spotColor = LatentColors.Accent)
                 .background(LatentColors.Accent, RoundedCornerShape(corner))
         )
+    }
+}
+
+/**
+ * The radial-dash ring, isolated in its own composable so a spinning frame
+ * recomposes the Canvas only — never the button's slot table, shadow or
+ * morph state around it.
+ */
+@Composable
+private fun TickRing(angle: Float, recording: Boolean) {
+    Canvas(
+        Modifier
+            .fillMaxSize()
+            .rotate(angle),
+    ) {
+        val ticks = 44
+        val outer = size.minDimension / 2f - 2.dp.toPx()
+        val inner = outer - 6.dp.toPx()
+        val c = center
+        for (i in 0 until ticks) {
+            val a = (2 * PI * i / ticks).toFloat()
+            drawLine(
+                color = LatentColors.Paper.copy(alpha = if (recording) 0.9f else 0.7f),
+                start = Offset(c.x + inner * cos(a), c.y + inner * sin(a)),
+                end = Offset(c.x + outer * cos(a), c.y + outer * sin(a)),
+                strokeWidth = 1.6.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+        }
     }
 }
 

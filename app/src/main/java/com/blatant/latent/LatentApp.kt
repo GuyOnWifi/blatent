@@ -2,12 +2,36 @@ package com.blatant.latent
 
 import android.app.Application
 import com.blatant.latent.data.Prefs
+import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.local.AppDatabase
+import com.blatant.latent.notify.Reminders
+import com.blatant.latent.record.CameraRecorder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class LatentApp : Application() {
+
+    /** Application-wide background work: nothing here is tied to a screen. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         AppDatabase.instance = AppDatabase.get(this)
         Prefs.init(this)
+        // Recently deleted items are promised gone after 30 days, not "after you
+        // next open Settings". Sweep at launch (and on a cold start after a
+        // long break) and take their videos and posters with them.
+        scope.launch {
+            runCatching { SessionRepository(AppDatabase.instance).purgeExpired() }
+        }
+        // Warm the CameraX provider at launch so the record screen doesn't pay
+        // for ProcessCameraProvider discovery on its first composition. Idempotent.
+        CameraRecorder.init(this)
+        // One daily reminder job, kept in step with the Settings switch.
+        scope.launch {
+            Prefs.notificationsOn.collect { Reminders.setEnabled(this@LatentApp, it) }
+        }
     }
 }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.WavingHand
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.AlertDialog
@@ -70,6 +72,8 @@ import com.blatant.latent.core.LatentColors
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.formatDuration
+import com.blatant.latent.feature.friends.FriendsRepository
+import com.blatant.latent.feature.friends.Standing
 import com.blatant.latent.ui.Routes
 import kotlinx.coroutines.launch
 import java.time.YearMonth
@@ -87,9 +91,11 @@ private val PagePad = 20.dp
 fun ProfileScreen(nav: NavHostController, handle: String?) {
     val vm: ProfileViewModel = viewModel(key = "profile:${handle ?: "me"}") { ProfileViewModel(handle) }
     val ui by vm.state.collectAsStateWithLifecycle()
-    val relationship by vm.relationship.collectAsStateWithLifecycle()
+    val friends by com.blatant.latent.feature.friends.FriendsRepository.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // A friend's page needs to know where you stand with them (add / requested / friends).
+    androidx.compose.runtime.LaunchedEffect(handle) { if (handle != null) FriendsRepository.refresh() }
 
     var view by rememberSaveable { mutableStateOf(ProfileView.Chart) }
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -98,8 +104,17 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
 
     val stats = vm.stats
     val tags = remember(ui.sessions) { stats.tagsByWeight(ui.sessions) }
-    val filtered = remember(ui.sessions, tagFilter) {
-        tagFilter?.let { t -> ui.sessions.filter { it.tag == t } } ?: ui.sessions
+    // Subtags count in the tag they sit inside; the nesting is yours alone, so friends' pages ignore it.
+    val rules by com.blatant.latent.data.Prefs.tagRules.collectAsStateWithLifecycle(initialValue = com.blatant.latent.data.TagRules())
+    val filtered = remember(ui.sessions, tagFilter, rules, ui.isMe) {
+        tagFilter?.let { t ->
+            ui.sessions.filter { if (ui.isMe) rules.isIn(it.tag, t) else it.tag == t }
+        } ?: ui.sessions
+    }
+    val firstLogDay = remember(ui.sessions) {
+        ui.sessions.minOfOrNull { it.startedAtSec }?.let {
+            java.time.Instant.ofEpochSecond(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        }
     }
     val streak = remember(ui.sessions) { stats.streakWeeks(ui.sessions) }
     val heat = remember(filtered, month) { stats.heatmapFor(filtered, month) }
@@ -128,23 +143,51 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                 },
             )
         }
-        full("identity") { Identity(ui, streak) }
+        full("identity") {
+            Identity(ui, streak, onFriends = {
+                if (ui.isMe) nav.navigate(Routes.FRIENDS) else nav.navigate(Routes.friendsOf(ui.handle))
+            })
+        }
         if (!ui.isMe) {
             full("actions") {
+                val standing = friends.standing(ui.handle)
+                val person = (friends.friends + friends.sent + friends.incoming).firstOrNull { it.handle == ui.handle }
+                fun say(msg: String?, ok: String) =
+                    Toast.makeText(context, msg ?: ok, Toast.LENGTH_SHORT).show()
                 FriendActions(
-                    relationship = relationship,
-                    onRelationship = vm::setRelationship,
+                    standing = standing,
+                    onAdd = { scope.launch { say(FriendsRepository.send(ui.handle), "Request sent to @${ui.handle}.") } },
+                    onCancel = {
+                        person?.friendshipId?.let { id ->
+                            scope.launch { say(FriendsRepository.cancel(id), "Request cancelled.") }
+                        }
+                    },
+                    onRespond = { accept ->
+                        person?.friendshipId?.let { id ->
+                            scope.launch {
+                                say(FriendsRepository.respond(id, accept), if (accept) "You and @${ui.handle} are friends." else "Declined.")
+                            }
+                        }
+                    },
+                    onRemove = {
+                        person?.id?.let { id -> scope.launch { say(FriendsRepository.remove(id), "Removed @${ui.handle}.") } }
+                    },
                     onMessage = {
                         Toast.makeText(context, "Messages aren't on Android yet.", Toast.LENGTH_SHORT).show()
                     },
                     onNudge = {
-                        vm.nudge()
-                        Toast.makeText(context, "Nudged @${ui.handle} to lock in", Toast.LENGTH_SHORT).show()
+                        scope.launch { say(vm.nudge(), "Nudged @${ui.handle} to lock in") }
                     },
                 )
             }
         }
         full("toggle") { ViewToggle(view) { view = it } }
+
+        // Sessions recorded signed out live on this phone only. Offer to link
+        // them here rather than showing them (or uploading them) unasked.
+        if (ui.isMe && ui.unownedCount > 0) {
+            full("unowned") { ClaimNote(ui.unownedCount) { vm.claimUnowned() } }
+        }
 
         ui.emptyReason?.let { reason -> full("reason") { EmptyNote(reason) } }
 
@@ -163,6 +206,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                         month = month,
                         secondsByDay = heat,
                         onMonthChange = { month = it },
+                        firstLogDay = firstLogDay,
                         modifier = Modifier.padding(horizontal = PagePad).padding(top = 12.dp, bottom = 24.dp),
                     )
                 }
@@ -269,7 +313,7 @@ private fun MenuRow(label: String, destructive: Boolean = false, onClick: () -> 
 }
 
 @Composable
-private fun Identity(ui: ProfileUi, streakWeeks: Int) {
+private fun Identity(ui: ProfileUi, streakWeeks: Int, onFriends: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = PagePad)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Avatar(ui.avatarUrl)
@@ -286,7 +330,7 @@ private fun Identity(ui: ProfileUi, streakWeeks: Int) {
                     )
                     Spacer(Modifier.width(8.dp))
                     // Weekly streak rides next to the name, flame + count, like the iPhone header.
-                    val streakLabel = if (streakWeeks == 1) "1 week streak" else "$streakWeeks week streak"
+                    val streakLabel = if (streakWeeks == 1) "1 week streak" else "$streakWeeks weeks streak"
                     Row(
                         Modifier.semantics(mergeDescendants = true) { contentDescription = streakLabel },
                         verticalAlignment = Alignment.CenterVertically,
@@ -305,7 +349,7 @@ private fun Identity(ui: ProfileUi, streakWeeks: Int) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    StatTrio(ui.friendsCount?.toString() ?: "–", "Friends")
+                    StatTrio(ui.friendsCount?.toString() ?: "–", "Friends", onClick = onFriends)
                     StatTrio(formatDuration(ui.allTimeSec), "All time")
                     StatTrio(formatDuration(ui.longestSec), "Longest")
                 }
@@ -326,7 +370,8 @@ private fun Avatar(url: String?) {
         contentAlignment = Alignment.Center,
     ) {
         if (url != null) {
-            AsyncImage(url, "Avatar", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            // decorative: the display name right beside it carries the identity
+            AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
             Icon(Icons.Rounded.Person, null, Modifier.size(34.dp), tint = LatentColors.Text3)
         }
@@ -334,8 +379,16 @@ private fun Avatar(url: String?) {
 }
 
 @Composable
-private fun StatTrio(value: String, caption: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun StatTrio(value: String, caption: String, onClick: (() -> Unit)? = null) {
+    Column(
+        (if (onClick != null) {
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClickLabel = caption, onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        } else Modifier),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Text(value, style = LatentTypography.sansSemibold.copy(fontSize = 17.sp, lineHeight = 22.sp), color = LatentColors.Paper)
         Text(caption, style = LatentTypography.sans.copy(fontSize = 13.sp, lineHeight = 17.sp), color = LatentColors.Text2)
     }
@@ -343,26 +396,52 @@ private fun StatTrio(value: String, caption: String) {
 
 @Composable
 private fun FriendActions(
-    relationship: Relationship,
-    onRelationship: (Relationship) -> Unit,
+    standing: Standing,
+    onAdd: () -> Unit,
+    onCancel: () -> Unit,
+    onRespond: (Boolean) -> Unit,
+    onRemove: () -> Unit,
     onMessage: () -> Unit,
     onNudge: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = PagePad).padding(bottom = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f)) {
-            ActionButton(Modifier.fillMaxWidth(), onClick = { open = true }) {
-                Text(relationship.label, style = LatentTypography.sansSemibold, color = LatentColors.Paper)
-                Spacer(Modifier.width(4.dp))
-                Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = LatentColors.Text2)
-            }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = LatentColors.Control) {
-                Relationship.entries.forEach { r ->
-                    MenuRow(r.label) { open = false; onRelationship(r) }
+            if (standing == Standing.None) {
+                Row(
+                    Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(12.dp))
+                        .background(LatentColors.Accent).clickable(onClick = onAdd),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) { Text("Add friend", style = LatentTypography.sansSemibold, color = LatentColors.OnAccent) }
+            } else {
+                ActionButton(Modifier.fillMaxWidth(), onClick = { open = true }) {
+                    Text(
+                        when (standing) {
+                            // iOS labels the relationship, singular: "Friend ⌄".
+                            Standing.Friends -> "Friend"
+                            Standing.Requested -> "Requested"
+                            else -> "Asked you"
+                        },
+                        style = LatentTypography.sansSemibold, color = LatentColors.Paper,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = LatentColors.Text2)
+                }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = LatentColors.Control) {
+                    when (standing) {
+                        Standing.Friends -> MenuRow("Remove friend", destructive = true) { open = false; confirmRemove = true }
+                        Standing.Requested -> MenuRow("Cancel request") { open = false; onCancel() }
+                        else -> {
+                            MenuRow("Accept") { open = false; onRespond(true) }
+                            MenuRow("Decline") { open = false; onRespond(false) }
+                        }
+                    }
                 }
             }
         }
@@ -370,6 +449,16 @@ private fun FriendActions(
             Text("Message", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
         }
         CircleButton(Icons.Rounded.WavingHand, "Nudge", onNudge, size = 40)
+    }
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            containerColor = LatentColors.Surface,
+            title = { Text("Remove friend?", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
+            text = { Text("You'll stop seeing each other's sessions. You can send a new request later.", style = LatentTypography.sans, color = LatentColors.Text2) },
+            confirmButton = { TextButton(onClick = { confirmRemove = false; onRemove() }) { Text("Remove", color = LatentColors.Recording) } },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel", color = LatentColors.Text2) } },
+        )
     }
 }
 
@@ -387,6 +476,43 @@ private fun ActionButton(modifier: Modifier, onClick: () -> Unit, content: @Comp
 }
 
 @Composable
+private fun ClaimNote(count: Int, onClaim: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PagePad)
+            .padding(top = 14.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(LatentColors.Control)
+            .padding(16.dp),
+    ) {
+        Text(
+            if (count == 1) "1 session on this phone isn't linked to an account."
+            else "$count sessions on this phone aren't linked to an account.",
+            style = LatentTypography.sansSemibold,
+            color = LatentColors.Paper,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "They were recorded while you were signed out, so they stay on the device and aren't in this account's grid or totals.",
+            style = LatentTypography.sans.copy(fontSize = 13.sp),
+            color = LatentColors.Text2,
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Add to this account",
+            Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(LatentColors.Accent)
+                .clickable(onClick = onClaim)
+                .padding(horizontal = 16.dp, vertical = 9.dp),
+            style = LatentTypography.sansSemibold,
+            color = LatentColors.OnAccent,
+        )
+    }
+}
+
+@Composable
 private fun ViewToggle(view: ProfileView, onChange: (ProfileView) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = PagePad)) {
         Row(Modifier.fillMaxWidth()) {
@@ -396,12 +522,18 @@ private fun ViewToggle(view: ProfileView, onChange: (ProfileView) -> Unit) {
             ).forEach { (v, icon) ->
                 val active = v == view
                 Column(
-                    Modifier.weight(1f).clickable { onChange(v) },
+                    Modifier
+                        .weight(1f)
+                        .selectable(
+                            selected = active,
+                            role = Role.Tab,
+                            onClick = { onChange(v) },
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(
                         icon, if (v == ProfileView.Chart) "Chart" else "Sessions",
-                        Modifier.padding(vertical = 10.dp).size(20.dp),
+                        Modifier.padding(vertical = 12.dp).size(20.dp),
                         tint = if (active) LatentColors.Paper else LatentColors.Text3,
                     )
                     Box(
@@ -425,7 +557,7 @@ private fun TagChips(tags: List<String>, selected: String?, onSelect: (String?) 
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Tag emoji are a device-local choice (Settings → Tags); friends' tags show plain.
-        val emoji by com.blatant.latent.data.Prefs.tagEmoji.collectAsState(initial = emptyMap())
+        val emoji by com.blatant.latent.data.Prefs.tagEmoji.collectAsStateWithLifecycle(initialValue = emptyMap())
         Chip("All", selected == null) { onSelect(null) }
         tags.forEach { t ->
             val label = emoji[t]?.let { "$it  $t" } ?: t
@@ -441,8 +573,8 @@ private fun Chip(label: String, active: Boolean, onClick: () -> Unit) {
         Modifier
             .clip(RoundedCornerShape(50))
             .background(if (active) LatentColors.Paper else LatentColors.Control)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 9.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         style = LatentTypography.sans.copy(fontSize = 14.sp),
         color = if (active) LatentColors.Ink else LatentColors.Paper,
         maxLines = 1,

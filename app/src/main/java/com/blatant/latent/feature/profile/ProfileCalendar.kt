@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -23,10 +24,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
+import com.blatant.latent.R
+import com.blatant.latent.core.formatDuration
+import java.time.format.DateTimeFormatter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,11 +50,16 @@ import java.time.YearMonth
 import java.time.format.TextStyle
 import java.util.Locale
 
-/** Butter at four strengths. Index = [StatsRepository.heatLevel]; 0 is drawn as an outline. */
-private val heatAlpha = floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+/** Butter in [maxLevel] even steps: level 1 is the faintest, [maxLevel] is full butter. 0 is an empty tile. */
+private fun heatColor(level: Int, maxLevel: Int): Color =
+    if (level == 0) Color.Transparent else LatentColors.Accent.copy(alpha = level.toFloat() / maxLevel)
 
-private fun heatColor(level: Int): Color =
-    if (level == 0) Color.Transparent else LatentColors.Accent.copy(alpha = heatAlpha[level])
+/** One legend swatch: its label and the heat level it is painted at. */
+data class HeatBucket(val label: String, val level: Int)
+
+/** The per-day buckets of a person's own profile, straight from the shot: 0, <25m, <1h30, <3h, 3h+. */
+val PersonalHeat =
+    listOf(HeatBucket("0", 0), HeatBucket("<25m", 1), HeatBucket("<1h30", 2), HeatBucket("<3h", 3), HeatBucket("3h+", 4))
 
 /**
  * The month you can see at a glance: one rounded square per day, the more butter
@@ -55,9 +72,16 @@ fun ProfileCalendar(
     secondsByDay: Map<Int, Long>,
     onMonthChange: (YearMonth) -> Unit,
     modifier: Modifier = Modifier,
+    /** Seconds in a day -> heat level (0 = empty). Defaults to a person's own day buckets. */
+    levelOf: (Long) -> Int = StatsRepository::heatLevel,
+    legend: List<HeatBucket> = PersonalHeat,
+    /** The earliest day anyone logged anything, so an empty past day can say "by this date". */
+    firstLogDay: LocalDate? = null,
 ) {
     val current = YearMonth.now()
     val today = LocalDate.now()
+    val maxLevel = legend.maxOf { it.level }
+    var selected by remember(month) { mutableStateOf<Int?>(null) }
     Column(
         modifier
             .fillMaxWidth()
@@ -83,7 +107,7 @@ fun ProfileCalendar(
         }
         Spacer(Modifier.height(10.dp))
 
-        val gap = 8.dp
+        val gap = 3.dp
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
             listOf("S", "M", "T", "W", "T", "F", "S").forEach {
                 Text(
@@ -106,10 +130,15 @@ fun ProfileCalendar(
                     val day = week.getOrNull(i)
                     Box(Modifier.weight(1f).aspectRatio(1f)) {
                         if (day != null) {
+                            val sec = secondsByDay[day] ?: 0L
                             DayCell(
                                 day = day,
-                                level = StatsRepository.heatLevel(secondsByDay[day] ?: 0L),
+                                level = levelOf(sec),
+                                maxLevel = maxLevel,
                                 isToday = month.atDay(day) == today,
+                                selected = selected == day,
+                                label = dayLabel(month.atDay(day), sec),
+                                onClick = { selected = if (selected == day) null else day },
                             )
                         }
                     }
@@ -117,8 +146,27 @@ fun ProfileCalendar(
             }
         }
 
+        selected?.let { day ->
+            val date = month.atDay(day)
+            val sec = secondsByDay[day] ?: 0L
+            Text(
+                when {
+                    sec > 0 -> stringResource(
+                        R.string.label_colon,
+                        date.format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())),
+                        formatDuration(sec),
+                    )
+                    firstLogDay == null || date.isBefore(firstLogDay) -> stringResource(R.string.heat_before_first)
+                    else -> stringResource(R.string.heat_empty_day)
+                },
+                Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                style = LatentTypography.sans.copy(fontSize = 14.sp),
+                color = LatentColors.Text2,
+                textAlign = TextAlign.Center,
+            )
+        }
         Spacer(Modifier.height(4.dp))
-        HeatLegend(Modifier.align(Alignment.End))
+        HeatLegend(legend, maxLevel, Modifier.align(Alignment.End))
     }
 }
 
@@ -131,7 +179,7 @@ private fun MonthPill(month: YearMonth, onJumpToNow: () -> Unit) {
             .background(LatentColors.Control)
             .border(1.dp, LatentColors.Border, RoundedCornerShape(50))
             .clickable(onClick = onJumpToNow)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("$name ${month.year}", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
@@ -142,47 +190,64 @@ private fun MonthPill(month: YearMonth, onJumpToNow: () -> Unit) {
 }
 
 @Composable
-private fun DayCell(day: Int, level: Int, isToday: Boolean) {
+private fun DayCell(day: Int, level: Int, maxLevel: Int, isToday: Boolean, selected: Boolean, label: String, onClick: () -> Unit) {
     val shape = RoundedCornerShape(8.dp)
     val border = when {
+        selected -> LatentColors.Paper
         isToday -> LatentColors.Paper.copy(alpha = 0.6f)
         else -> Color.Transparent
     }
+    // The tap target is the whole grid cell (~41dp at 360dp wide); the tile is
+    // inset by 2dp so the visual gaps still read.
     Box(
         Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .clip(shape)
-            // empty days are filled ink tiles, not outlines, like the iPhone
-            .background(if (level == 0) LatentColors.Control else heatColor(level))
-            .border(1.dp, border, shape),
+            .fillMaxSize()
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            day.toString(),
-            style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
-            color = when (level) {
-                0 -> LatentColors.Text2
-                1 -> LatentColors.Paper
-                else -> LatentColors.OnAccent
-            },
-        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(2.dp)
+                .clip(shape)
+                // empty days are filled ink tiles, not outlines, like the iPhone
+                .background(if (level == 0) LatentColors.Control else heatColor(level, maxLevel))
+                .border(1.dp, border, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                day.toString(),
+                style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
+                color = when {
+                    level == 0 -> LatentColors.Text2
+                    level * 2 <= maxLevel -> LatentColors.Paper
+                    else -> LatentColors.OnAccent
+                },
+            )
+        }
     }
 }
 
+/** "December 12, 1h 20m" — a day cell the screen reader can actually name. */
+private fun dayLabel(date: LocalDate, sec: Long): String {
+    val d = date.format(DateTimeFormatter.ofPattern("MMMM d", Locale.getDefault()))
+    return if (sec > 0) "$d, ${formatDuration(sec)}" else d
+}
+
 @Composable
-private fun HeatLegend(modifier: Modifier = Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        listOf("0", "<25m", "<1h30", "<3h", "3h+").forEachIndexed { level, label ->
+private fun HeatLegend(buckets: List<HeatBucket>, maxLevel: Int, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        buckets.forEach { b ->
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     Modifier
                         .size(width = 30.dp, height = 10.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(if (level == 0) LatentColors.Control else heatColor(level))
+                        .background(if (b.level == 0) LatentColors.Control else heatColor(b.level, maxLevel))
                 )
                 Spacer(Modifier.height(3.dp))
-                Text(label, style = LatentTypography.mono.copy(fontSize = 9.sp), color = LatentColors.Text3)
+                Text(b.label, style = LatentTypography.mono.copy(fontSize = 9.sp), color = LatentColors.Text3, maxLines = 1, softWrap = false)
             }
         }
     }

@@ -2,7 +2,7 @@ package com.blatant.latent.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.draw.clip
@@ -33,10 +33,18 @@ import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import com.blatant.latent.analytics.Analytics
+import com.blatant.latent.data.Prefs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -46,6 +54,8 @@ import androidx.navigation.compose.rememberNavController
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.feature.auth.AuthSheetHost
 import com.blatant.latent.feature.edit.EditScreen
+import com.blatant.latent.feature.friends.FriendsOfScreen
+import com.blatant.latent.feature.friends.FriendsScreen
 import com.blatant.latent.feature.group.StudyGroupScreen
 import com.blatant.latent.feature.home.HomeScreen
 import com.blatant.latent.feature.profile.ProfileScreen
@@ -65,10 +75,13 @@ object Routes {
     const val GROUP = "group"
     const val SETTINGS = "settings"
     const val WELCOME = "welcome"
+    const val FRIENDS = "friends"
+    const val FRIENDS_OF = "friends_of/{handle}"
 
     fun session(id: String) = "session/$id"
     fun friend(handle: String) = "friend/$handle"
     fun edit(id: String) = "edit/$id"
+    fun friendsOf(handle: String) = "friends_of/$handle"
 }
 
 @Composable
@@ -77,6 +90,23 @@ fun LatentRoot() {
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
     AuthSheetHost()
+
+    // Back after 30+ days away: ask once why. The gap is measured between app opens.
+    var surveyOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val last = Prefs.lastOpenedSec.first()
+        val now = System.currentTimeMillis() / 1000
+        if (last > 0 && now - last > 30 * 86_400L && Prefs.surveyShownForSec.first() != last) {
+            surveyOpen = true
+            Prefs.setSurveyShownFor(last)
+            Analytics.capture(
+                "survey shown",
+                mapOf("\$survey_id" to "retention_30d"),
+            )
+        }
+        Prefs.setLastOpenedSec(now)
+    }
+    if (surveyOpen) RetentionSurvey { surveyOpen = false }
 
     val showBar = route == null ||
         route == Routes.HOME || route == Routes.RECORD || route == Routes.PROFILE
@@ -93,7 +123,14 @@ fun LatentRoot() {
         val underBar = route == Routes.RECORD
         val barInset = inner.calculateBottomPadding()
         Box(Modifier.padding(if (underBar) PaddingValues(top = inner.calculateTopPadding()) else inner)) {
-            NavHost(nav, startDestination = Routes.HOME) {
+            // First launch opens on the welcome flow; wait for the saved answer so the
+            // graph is built once with the right start. (Blank ink for a frame or two.)
+            // Read once: the flow flips to "seen" the moment Welcome appears, and a changed
+            // startDestination would rebuild the graph out from under it.
+            var start by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(Unit) { start = if (Prefs.welcomeSeen.first()) Routes.HOME else Routes.WELCOME }
+            val startRoute = start ?: return@Box
+            NavHost(nav, startDestination = startRoute) {
                 composable(Routes.HOME) { HomeScreen(nav) }
                 composable(Routes.RECORD) { RecordScreen(nav, bottomInset = barInset) }
                 composable(Routes.PROFILE) { ProfileScreen(nav, handle = null) }
@@ -107,6 +144,10 @@ fun LatentRoot() {
                     EditScreen(nav, entry.arguments?.getString("sessionId") ?: "")
                 }
                 composable(Routes.GROUP) { StudyGroupScreen(nav) }
+                composable(Routes.FRIENDS) { FriendsScreen(nav) }
+                composable(Routes.FRIENDS_OF) { entry ->
+                    FriendsOfScreen(entry.arguments?.getString("handle").orEmpty(), nav)
+                }
                 composable(Routes.SETTINGS) { SettingsScreen(nav) }
                 // latent://welcome reopens the flow (handy for QA without signing out).
                 composable(Routes.WELCOME, deepLinks = listOf(navDeepLink { uriPattern = "latent://welcome" })) {
@@ -172,7 +213,7 @@ private fun RowScope.TabSlot(
             .fillMaxHeight()
             .clip(RoundedCornerShape(24.dp))
             .background(if (selected) LatentColors.Paper else Color.Transparent)
-            .clickable(onClick = onClick),
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

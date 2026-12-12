@@ -60,6 +60,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -295,7 +297,11 @@ internal fun ShareRow(onShare: (ShareTarget) -> Unit) {
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { onShare(t) },
+                        // 38dp glyph + 3dp around = a 44dp target; the drawn tile
+                        // carries no semantics of its own.
+                        .clickable(onClick = { onShare(t) })
+                        .padding(3.dp)
+                        .semantics(mergeDescendants = true) { contentDescription = "Share to ${t.label}" },
                 ) { ShareGlyph(t) }
             }
         }
@@ -344,7 +350,7 @@ internal fun EditorSheet(
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (on) LatentColors.Control else Color.Transparent)
                         .clickable { onTab(t) }
-                        .padding(vertical = 9.dp),
+                        .padding(vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

@@ -11,40 +11,118 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 
 /**
  * Sessions are written to Room first — the phone is the source of truth —
- * then pushed to Supabase when a key and a network are around. "Saved to the
- * cloud, not your camera roll."
+ * then pushed to Supabase when a key, an account and a network are around.
+ * "Saved to the cloud, not your camera roll."
+ *
+ * Rows are scoped to the account that recorded them ([SessionRow.ownerId]), so
+ * signing out hides that account's work and signing in as someone else never
+ * shows it. A session recorded with nobody signed in has no owner and is only
+ * ever uploaded after the person explicitly claims it on the profile page.
  */
 class SessionRepository(private val db: AppDatabase) {
 
-    val sessions: Flow<List<Session>> =
-        db.sessionDao().observeAll().map { rows -> rows.map { it.toDomain() } }
+    private val dao = db.sessionDao()
 
-    suspend fun save(session: Session) {
-        db.sessionDao().upsert(session.toRow(dirty = true))
+    /** Everything you recorded on this account, except posts in Recently deleted. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val sessions: Flow<List<Session>> =
+        combine(
+            Supabase.userId.flatMapLatest { owner -> dao.observeFor(owner) },
+            Prefs.deletedSessions,
+        ) { rows, gone ->
+            rows.filter { it.id !in gone }.map { it.toDomain() }
+        }
+
+    /** Posts in Recently deleted, newest deletion first, with when they were deleted. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val recentlyDeleted: Flow<List<Pair<Session, Long>>> =
+        combine(
+            Supabase.userId.flatMapLatest { owner -> dao.observeFor(owner) },
+            Prefs.deletedSessions,
+        ) { rows, gone ->
+            rows.mapNotNull { r -> gone[r.id]?.let { r.toDomain() to it } }.sortedByDescending { it.second }
+        }
+
+    /** Sessions recorded signed out and not yet claimed by an account. */
+    val unownedCount: Flow<Int> = dao.observeUnownedCount()
+
+    /** Deleting a tag's posts parks them here for [DELETED_KEEP_DAYS] days. */
+    suspend fun moveToRecentlyDeleted(ids: Collection<String>) {
+        val now = System.currentTimeMillis() / 1000
+        Prefs.editDeletedSessions { cur -> cur + ids.associateWith { now } }
     }
 
-    suspend fun get(id: String): Session? =
-        db.sessionDao().byId(id)?.toDomain()
+    suspend fun restore(id: String) = Prefs.editDeletedSessions { it - id }
 
-    suspend fun delete(id: String) = db.sessionDao().delete(id)
+    /** Anything older than 30 days in Recently deleted is gone for good, video included. */
+    suspend fun purgeExpired() {
+        val cutoff = System.currentTimeMillis() / 1000 - DELETED_KEEP_DAYS * 86_400
+        val expired = Prefs.deletedSessions.first().filterValues { it < cutoff }.keys
+        if (expired.isEmpty()) return
+        dao.byIds(expired.toList()).forEach { deleteLocalMedia(it) }
+        expired.forEach { dao.delete(it) }
+        Prefs.editDeletedSessions { it - expired }
+    }
 
     /**
-     * Push every dirty row to the shared backend. No-op when there is no key.
-     * Signed out, rows simply stay dirty and go up after the next sign-in.
+     * Writes the row with the account that is signed in right now. Signed out,
+     * [SessionRow.ownerId] stays null: the session lives on this device and is
+     * never uploaded until someone claims it.
+     */
+    suspend fun save(session: Session) {
+        dao.upsert(session.toRow(ownerId = Supabase.currentOwnerId(), dirty = true))
+        // The daily reminder measures its gap from here; a new session also
+        // un-stops the "we'll stop these for now" reminders.
+        Prefs.bumpLastSessionSec(session.startedAtSec)
+    }
+
+    /** Only this account's sessions open; another account's id reads as missing. */
+    suspend fun get(id: String): Session? =
+        dao.byIdFor(id, Supabase.currentOwnerId())?.toDomain()
+
+    /** Deletes one session for good, local files included. */
+    suspend fun delete(id: String) {
+        dao.byId(id)?.let { deleteLocalMedia(it) }
+        dao.delete(id)
+        Prefs.editDeletedSessions { it - id }
+    }
+
+    /**
+     * Hands the sessions recorded while signed out to the signed-in account and
+     * queues them for upload. Returns how many moved (0 while signed out).
+     */
+    suspend fun claimUnowned(): Int {
+        val me = Supabase.currentOwnerId() ?: return 0
+        return dao.adoptUnowned(me)
+    }
+
+    /**
+     * Push every dirty row that belongs to the signed-in account. No-op when
+     * there is no key or nobody is signed in. Account-less rows are skipped on
+     * purpose: the next person to sign in must not inherit them.
      */
     suspend fun pushDirty() {
         if (!Supabase.enabled) return
-        val me = runCatching { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull() ?: return
-        for (row in db.sessionDao().dirtyRows()) {
+        val me = Supabase.currentOwnerId() ?: return
+        if (me != pushOwner) {
+            // work_type ids are per account; never reuse another account's
+            workTypes.clear()
+            pushOwner = me
+        }
+        for (row in dao.dirtyRowsFor(me)) {
             runCatching { push(me, row) }
-                .onSuccess { db.sessionDao().upsert(row.copy(dirty = false)) }
+                .onSuccess { dao.upsert(row.copy(dirty = false)) }
                 .onFailure { Log.w("SessionRepository", "push ${row.id} failed", it) }
         }
     }
@@ -95,6 +173,20 @@ class SessionRepository(private val db: AppDatabase) {
 
     private val workTypes = HashMap<String, String>()
 
+    /** Whose id [workTypes] was filled for, so it is never reused across accounts. */
+    private var pushOwner: String? = null
+
+    /**
+     * Removes the timelapse and poster this row kept on disk. Without this the
+     * "deleted for good" promise only shrinks the database and the videos sit
+     * in internal storage forever.
+     */
+    private fun deleteLocalMedia(row: SessionRow) {
+        listOfNotNull(row.videoLocalPath, row.thumbnailLocalPath).forEach { path ->
+            runCatching { File(path).delete() }
+        }
+    }
+
     private fun SessionRow.toDomain() = Session(
         id = id,
         startedAtSec = startedAtSec,
@@ -110,8 +202,9 @@ class SessionRepository(private val db: AppDatabase) {
         sharedAtSec = sharedAtSec,
     )
 
-    private fun Session.toRow(dirty: Boolean) = SessionRow(
+    private fun Session.toRow(ownerId: String?, dirty: Boolean) = SessionRow(
         id = id,
+        ownerId = ownerId,
         startedAtSec = startedAtSec,
         durationSec = durationSec,
         tag = tag,
@@ -125,4 +218,8 @@ class SessionRepository(private val db: AppDatabase) {
         sharedAtSec = sharedAtSec,
         dirty = dirty,
     )
+
+    companion object {
+        const val DELETED_KEEP_DAYS = 30L
+    }
 }

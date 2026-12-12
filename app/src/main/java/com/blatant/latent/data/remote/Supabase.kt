@@ -12,8 +12,10 @@ import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The shared backend. api.trylatent.co is a Supabase proxy: the same database the
@@ -39,11 +41,24 @@ object Supabase {
             .distinctUntilChanged()
     }
 
+    /**
+     * The user id to stamp on a locally written row, or null when nobody is
+     * signed in. Waits briefly for the stored session to load, so a session
+     * recorded in the first second after launch isn't mistaken for a signed-out
+     * one; a genuinely signed-out device answers immediately.
+     */
+    suspend fun currentOwnerId(timeoutMs: Long = 2_000L): String? =
+        withTimeoutOrNull(timeoutMs) { userId.first() }
+
     val client: SupabaseClient by lazy {
         createSupabaseClient(
             supabaseUrl = BuildConfig.SUPABASE_URL,
             supabaseKey = BuildConfig.SUPABASE_ANON_KEY,
         ) {
+            // Realtime's expected failures are downgraded by QuietLogging; INFO
+            // chatter from postgrest/auth is not worth a logcat line in release.
+            defaultLogLevel = io.github.jan.supabase.logging.LogLevel.WARNING
+            defaultLoggingFactory = { level -> QuietLogging(level) }
             install(Auth)
             install(Postgrest)
             install(Realtime)

@@ -107,7 +107,7 @@ fun EmojiPickerDialog(onPick: (String?) -> Unit, onDismiss: () -> Unit) {
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
                         .clickable { onPick(null) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -151,7 +151,7 @@ fun EmojiPickerDialog(onPick: (String?) -> Unit, onDismiss: () -> Unit) {
                                 .clip(RoundedCornerShape(50))
                                 .background(if (on) LatentColors.Paper else LatentColors.Control)
                                 .clickable { group = i }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
                         )
                     }
                 }

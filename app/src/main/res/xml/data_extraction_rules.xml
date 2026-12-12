@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 12+ (dataExtractionRules). Same whitelist as backup_rules.xml, for
+    both cloud backup and device-to-device transfer: preferences plus the session
+    database, never the video files or the Supabase auth session in shared_prefs.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="datastore/" />
+        <include domain="database" path="latent.db" />
+        <include domain="database" path="latent.db-wal" />
+        <include domain="database" path="latent.db-shm" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="datastore/" />
+        <include domain="database" path="latent.db" />
+        <include domain="database" path="latent.db-wal" />
+        <include domain="database" path="latent.db-shm" />
+    </device-transfer>
+</data-extraction-rules>

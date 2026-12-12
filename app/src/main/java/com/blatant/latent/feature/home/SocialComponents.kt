@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -61,6 +62,8 @@ import com.blatant.latent.core.formatClock
 import com.blatant.latent.core.formatDuration
 import com.blatant.latent.data.FeedItem
 import com.blatant.latent.data.LiveNowUser
+import com.blatant.latent.R
+import androidx.compose.ui.res.stringResource
 import com.blatant.latent.data.SocialRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -158,7 +161,8 @@ fun LiveNowCard(users: List<LiveNowUser>, emptyText: String, modifier: Modifier 
             Text(
                 emptyText,
                 style = LatentTypography.sans.copy(fontSize = 14.sp),
-                color = LatentColors.Text3,
+                // Body copy, not a caption: Text3 only reaches ~3.4:1 on Surface.
+                color = LatentColors.Text2,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
         } else {
@@ -170,7 +174,26 @@ fun LiveNowCard(users: List<LiveNowUser>, emptyText: String, modifier: Modifier 
                     LiveFriend(u, elapsed = u.elapsedSec + (now - fetchedAt).coerceAtLeast(0))
                 }
             }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                studyingNow(users),
+                style = LatentTypography.sans.copy(fontSize = 14.sp),
+                color = LatentColors.Text2,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
         }
+    }
+}
+
+/** "Eddie is studying now." / "Eddie and 1 other are studying now." / "Eddie and 3 others are studying now." */
+@Composable
+private fun studyingNow(users: List<LiveNowUser>): String {
+    val first = users.first().displayName.substringBefore(' ').ifBlank { users.first().handle }
+    return when (users.size) {
+        1 -> stringResource(R.string.studying_one, first)
+        2 -> stringResource(R.string.studying_one_other, first)
+        else -> stringResource(R.string.studying_many_others, first, (users.size - 1).toString())
     }
 }
 
@@ -260,9 +283,12 @@ fun SessionCard(
     val mine by repo.myKudos.collectAsState()
     val s = item.session
 
-    // Remember what the server said when this card arrived, so a local toggle
-    // moves the count from that base instead of double counting.
-    val serverGiven = remember(item) { s.id in repo.myKudos.value }
+    // Remember what the server said when this card's numbers arrived, so a local
+    // toggle moves the count from that base instead of double counting. Keyed on the
+    // kudos figures, not the whole item: the media pass re-emits the same card with
+    // patched URLs, and re-reading myKudos there made an optimistic tap look
+    // already-counted, so the number visibly dropped by one until the next refresh.
+    val serverGiven = remember(s.id, s.kudosCount, item.kudosUsers.size) { s.id in repo.myKudos.value }
     val given = s.id in mine
     val count = (s.kudosCount + (if (given) 1 else 0) - (if (serverGiven) 1 else 0)).coerceAtLeast(0)
 
@@ -293,7 +319,9 @@ fun SessionCard(
                     )
                 }
             }
-            Icon(Icons.Rounded.MoreHoriz, contentDescription = "More", tint = LatentColors.Text2)
+            // No menu is wired to this glyph yet, so it must not announce itself as a
+            // control: a "More" that does nothing is worse than silence.
+            Icon(Icons.Rounded.MoreHoriz, contentDescription = null, tint = LatentColors.Text2)
         }
 
         // poster
@@ -355,20 +383,28 @@ fun SessionCard(
 
         // actions
         Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // 44dp touch targets for two 22–24dp glyphs; the row is pulled 10dp left
+            // so the heart keeps the same optical left edge as the poster above it.
+            Row(Modifier.offset(x = (-10).dp), verticalAlignment = Alignment.CenterVertically) {
                 KudosHeart(given = given) {
-                    scope.launch { repo.setKudos(s.id, !given) }
+                    scope.launch { repo.toggleKudos(s.id) }
                 }
-                Spacer(Modifier.width(6.dp))
                 Text("$count", style = LatentTypography.sans, color = LatentColors.Paper)
                 Spacer(Modifier.width(18.dp))
-                Icon(
-                    Icons.Outlined.ChatBubbleOutline,
-                    contentDescription = "Comments",
-                    tint = LatentColors.Paper,
-                    modifier = Modifier.size(22.dp).clickable(onClick = onComments),
-                )
-                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onComments),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.ChatBubbleOutline,
+                        contentDescription = "Comments",
+                        tint = LatentColors.Paper,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
                 Text("${s.commentCount}", style = LatentTypography.sans, color = LatentColors.Paper)
             }
             if (item.kudosUsers.isNotEmpty()) {
@@ -426,14 +462,11 @@ private fun KudosRow(names: List<String>, total: Int) {
 fun KudosHeart(given: Boolean, onToggle: () -> Unit) {
     val scale = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
-    Icon(
-        if (given) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-        contentDescription = if (given) "Remove kudos" else "Give kudos",
-        tint = if (given) LatentColors.Accent else LatentColors.Paper,
-        modifier = Modifier
-            .size(24.dp)
-            .scale(scale.value)
+    Box(
+        Modifier
+            .size(44.dp)
             .clickable(
+                role = Role.Button,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
@@ -446,7 +479,15 @@ fun KudosHeart(given: Boolean, onToggle: () -> Unit) {
                     )
                 }
             },
-    )
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (given) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            contentDescription = if (given) "Remove kudos" else "Give kudos",
+            tint = if (given) LatentColors.Accent else LatentColors.Paper,
+            modifier = Modifier.size(24.dp).scale(scale.value),
+        )
+    }
 }
 
 /** A warm, tag-tinted stand-in while the poster loads or when there is none. */

@@ -1,12 +1,10 @@
 package com.blatant.latent.data.local
 
 import android.content.Context
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
@@ -14,6 +12,8 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
 
@@ -25,9 +25,29 @@ class Converters {
     fun stringToPrivacy(s: String?): Privacy = Privacy.fromWire(s)
 }
 
-@Entity(tableName = "sessions")
+/**
+ * One recorded sitting.
+ *
+ * [ownerId] is the account that was signed in when it was recorded, and null
+ * means it was recorded with nobody signed in ("on this device only"). Rows are
+ * read back scoped to that id, so one account's work can never surface in the
+ * next account's grid, and a signed-out row is never uploaded to whoever signs
+ * in afterwards. It only moves to an account when the person claims it.
+ */
+@Entity(
+    tableName = "sessions",
+    indices = [
+        // the profile grid and every range query: owner, newest first
+        Index(value = ["ownerId", "startedAtSec"]),
+        // tag filter chips
+        Index(value = ["tag", "startedAtSec"]),
+        // the dirty push queue
+        Index(value = ["dirty"]),
+    ],
+)
 data class SessionRow(
     @PrimaryKey val id: String,
+    val ownerId: String? = null,
     val startedAtSec: Long,
     val durationSec: Long,
     val tag: String?,
@@ -45,14 +65,26 @@ data class SessionRow(
 
 @Dao
 interface SessionDao {
+    /** The rows that belong to [owner]; null is "recorded signed out, on this device". */
+    @Query("SELECT * FROM sessions WHERE ownerId IS :owner ORDER BY startedAtSec DESC")
+    fun observeFor(owner: String?): kotlinx.coroutines.flow.Flow<List<SessionRow>>
+
+    /** Diagnostic only: across accounts. Never feed this to a screen. */
     @Query("SELECT * FROM sessions ORDER BY startedAtSec DESC")
     fun observeAll(): kotlinx.coroutines.flow.Flow<List<SessionRow>>
 
     @Query("SELECT * FROM sessions WHERE tag = :tag ORDER BY startedAtSec DESC")
     fun observeTagged(tag: String): kotlinx.coroutines.flow.Flow<List<SessionRow>>
 
+    /** Unscoped by design: used to sweep local files when a row is deleted. */
     @Query("SELECT * FROM sessions WHERE id = :id")
     suspend fun byId(id: String): SessionRow?
+
+    @Query("SELECT * FROM sessions WHERE id = :id AND ownerId IS :owner")
+    suspend fun byIdFor(id: String, owner: String?): SessionRow?
+
+    @Query("SELECT * FROM sessions WHERE id IN (:ids)")
+    suspend fun byIds(ids: List<String>): List<SessionRow>
 
     @Query("SELECT * FROM sessions WHERE startedAtSec >= :since ORDER BY startedAtSec DESC")
     suspend fun since(since: Long): List<SessionRow>
@@ -69,8 +101,19 @@ interface SessionDao {
     @Upsert
     suspend fun upsert(row: SessionRow)
 
-    @Query("SELECT * FROM sessions WHERE dirty = 1 ORDER BY startedAtSec DESC")
-    suspend fun dirtyRows(): List<SessionRow>
+    /** Only the signed-in account's queue: signed-out rows wait for a claim. */
+    @Query("SELECT * FROM sessions WHERE ownerId = :owner AND dirty = 1 ORDER BY startedAtSec DESC")
+    suspend fun dirtyRowsFor(owner: String): List<SessionRow>
+
+    @Query("SELECT COUNT(*) FROM sessions WHERE ownerId IS NULL")
+    fun observeUnownedCount(): kotlinx.coroutines.flow.Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM sessions WHERE ownerId IS NULL")
+    suspend fun unownedCount(): Int
+
+    /** Hands the device's account-less rows to [owner], marked for upload. Returns how many moved. */
+    @Query("UPDATE sessions SET ownerId = :owner, dirty = 1 WHERE ownerId IS NULL")
+    suspend fun adoptUnowned(owner: String): Int
 
     @Query("DELETE FROM sessions WHERE id = :id")
     suspend fun delete(id: String)
@@ -103,8 +146,8 @@ interface ProfileDao {
 
 @Database(
     entities = [SessionRow::class, ProfileRow::class],
-    version = 1,
-    exportSchema = false,
+    version = 2,
+    exportSchema = true,
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
@@ -114,8 +157,33 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         lateinit var instance: AppDatabase
 
+        /**
+         * v2 added [SessionRow.ownerId] and the query indexes. Rows written
+         * before it existed become account-less (ownerId null): they stay on
+         * the device and can be claimed from the profile page.
+         *
+         * There is deliberately no destructive fallback: a version bump with no
+         * migration should fail loudly in development, not wipe someone's
+         * sessions. Index names must match what Room derives from @Entity.
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN ownerId TEXT")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_sessions_ownerId_startedAtSec " +
+                        "ON sessions (ownerId, startedAtSec)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_sessions_tag_startedAtSec " +
+                        "ON sessions (tag, startedAtSec)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sessions_dirty ON sessions (dirty)")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "latent.db")
+                .addMigrations(MIGRATION_1_2)
                 .build()
     }
 }

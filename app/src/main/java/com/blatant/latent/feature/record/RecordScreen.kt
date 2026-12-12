@@ -20,6 +20,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.res.stringResource
+import com.blatant.latent.R
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,6 +61,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -349,12 +353,28 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                         }
                     },
                 )
-                OverlayIcon(
-                    icon = Icons.Rounded.Cameraswitch,
-                    contentDescription = "Flip camera",
-                    onClick = { CameraRecorder.flipLens() },
-                    enabled = showCamera,
-                )
+                // The lens you're on, named under the flip control: "Front" or "Back".
+                val front by CameraRecorder.front.collectAsStateWithLifecycle()
+                val lensLabel = stringResource(if (front) R.string.record_flip_front else R.string.record_flip_back)
+                Box(contentAlignment = Alignment.Center) {
+                    OverlayIcon(
+                        icon = Icons.Rounded.Cameraswitch,
+                        // name the action and the current state once; the caption
+                        // below repeats the state for the eye only
+                        contentDescription = "Switch camera, ${lensLabel.lowercase()} camera",
+                        onClick = { CameraRecorder.flipLens() },
+                        enabled = showCamera,
+                    )
+                    Text(
+                        lensLabel,
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .offset(y = 14.dp)
+                            .clearAndSetSemantics {},
+                        style = LatentTypography.mono.copy(fontSize = 10.sp),
+                        color = LatentColors.Paper.copy(alpha = if (showCamera) 0.8f else 0.35f),
+                    )
+                }
             }
         }
 

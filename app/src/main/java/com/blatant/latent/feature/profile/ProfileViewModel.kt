@@ -33,6 +33,12 @@ data class ProfileUi(
     val longestSec: Long = 0,
     val sessions: List<Session> = emptyList(),
     val loading: Boolean = true,
+    /**
+     * Sessions recorded while signed out that are sitting on this phone only.
+     * Non-zero only for your own page while an account is signed in: they are
+     * never shown or uploaded until claimed.
+     */
+    val unownedCount: Int = 0,
     /** Set when a friend's page can't be filled: says why, honestly. */
     val emptyReason: String? = null,
 )
@@ -49,9 +55,6 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
     private val social = SocialRepository(db)
     val stats = StatsRepository(db)
 
-    private val _relationship = MutableStateFlow(Relationship.Friend)
-    val relationship: StateFlow<Relationship> = _relationship
-
     val state: StateFlow<ProfileUi> =
         (if (handle == null) mine() else friend(handle))
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ProfileUi(handle == null, handle ?: ""))
@@ -63,7 +66,10 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
     private fun mine() = combine(
         sessionRepo.sessions,
         db.profileDao().observeAll().map { rows -> rows.firstOrNull { it.id == ME_ID } },
-    ) { sessions, me ->
+        com.blatant.latent.data.Prefs.tagRules,
+        sessionRepo.unownedCount,
+        Supabase.userId,
+    ) { sessions, me, rules, unowned, owner ->
         ProfileUi(
             isMe = true,
             handle = me?.handle?.takeIf { it.isNotBlank() } ?: "you",
@@ -73,10 +79,12 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             // kudos you've collected, summed off your own sessions
             kudos = sessions.sumOf { it.kudosCount },
             friendsCount = me?.friendsCount,
-            allTimeSec = stats.totalOf(sessions),
+            allTimeSec = stats.allTimeOf(sessions, rules),
             longestSec = stats.longestSession(sessions),
             sessions = sessions,
             loading = false,
+            // only offer the claim while there is an account to claim them into
+            unownedCount = if (owner != null) unowned else 0,
         )
     }
 
@@ -164,24 +172,22 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         }
     }
 
-    fun setRelationship(r: Relationship) {
-        _relationship.value = r
-        val h = handle ?: return
-        if (!Supabase.enabled) return
+    /** Null when the nudge went out, otherwise the server's answer in plain words. */
+    suspend fun nudge(): String? = handle?.let { social.nudge(it) }
+
+    /**
+     * Takes the sessions recorded while signed out and gives them to the
+     * account that is signed in now, then uploads them. Only ever called from
+     * an explicit tap: nothing is adopted behind the person's back.
+     */
+    fun claimUnowned() {
         viewModelScope.launch {
-            runCatching {
-                ProfileRemote.profileByHandle(h)?.let { ProfileRemote.setRelationship(it, r) }
-            }
+            if (sessionRepo.claimUnowned() > 0) sessionRepo.pushDirty()
         }
     }
 
-    fun nudge() {
-        val h = handle ?: return
-        viewModelScope.launch { social.nudge(h) }
-    }
-
     suspend fun signOut() {
-        if (Supabase.enabled) runCatching { ProfileRemote.signOut() }
+        com.blatant.latent.feature.auth.signOutAndClear()
     }
 
     companion object {

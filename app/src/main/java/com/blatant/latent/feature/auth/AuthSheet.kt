@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,7 +75,10 @@ object AuthPrompt {
  */
 @Composable
 fun rememberSignedIn(): Boolean? {
-    val id by remember { Supabase.userId }.collectAsState(initial = Unset)
+    // Lifecycle-aware: a stopped screen stops watching the auth flow and picks the
+    // current value straight back up on resume (sessionStatus is a StateFlow, so
+    // re-subscribing replays instead of hanging in "checking").
+    val id by remember { Supabase.userId }.collectAsStateWithLifecycle(initialValue = Unset)
     return if (id === Unset) null else id != null
 }
 

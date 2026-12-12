@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,12 +35,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,17 +51,25 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
+import com.blatant.latent.R
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.feature.profile.HeatBucket
+import com.blatant.latent.feature.profile.ProfileCalendar
+import androidx.compose.ui.res.stringResource
 import com.blatant.latent.core.LatentTagPalette
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.GroupBoard
 import com.blatant.latent.data.GroupStanding
+import com.blatant.latent.data.LiveNowState
 import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
@@ -74,6 +84,25 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
+
+/** A day of everyone's time together, in hours: Under 5h, 5–15h, 15–30h, 30–50h, 50h+. */
+private fun groupHeatLevel(seconds: Long): Int = when {
+    seconds <= 0 -> 0
+    seconds < 5 * 3600 -> 1
+    seconds < 15 * 3600 -> 2
+    seconds < 30 * 3600 -> 3
+    seconds < 50 * 3600 -> 4
+    else -> 5
+}
+
+private val GroupHeat: List<HeatBucket>
+    @Composable get() = listOf(
+        HeatBucket(stringResource(R.string.heat_under_5), 1),
+        HeatBucket(stringResource(R.string.heat_5_15), 2),
+        HeatBucket(stringResource(R.string.heat_15_30), 3),
+        HeatBucket(stringResource(R.string.heat_30_50), 4),
+        HeatBucket(stringResource(R.string.heat_50_plus), 5),
+    )
 
 /** Midnight on the most recent Sunday, local time: where this week's race starts. */
 private fun weekStartSec(): Long {
@@ -93,12 +122,15 @@ private fun weekStartSec(): Long {
 fun StudyGroupScreen(nav: NavHostController) {
     val repo = SocialRepository.shared
     val weekStart = remember { weekStartSec() }
+    // null until the first answer: an empty board and a pending one must not read
+    // the same, or a slow network says "nobody logged time" about a full week.
     val board by remember { repo.groupBoard(weekStart) }
-        .collectAsState(initial = GroupBoard(emptyList(), emptyMap(), null, weekStart))
-    val live by remember { repo.liveNow() }.collectAsState(initial = emptyList())
+        .collectAsStateWithLifecycle(initialValue = null)
+    val liveNow by remember { repo.liveNow() }.collectAsStateWithLifecycle(initialValue = LiveNowState())
     val scope = rememberCoroutineScope()
     val signedIn = rememberSignedIn()
 
+    val nudgeContext = androidx.compose.ui.platform.LocalContext.current
     var toastHandle by remember { mutableStateOf<String?>(null) }
     // the last handle nudged, kept so the toast still reads right while it fades out
     var lastNudged by remember { mutableStateOf("") }
@@ -124,8 +156,9 @@ fun StudyGroupScreen(nav: NavHostController) {
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .clip(CircleShape)
-                            .clickable { nav.popBackStack() }
-                            .padding(8.dp),
+                            .clickable(role = Role.Button) { nav.popBackStack() }
+                            // 24dp glyph + 10dp on each side = a 44dp target
+                            .padding(10.dp),
                     )
                     Text(
                         "Study Group",
@@ -137,42 +170,80 @@ fun StudyGroupScreen(nav: NavHostController) {
             }
             item(key = "live") {
                 LiveNowCard(
-                    users = live,
+                    users = liveNow.users,
                     emptyText = if (signedIn == true) "Nobody's recording right now." else "Sign in to see who's locked in.",
                 )
             }
             item(key = "board") {
                 LatentCard {
                     Column(Modifier.padding(vertical = 18.dp)) {
+                        val week = board
                         if (signedIn == false) {
                             BoardEmpty(
                                 "Your study group's week shows up here once you sign in.",
                                 action = if (Supabase.enabled) "Sign in" else null,
                                 onAction = { AuthPrompt.show() },
                             )
-                        } else if (board.standings.isEmpty()) {
+                        } else if (week == null) {
+                            BoardEmpty("Reading this week's board…")
+                        } else if (week.standings.isEmpty()) {
                             BoardEmpty("Nobody has logged time this week yet. Be the first line on the chart.")
                         } else {
                             RaceChart(
-                                board,
+                                week,
                                 Modifier.fillMaxWidth().height(220.dp).padding(horizontal = 18.dp),
                             )
                             Spacer(Modifier.height(18.dp))
-                            val leader = board.standings.first().totalSec.coerceAtLeast(1)
-                            board.standings.forEachIndexed { i, s ->
+                            val leader = week.standings.first().totalSec.coerceAtLeast(1)
+                            week.standings.forEachIndexed { i, s ->
                                 LeaderRow(
                                     rank = i + 1,
                                     standing = s,
                                     shareOfLeader = s.totalSec.toFloat() / leader,
-                                    isMe = s.handle == board.meHandle,
+                                    isMe = s.handle == week.meHandle,
                                     onNudge = {
-                                        lastNudged = s.handle
-                                        toastHandle = s.handle
-                                        scope.launch { repo.nudge(s.handle) }
+                                        // only claim "Nudged" once the server agrees; it can refuse
+                                        scope.launch {
+                                            val why = repo.nudge(s.handle)
+                                            if (why == null) {
+                                                lastNudged = s.handle
+                                                toastHandle = s.handle
+                                            } else {
+                                                android.widget.Toast.makeText(nudgeContext, why, android.widget.Toast.LENGTH_LONG).show()
+                                            }
+                                        }
                                     },
                                 )
                             }
                         }
+                    }
+                }
+            }
+            if (signedIn == true) {
+                item(key = "heatmap") {
+                    var month by remember { mutableStateOf(java.time.YearMonth.now()) }
+                    var data by remember { mutableStateOf<com.blatant.latent.data.GroupMonth?>(null) }
+                    // Re-fetch the month's heatmap when the month changes or the week's
+                    // logged time actually moves. Keyed on the board's shape rather than
+                    // the board itself: every 30s poll makes a new GroupBoard (and fresh
+                    // elapsedSec/live flags), so the whole 5,000-row query ran on each ping.
+                    val boardShape = board?.let { it.standings.size to it.standings.sumOf { s -> s.totalSec } }
+                    LaunchedEffect(month, boardShape) { data = repo.groupMonth(month) ?: data }
+                    Column {
+                        Text(
+                            stringResource(R.string.group_time),
+                            style = LatentTypography.serif.copy(fontSize = 22.sp),
+                            color = LatentColors.Paper,
+                            modifier = Modifier.padding(start = 4.dp, bottom = 10.dp),
+                        )
+                        ProfileCalendar(
+                            month = month,
+                            secondsByDay = data?.secondsByDay ?: emptyMap(),
+                            onMonthChange = { month = it },
+                            levelOf = ::groupHeatLevel,
+                            legend = GroupHeat,
+                            firstLogDay = data?.firstLogDay,
+                        )
                     }
                 }
             }
@@ -214,6 +285,7 @@ private fun BoardEmpty(body: String, action: String? = null, onAction: () -> Uni
  * butter line, friends are grays (lighter the higher they rank). Lines stop at
  * today, since tomorrow hasn't been earned yet. Curves are smoothed with
  * horizontal-tangent cubics so the race reads as motion, not a staircase.
+ * Each line is capped with the person's avatar, so the chart says who's who.
  */
 @Composable
 private fun RaceChart(board: GroupBoard, modifier: Modifier) {
@@ -228,59 +300,88 @@ private fun RaceChart(board: GroupBoard, modifier: Modifier) {
     val order = board.standings.map { it.handle }
     val maxTotal = board.daily.values.maxOfOrNull { it[lastDay] }?.coerceAtLeast(3600) ?: 3600
 
-    Canvas(modifier) {
-        val labelH = 18.dp.toPx()
-        val chartH = size.height - labelH
-        val stepX = size.width / 6f
-        val gridColor = LatentColors.Border
+    BoxWithConstraints(modifier) {
+        Canvas(Modifier.fillMaxSize()) {
+            val labelH = 18.dp.toPx()
+            val chartH = size.height - labelH
+            val stepX = size.width / 6f
+            val gridColor = LatentColors.Border
 
-        // faint horizontal guides
-        for (i in 1..3) {
-            val y = chartH * i / 4f
-            drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-        }
-        // S M T W T F S
-        "SMTWTFS".forEachIndexed { i, c ->
-            val layout = measurer.measure(c.toString(), labelStyle)
-            val x = (i * stepX - layout.size.width / 2f).coerceIn(0f, size.width - layout.size.width)
-            drawText(layout, topLeft = Offset(x, size.height - layout.size.height))
-        }
-
-        fun pathFor(series: LongArray): Path {
-            val p = Path()
-            var prev = Offset(0f, chartH)
-            p.moveTo(prev.x, prev.y)
-            for (d in 0..lastDay) {
-                val pt = Offset(d * stepX, chartH - (series[d].toFloat() / maxTotal) * (chartH - 6.dp.toPx()))
-                if (d == 0) {
-                    p.lineTo(pt.x, pt.y)
-                } else {
-                    val mid = (prev.x + pt.x) / 2f
-                    p.cubicTo(mid, prev.y, mid, pt.y, pt.x, pt.y)
-                }
-                prev = pt
+            // faint horizontal guides
+            for (i in 1..3) {
+                val y = chartH * i / 4f
+                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
             }
-            return p
-        }
+            // S M T W T F S
+            "SMTWTFS".forEachIndexed { i, c ->
+                val layout = measurer.measure(c.toString(), labelStyle)
+                val x = (i * stepX - layout.size.width / 2f).coerceIn(0f, size.width - layout.size.width)
+                drawText(layout, topLeft = Offset(x, size.height - layout.size.height))
+            }
 
-        val friends = order.filter { it != board.meHandle }
-        friends.asReversed().forEachIndexed { idx, handle ->
-            val series = board.daily[handle] ?: return@forEachIndexed
-            // rank 1 among friends is brightest
-            val rank = friends.size - 1 - idx
-            val alpha = (0.75f - rank * 0.12f).coerceAtLeast(0.25f)
-            drawPath(
-                pathFor(series),
-                color = LatentColors.Paper.copy(alpha = alpha),
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
-        }
-        board.meHandle?.let { me ->
-            board.daily[me]?.let { series ->
+            fun pathFor(series: LongArray): Path {
+                val p = Path()
+                var prev = Offset(0f, chartH)
+                p.moveTo(prev.x, prev.y)
+                for (d in 0..lastDay) {
+                    val pt = Offset(d * stepX, chartH - (series[d].toFloat() / maxTotal) * (chartH - 6.dp.toPx()))
+                    if (d == 0) {
+                        p.lineTo(pt.x, pt.y)
+                    } else {
+                        val mid = (prev.x + pt.x) / 2f
+                        p.cubicTo(mid, prev.y, mid, pt.y, pt.x, pt.y)
+                    }
+                    prev = pt
+                }
+                return p
+            }
+
+            val friends = order.filter { it != board.meHandle }
+            friends.asReversed().forEachIndexed { idx, handle ->
+                val series = board.daily[handle] ?: return@forEachIndexed
+                // rank 1 among friends is brightest
+                val rank = friends.size - 1 - idx
+                val alpha = (0.75f - rank * 0.12f).coerceAtLeast(0.25f)
                 drawPath(
                     pathFor(series),
-                    color = LatentColors.Accent,
-                    style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    color = LatentColors.Paper.copy(alpha = alpha),
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+            board.meHandle?.let { me ->
+                board.daily[me]?.let { series ->
+                    drawPath(
+                        pathFor(series),
+                        color = LatentColors.Accent,
+                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+            }
+        }
+
+        // the same geometry, in dp, so the faces sit exactly on the line ends
+        val marker = 28.dp
+        val labelH = 18.dp
+        val chartH = maxHeight - labelH
+        val stepX = maxWidth / 6f
+        val maxLeft = (maxWidth - marker).coerceAtLeast(0.dp)
+        val maxTop = (chartH - marker).coerceAtLeast(0.dp)
+        // you last, so your face is never hidden under a friend's
+        board.standings.sortedBy { it.handle == board.meHandle }.forEach { standing ->
+            val series = board.daily[standing.handle] ?: return@forEach
+            val x = stepX * lastDay.toFloat()
+            val y = chartH - (chartH - 6.dp) * (series[lastDay].toFloat() / maxTotal)
+            Box(
+                Modifier
+                    .offset(x = (x - marker / 2).coerceIn(0.dp, maxLeft), y = (y - marker / 2).coerceIn(0.dp, maxTop))
+                    .size(marker)
+                    .border(1.5.dp, LatentColors.Ink, CircleShape)
+                    .clearAndSetSemantics { contentDescription = "@${standing.handle}" },
+            ) {
+                Avatar(
+                    standing.avatarUrl,
+                    standing.displayName.ifBlank { standing.handle },
+                    marker,
                 )
             }
         }
@@ -326,8 +427,9 @@ private fun LeaderRow(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(LatentColors.Control)
-                            .clickable(onClick = onNudge)
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                            .clickable(role = Role.Button, onClickLabel = "Nudge @${standing.handle}", onClick = onNudge)
+                            // 31dp of text target is too small to hit in a list
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
             }

@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -229,26 +230,39 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val lastTouch = remember { AtomicLong(System.currentTimeMillis()) }
     var dimCountdown by remember { mutableStateOf<Int?>(null) }
     var dimmed by remember { mutableStateOf(false) }
+    // Bumped by a tap that wakes the screen. It is the effect's third key, so a
+    // wake restarts the idle wait; without it nothing ever cleared `dimmed` and the
+    // screen stayed black — a tap "didn't wake the fucking screen".
+    var wakeTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(running, autoDim) {
+    fun wake() {
+        lastTouch.set(System.currentTimeMillis())
+        if (dimmed) {
+            dimmed = false
+            dimCountdown = null
+        }
+        wakeTick++
+    }
+
+    LaunchedEffect(running, autoDim, wakeTick) {
         dimCountdown = null
         dimmed = false
         if (!running || !autoDim) return@LaunchedEffect
-        while (true) {
-            val idleMs = System.currentTimeMillis() - lastTouch.get()
-            if (idleMs >= DIM_IDLE_MS) break
-            delay((DIM_IDLE_MS - idleMs).coerceAtLeast(50))
+        // wait until you stop touching it
+        while (System.currentTimeMillis() - lastTouch.get() < DIM_IDLE_MS) {
+            delay(200)
         }
         for (i in DIM_COUNTDOWN_SEC downTo 1) {
             dimCountdown = i
             delay(1_000)
             // a touch during the countdown cancels the dim entirely
-            if (System.currentTimeMillis() - lastTouch.get() < 400) break
+            if (System.currentTimeMillis() - lastTouch.get() < 400) {
+                dimCountdown = null
+                return@LaunchedEffect
+            }
         }
         dimCountdown = null
-        if (System.currentTimeMillis() - lastTouch.get() >= (DIM_IDLE_MS + DIM_COUNTDOWN_SEC * 1_000L) - 600) {
-            dimmed = true
-        }
+        dimmed = true
     }
 
     val view = LocalView.current
@@ -276,7 +290,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.type == PointerEventType.Press) lastTouch.set(System.currentTimeMillis())
+                        if (event.type == PointerEventType.Press) {
+                            lastTouch.set(System.currentTimeMillis())
+                            if (dimmed) wake()
+                        }
                     }
                 }
             },
@@ -474,7 +491,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                    ) { lastTouch.set(System.currentTimeMillis()) },
+                    ) { wake() },
             )
         }
 

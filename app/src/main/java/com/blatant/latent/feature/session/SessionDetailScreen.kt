@@ -63,6 +63,11 @@ import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.FeedComment
 import com.blatant.latent.data.FeedItem
 import com.blatant.latent.data.SocialRepository
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import com.blatant.latent.data.SessionRepository
+import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.remote.Supabase
 import io.github.jan.supabase.auth.auth
 import com.blatant.latent.feature.auth.AuthPrompt
@@ -102,9 +107,17 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
     // glyph is absent rather than opening an editor that fabricates a 00:00 story.
     val myId = Supabase.client.auth.currentUserOrNull()?.id
     val item = found?.item
-    val share: (() -> Unit)? = if (item != null && item.author.id == myId) {
-        ({ nav.navigate(Routes.edit(sessionId)) })
-    } else null
+    val mine = item != null && item.author.id == myId
+    val share: (() -> Unit)? = if (mine) ({ nav.navigate(Routes.edit(sessionId)) }) else null
+    // Deleting lives here because your own posts are private by default and never
+    // appear in the feed, where the card menu offers it.
+    val delete: (() -> Unit)? = if (mine) ({
+        scope.launch {
+            SessionRepository(AppDatabase.instance).moveToRecentlyDeleted(listOf(sessionId))
+            SocialRepository.shared.poke()
+            nav.popBackStack()
+        }
+    }) else null
 
     Column(
         Modifier
@@ -117,6 +130,7 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
         TopBar(
             onBack = { nav.popBackStack() },
             onShare = share,
+            onDelete = delete,
         )
         LazyColumn(Modifier.weight(1f), state = listState) {
             item(key = "card") {
@@ -206,7 +220,7 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
 }
 
 @Composable
-private fun TopBar(onBack: () -> Unit, onShare: (() -> Unit)?) {
+private fun TopBar(onBack: () -> Unit, onShare: (() -> Unit)?, onDelete: (() -> Unit)?) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -218,6 +232,25 @@ private fun TopBar(onBack: () -> Unit, onShare: (() -> Unit)?) {
         if (onShare != null) {
             CircleButton(onShare) {
                 Icon(Icons.Rounded.IosShare, contentDescription = "Share", tint = LatentColors.Paper)
+            }
+        }
+        if (onDelete != null) {
+            var menu by remember { mutableStateOf(false) }
+            Spacer(Modifier.width(8.dp))
+            Box {
+                CircleButton({ menu = true }) {
+                    Icon(Icons.Rounded.MoreHoriz, contentDescription = "More", tint = LatentColors.Paper)
+                }
+                DropdownMenu(
+                    expanded = menu,
+                    onDismissRequest = { menu = false },
+                    containerColor = LatentColors.Control,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Delete post", style = LatentTypography.sans, color = LatentColors.Recording) },
+                        onClick = { menu = false; onDelete() },
+                    )
+                }
             }
         }
     }

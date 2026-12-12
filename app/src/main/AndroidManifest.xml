@@ -36,7 +36,12 @@
         android:name="android.hardware.camera"
         android:required="false" />
 
+    <!-- Predictive back is ON by default from targetSdk 35. Its system preview
+         shrinks the app while you drag the edge, which reads as "the screen zooms
+         away" even though our own handler keeps us in place. Off: back is handled
+         by the app, and pushed screens animate with our slide. -->
     <application
+        android:enableOnBackInvokedCallback="false"
         android:name=".LatentApp"
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"

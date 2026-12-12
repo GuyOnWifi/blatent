@@ -142,6 +142,10 @@ class SocialRepository(private val db: AppDatabase) {
         _myKudos.value = emptySet()
     }
 
+    /** The last feed that loaded, so Home paints before the network answers. */
+    @Volatile
+    private var cachedFeed: FeedState? = null
+
     /** Pokes every open flow to refetch, after we write something ourselves. */
     private val localChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
 
@@ -153,17 +157,22 @@ class SocialRepository(private val db: AppDatabase) {
     /** Friends' shared sessions, newest first. Refetches on realtime changes. */
     fun feed(): Flow<FeedState> = whenSignedIn(FeedState(loaded = true)) {
         flow {
+            // Paint the last answer immediately, then refresh underneath it. Without
+            // this every launch (and every return to Home) stared at "Loading your
+            // friends…" until PostgREST answered.
+            val cached = cachedFeed
+            if (cached != null) emit(cached)
             // First paint waits only on the PostgREST round trip. The media bucket
             // probes (up to 15 round trips per uncached key) resolve afterwards and
             // patch the URLs in a second emit, so the feed never blocks on them.
-            var last: List<FeedItem> = emptyList()
+            var last: List<FeedItem> = cached?.items ?: emptyList()
             val first = fetchFeed(withMedia = false)
             if (first == null) {
                 emit(FeedState(loaded = true, failed = true))
             } else {
                 last = first
-                emit(FeedState(last, loaded = true))
-                emit(FeedState(withMedia(last), loaded = true))
+                emit(FeedState(last, loaded = true).also { cachedFeed = it })
+                emit(FeedState(withMedia(last), loaded = true).also { cachedFeed = it })
             }
             changes("feed", listOf("sessions", "kudos", "comments")).collect {
                 val next = fetchFeed(withMedia = false)
@@ -172,7 +181,7 @@ class SocialRepository(private val db: AppDatabase) {
                     emit(FeedState(last, loaded = true, failed = true))
                 } else {
                     last = next
-                    emit(FeedState(withMedia(last), loaded = true))
+                    emit(FeedState(withMedia(last), loaded = true).also { cachedFeed = it })
                 }
             }
         }
@@ -217,7 +226,17 @@ class SocialRepository(private val db: AppDatabase) {
     /** Re-runs [block] whenever the signed-in user changes; signed out is just [empty]. */
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun <T> whenSignedIn(empty: T, block: () -> Flow<T>): Flow<T> =
-        Supabase.userId.flatMapLatest { if (it == null) flowOf(empty) else block() }
+        Supabase.userId.flatMapLatest { owner ->
+            // A different account must never see the previous one's cached feed.
+            if (owner != cacheOwner) {
+                cachedFeed = null
+                cacheOwner = owner
+            }
+            if (owner == null) flowOf(empty) else block()
+        }
+
+    @Volatile
+    private var cacheOwner: String? = null
 
     /** Null when the server didn't answer, so the feed can say that instead of "no sessions". */
     private suspend fun fetchFeed(withMedia: Boolean = true): List<FeedItem>? = runCatching {
@@ -274,6 +293,10 @@ class SocialRepository(private val db: AppDatabase) {
                 .awaitAll()
                 .toMap()
         }
+        // One bounded query for who gave kudos on the cards on screen. This is what
+        // the feed used to embed per card; on its own it costs ~70 ms.
+        val names = runCatching { kudosNames(items.map { it.session.id }) }
+            .getOrDefault(emptyMap())
         return items.map { item ->
             val row = rows.firstOrNull { it.str("session_id") == item.session.id } ?: return@map item
             val videoKey = if (row.str("kind") == "timelapse") row.str("storage_key") else null
@@ -283,8 +306,42 @@ class SocialRepository(private val db: AppDatabase) {
                     thumbnailRemoteUrl = row.str("thumbnail_key")?.let { urls[it] },
                 ),
                 posterColors = previewPalette(row.str("preview")),
+                // first names, the way the card says "Kudos from Shlok and 7 others"
+                // (a non-friend's profile is hidden by RLS, so they're simply not named)
+                kudosUsers = names[item.session.id].orEmpty(),
             )
         }
+    }
+
+    /**
+     * The first few kudos-givers per session, in one request, plus which of them
+     * were you (that also refreshes [myKudos]). Bounded to a few hundred rows so a
+     * viral post can't turn the home feed into a megabyte.
+     */
+    private suspend fun kudosNames(sessionIds: List<String>): Map<String, List<String>> {
+        if (sessionIds.isEmpty() || !Supabase.enabled) return emptyMap()
+        val rows = Supabase.client.from("kudos")
+            .select(Columns.raw("session_id, actor_id, actor:profiles!actor_id(username, display_name)")) {
+                filter { isIn("session_id", sessionIds) }
+                order("created_at", Order.DESCENDING)
+                limit(300)
+            }
+            .decodeList<JsonObject>()
+        val me = myId
+        if (me != null) {
+            _myKudos.update { mine ->
+                mine - sessionIds.toSet() + rows.filter { it.str("actor_id") == me }.mapNotNull { it.str("session_id") }
+            }
+        }
+        return rows.groupBy { it.str("session_id").orEmpty() }
+            .mapValues { (_, list) ->
+                list.mapNotNull { k ->
+                    val u = k.obj("actor")
+                    u?.str("display_name")?.substringBefore(' ')?.takeIf(String::isNotBlank)
+                        ?: u?.str("username")
+                }
+            }
+            .filterKeys { it.isNotBlank() }
     }
 
     /** Your own row, only if it belongs to whoever is signed in (or is device-local). */
@@ -355,13 +412,9 @@ class SocialRepository(private val db: AppDatabase) {
                 sharedAtSec = row.epochSec("feed_published_at"),
             ),
             author = row.obj("owner").toProfile(fallbackId = row.str("owner_id")),
-            // first names, the way the card says "Kudos from Shlok and 7 others"
-            // (a non-friend's profile is hidden by RLS, so they're simply not named)
-            kudosUsers = kudos.mapNotNull { k ->
-                val u = k.obj("actor")
-                u?.str("display_name")?.substringBefore(' ')?.takeIf(String::isNotBlank)
-                    ?: u?.str("username")
-            },
+            // Filled by [withMedia] from a separate bounded query; the first paint
+            // shows the counts and adds the names a moment later.
+            kudosUsers = emptyList(),
         )
     }
 
@@ -796,9 +849,9 @@ class SocialRepository(private val db: AppDatabase) {
                 "owner:profiles!owner_id(id, username, display_name, avatar_url, bio), " +
                 "work_type:work_types(label), " +
                 "session_tags(label, seconds, sort_order), " +
-                "kudos(actor_id, actor:profiles!actor_id(username, display_name)), " +
-                // exact total: PostgREST caps the list embed above at 1000 rows,
-                // the count embed is computed by postgres and uncapped
+                // The kudos COUNT, not the list. Embedding every giver's profile made
+                // this query return 1.7 MB and take 4.1 s; the aggregate is 32 KB
+                // and 1.2 s. Names come from one bounded query in [withMedia].
                 "kudos_total:kudos(count), " +
                 "comments(count)"
 

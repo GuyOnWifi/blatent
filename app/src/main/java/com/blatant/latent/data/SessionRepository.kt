@@ -138,6 +138,8 @@ class SessionRepository(private val db: AppDatabase) {
             put("ended_at", Instant.ofEpochSecond(endSec).toString())
             put("duration_secs", row.durationSec)
             put("visibility", row.privacy.wire)
+            // The caption the iPhone shows under a session. Null when you never wrote one.
+            put("note", row.note?.takeIf { it.isNotBlank() })
             put("capture_mode", if (row.videoLocalPath != null) "timelapse" else null)
             put("time_zone", ZoneId.systemDefault().id)
             // private work stays a draft; anything shared lands in friends' feeds
@@ -192,6 +194,7 @@ class SessionRepository(private val db: AppDatabase) {
         startedAtSec = startedAtSec,
         durationSec = durationSec,
         tag = tag,
+        note = note,
         privacy = privacy,
         videoLocalPath = videoLocalPath,
         videoRemoteUrl = videoRemoteUrl,

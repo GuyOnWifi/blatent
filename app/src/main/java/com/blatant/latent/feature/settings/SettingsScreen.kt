@@ -1,9 +1,16 @@
 package com.blatant.latent.feature.settings
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,6 +76,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
@@ -80,6 +92,7 @@ import com.blatant.latent.data.Session
 import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.TagRules
 import com.blatant.latent.data.local.AppDatabase
+import com.blatant.latent.notify.Reminders
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -165,7 +178,6 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
     val scope = rememberCoroutineScope()
     val cameraOn by Prefs.cameraOn.collectAsState(initial = true)
     val autoDim by Prefs.autoDim.collectAsState(initial = true)
-    val notifications by Prefs.notificationsOn.collectAsState(initial = true)
     val privacy by Prefs.defaultPrivacy.collectAsState(initial = Privacy.Private)
     val blocked by Prefs.blockedApps.collectAsState(initial = emptySet())
     val tags by Prefs.tags.collectAsState(initial = emptyList())
@@ -195,7 +207,7 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
                 "${blocked.size} blocked · notifications off while recording",
         ) { onOpen(Pane.BlockedApps) }
         NavCard("Tags", tags.joinToString(" · ").ifEmpty { "No tags yet" }) { onOpen(Pane.Tags) }
-        NavCard("Recently deleted", "Posts from deleted tags stay for 30 days.") { onOpen(Pane.Deleted) }
+        NavCard("Recently deleted", "Posts from a deleted tag stay here for 30 days.") { onOpen(Pane.Deleted) }
 
         SectionLabel("SHARING")
         Card {
@@ -233,11 +245,7 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
                 }
             }
         }
-        SwitchCard(
-            "Notifications",
-            "Kudos, comments, and friends locking in.",
-            notifications,
-        ) { scope.launch { Prefs.setNotificationsOn(it) } }
+        NotificationsCard()
 
         SectionLabel("INVITE")
         InviteCard()
@@ -247,7 +255,7 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
 
         Spacer(Modifier.height(12.dp))
         Text(
-            "Latent 1.0.0 · an Android port of trylatent.co",
+            "Latent 1.0.0 · trylatent.co",
             style = LatentTypography.mono,
             color = LatentColors.Text3,
             textAlign = TextAlign.Center,
@@ -260,13 +268,23 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
 private const val INVITE_SLOTS = 5
 private const val INVITE_URL = "https://trylatent.co"
 
-/** "Invite friend 1 of 5": hands the invite line to the share sheet and counts it as sent. */
+/** "Invite friend 1 of 5": hands the invite line to the share sheet and counts a real share. */
 @Composable
 private fun InviteCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sent by Prefs.invitesSent.collectAsState(initial = 0)
     val next = (sent + 1).coerceAtMost(INVITE_SLOTS)
+    // The slot is spent when the chooser comes back with a share, not when it
+    // opens: backing out of the sheet must not claim an invite was sent.
+    val share = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            Analytics.capture("invite_shared", mapOf("surface" to "settings", "slot" to next))
+            scope.launch { Prefs.bumpInvitesSent() }
+        }
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -276,9 +294,7 @@ private fun InviteCard() {
                 val line = "${context.getString(R.string.invite_sender)}: come lock in with me on Latent. " +
                     "Prop your phone up, hit record, and watch the hours stack up. $INVITE_URL"
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, line)
-                context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                Analytics.capture("invite_shared", mapOf("surface" to "settings", "slot" to next))
-                scope.launch { Prefs.bumpInvitesSent() }
+                share.launch(Intent.createChooser(send, null))
             }
             .padding(16.dp),
     ) {
@@ -293,15 +309,140 @@ private fun InviteCard() {
     }
 }
 
-/** Shows who you are to the shared backend, and lets you leave. */
+/**
+ * Notifications, with the Android 13 grant attached. Flipping the preference
+ * alone would be a lie: without POST_NOTIFICATIONS the reminder can never post.
+ * So the switch asks first (with the rationale), and a denial explains how to
+ * undo it in system settings instead of silently doing nothing.
+ */
 @Composable
+private fun NotificationsCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val wanted by Prefs.notificationsOn.collectAsState(initial = true)
+    var granted by remember { mutableStateOf(Reminders.canPost(context)) }
+    var denied by remember { mutableStateOf(false) }
+    var rationale by remember { mutableStateOf(false) }
+
+    val request = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { ok ->
+        granted = ok && Reminders.canPost(context)
+        denied = !granted
+        if (granted) scope.launch { Prefs.setNotificationsOn(true) }
+    }
+
+    // The switch can be changed in system settings while the sheet is down.
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            granted = Reminders.canPost(context)
+            if (granted) denied = false
+        }
+    }
+
+    // The runtime grant is missing (ask for it) versus the whole app being
+    // muted in Settings (asking again would do nothing: open Settings instead).
+    val runtimeMissing = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+        PackageManager.PERMISSION_GRANTED
+    val mutedAtSystem = !runtimeMissing && !NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    val on = wanted && granted
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(LatentColors.Control)
+            .padding(16.dp),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .toggleable(value = on, role = Role.Switch) { want ->
+                    denied = false
+                    when {
+                        !want -> scope.launch { Prefs.setNotificationsOn(false) }
+                        granted -> scope.launch { Prefs.setNotificationsOn(true) }
+                        runtimeMissing -> rationale = true
+                        else -> openNotificationSettings(context)
+                    }
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Notifications", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
+                Text(
+                    "Kudos, comments, and friends locking in.",
+                    style = SubtitleStyle,
+                    color = LatentColors.Text3,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            LatentSwitch(on, null)
+        }
+        if (denied || mutedAtSystem) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.notif_permission_denied),
+                    Modifier.weight(1f),
+                    style = SubtitleStyle,
+                    color = LatentColors.Text2,
+                )
+                TextButton(onClick = { openNotificationSettings(context) }) {
+                    Text("Settings", color = LatentColors.Accent)
+                }
+            }
+        }
+    }
+
+    if (rationale) {
+        AlertDialog(
+            onDismissRequest = { rationale = false },
+            containerColor = LatentColors.Surface,
+            title = { Text("Allow notifications?", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
+            text = {
+                Text(
+                    stringResource(R.string.notif_permission_rationale),
+                    style = LatentTypography.sans, color = LatentColors.Text2,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    rationale = false
+                    request.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }) { Text("Continue", color = LatentColors.Accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { rationale = false }) { Text("Not now", color = LatentColors.Text2) }
+            },
+        )
+    }
+}
+
+private fun openNotificationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }.onFailure {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(android.net.Uri.parse("package:${context.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+}
+
+/** Shows who you are to the shared backend, and lets you leave. */@Composable
 private fun AccountCard(nav: NavHostController) {
     val scope = rememberCoroutineScope()
     if (!Supabase.enabled) {
         Card {
             Text("On-device only", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
             Text(
-                "This build has no backend key. Sessions are saved here and nowhere else.",
+                "Sessions are saved on this phone only.",
                 style = SubtitleStyle,
                 color = LatentColors.Text3,
             )
@@ -437,7 +578,12 @@ private fun TagsPane() {
     val rules by Prefs.tagRules.collectAsState(initial = TagRules())
     val archived by Prefs.tagsArchived.collectAsState(initial = emptyMap())
     val repo = remember { SessionRepository(AppDatabase.instance) }
-    val sessions by repo.sessions.collectAsState(initial = emptyList())
+    // null until the first Room emission: a row must not claim "0 posts · 0s"
+    // before it knows (that flash reads as data loss).
+    val sessions by produceState<List<Session>?>(null) {
+        repo.sessions.collect { value = it }
+    }
+    val rows = sessions.orEmpty()
 
     var editing by remember { mutableStateOf<String?>(null) } // null = closed, "" = new tag
     var draft by remember { mutableStateOf("") }
@@ -450,7 +596,7 @@ private fun TagsPane() {
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
 
     fun archive(tag: String) {
-        val t = totalsFor(tag, sessions, rules)
+        val t = totalsFor(tag, rows, rules)
         val family = listOf(tag) + rules.parents.filterValues { it == tag }.keys
         scope.launch {
             val now = System.currentTimeMillis() / 1000
@@ -478,7 +624,7 @@ private fun TagsPane() {
     }
 
     fun delete(tag: String) = scope.launch {
-        val ids = sessions.filter { it.tag == tag }.map { it.id }
+        val ids = rows.filter { it.tag == tag }.map { it.id }
         if (ids.isNotEmpty()) repo.moveToRecentlyDeleted(ids)
         Prefs.editTags { st ->
             st.copy(
@@ -530,7 +676,7 @@ private fun TagsPane() {
         val topLevel = tags.filter { it !in rules.parents }
         topLevel.forEach { tag ->
             TagRow(
-                tag = tag, emoji = emoji[tag], totals = totalsFor(tag, sessions, rules),
+                tag = tag, emoji = emoji[tag], totals = sessions?.let { totalsFor(tag, rows, rules) },
                 subtag = false, counts = tag !in rules.outsideAllTime,
                 canMove = rules.parents.none { it.value == tag } && topLevel.any { it != tag },
                 onRename = { editing = tag; draft = tag; draftEmoji = emoji[tag] },
@@ -538,11 +684,18 @@ private fun TagsPane() {
                 onMove = { moving = tag },
                 onUnnest = null,
                 onArchive = { archive(tag) },
-                onDelete = { if (sessions.any { it.tag == tag }) deleting = tag else delete(tag) },
+                onDelete = {
+                    // Any post this tag speaks for — its own or a subtag's —
+                    // deserves the dialog; only a truly empty tag disappears at once.
+                    val speaksFor = rows.any {
+                        it.tag == tag || (it.tag != null && it.tag != tag && rules.isIn(it.tag, tag))
+                    }
+                    if (sessions != null && !speaksFor) delete(tag) else deleting = tag
+                },
             )
             tags.filter { rules.parents[it] == tag }.forEach { sub ->
                 TagRow(
-                    tag = sub, emoji = emoji[sub], totals = totalsFor(sub, sessions, rules),
+                    tag = sub, emoji = emoji[sub], totals = sessions?.let { totalsFor(sub, rows, rules) },
                     subtag = true, counts = tag !in rules.outsideAllTime,
                     canMove = false,
                     onRename = { editing = sub; draft = sub; draftEmoji = emoji[sub] },
@@ -550,7 +703,12 @@ private fun TagsPane() {
                     onMove = {},
                     onUnnest = { scope.launch { Prefs.editTags { st -> st.copy(parents = st.parents - sub) } } },
                     onArchive = { archive(sub) },
-                    onDelete = { if (sessions.any { it.tag == sub }) deleting = sub else delete(sub) },
+                    onDelete = {
+                        val speaksFor = rows.any {
+                            it.tag == sub || (it.tag != null && it.tag != sub && rules.isIn(it.tag, sub))
+                        }
+                        if (sessions != null && !speaksFor) delete(sub) else deleting = sub
+                    },
                 )
             }
         }
@@ -571,7 +729,7 @@ private fun TagsPane() {
             SectionLabel(stringResource(R.string.tags_archived_section))
             val fmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()) }
             archived.entries.sortedByDescending { it.value }.forEach { (tag, at) ->
-                val t = totalsFor(tag, sessions, rules)
+                val t = sessions?.let { totalsFor(tag, rows, rules) }
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -589,7 +747,11 @@ private fun TagsPane() {
                             ),
                             style = LatentTypography.sansSemibold, color = LatentColors.Paper,
                         )
-                        Text("${postsLabel(t.posts)} · ${formatDuration(t.seconds)}", style = SubtitleStyle, color = LatentColors.Text3)
+                        if (t == null) {
+                            Text("Reading…", style = LatentTypography.mono, color = LatentColors.Text3)
+                        } else {
+                            Text("${postsLabel(t.posts)} · ${formatDuration(t.seconds)}", style = SubtitleStyle, color = LatentColors.Text3)
+                        }
                     }
                     TextButton(onClick = { unarchive(tag) }) { Text("Restore", color = LatentColors.Accent) }
                 }
@@ -694,7 +856,7 @@ private fun TagsPane() {
         AlertDialog(
             onDismissRequest = { moving = null },
             containerColor = LatentColors.Surface,
-            title = { Text("Move $tag into", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
+            title = { Text("Move", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     candidates.forEach { c ->
@@ -717,7 +879,7 @@ private fun TagsPane() {
 
     // ---- move into: confirm
     moveInto?.let { (tag, parent) ->
-        val t = totalsFor(tag, sessions, rules)
+        val t = totalsFor(tag, rows, rules)
         AlertDialog(
             onDismissRequest = { moveInto = null },
             containerColor = LatentColors.Surface,
@@ -738,18 +900,34 @@ private fun TagsPane() {
 
     // ---- delete
     deleting?.let { tag ->
-        val own = sessions.filter { it.tag == tag }
+        val own = rows.filter { it.tag == tag }
+        // Posts that count in this tag through a subtag are shared with it:
+        // deleting the parent hides the tag, not their time, so say so.
+        val shared = rows.filter { it.tag != null && it.tag != tag && rules.isIn(it.tag, tag) }
+            .groupBy { it.tag!! }
         AlertDialog(
             onDismissRequest = { deleting = null },
             containerColor = LatentColors.Surface,
             title = { Text("Delete $tag?", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
             text = {
-                val total = formatDuration(own.sumOf { it.durationSec })
-                Text(
-                    if (own.size == 1) stringResource(R.string.tags_delete_body_one, total)
-                    else stringResource(R.string.tags_delete_body, own.size, total),
-                    style = LatentTypography.sans, color = LatentColors.Text2,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (own.isNotEmpty()) {
+                        val total = formatDuration(own.sumOf { it.durationSec })
+                        Text(
+                            if (own.size == 1) stringResource(R.string.tags_delete_body_one, total)
+                            else stringResource(R.string.tags_delete_body, own.size, total),
+                            style = LatentTypography.sans, color = LatentColors.Text2,
+                        )
+                    }
+                    shared.forEach { (other, list) ->
+                        val moved = formatDuration(list.sumOf { it.durationSec })
+                        Text(
+                            if (list.size == 1) stringResource(R.string.tags_delete_shared_one, moved, other)
+                            else stringResource(R.string.tags_delete_shared_other, list.size, moved, other),
+                            style = LatentTypography.sans, color = LatentColors.Text2,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = { delete(tag); deleting = null }) { Text("Delete", color = LatentColors.Recording) }
@@ -764,7 +942,7 @@ private fun TagsPane() {
 private fun TagRow(
     tag: String,
     emoji: String?,
-    totals: TagTotals,
+    totals: TagTotals?,
     subtag: Boolean,
     counts: Boolean,
     canMove: Boolean,
@@ -794,10 +972,14 @@ private fun TagRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(tag, style = LatentTypography.sansSemibold, color = LatentColors.Paper, maxLines = 1)
-            Text(
-                "${postsLabel(totals.posts)} · ${formatDuration(totals.seconds)}",
-                style = SubtitleStyle, color = LatentColors.Text3, maxLines = 1,
-            )
+            if (totals == null) {
+                Text("Reading…", style = LatentTypography.mono, color = LatentColors.Text3, maxLines = 1)
+            } else {
+                Text(
+                    "${postsLabel(totals.posts)} · ${formatDuration(totals.seconds)}",
+                    style = SubtitleStyle, color = LatentColors.Text3, maxLines = 1,
+                )
+            }
         }
         Box {
             Box(
@@ -835,7 +1017,10 @@ private fun MenuItem(label: String, destructive: Boolean = false, onClick: () ->
 private fun DeletedPane() {
     val scope = rememberCoroutineScope()
     val repo = remember { SessionRepository(AppDatabase.instance) }
-    val deleted by repo.recentlyDeleted.collectAsState(initial = emptyList())
+    // null until the first emission: no "Nothing here." flash while it reads.
+    val deleted by produceState<List<Pair<Session, Long>>?>(null) {
+        repo.recentlyDeleted.collect { value = it }
+    }
     val fmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()) }
     LaunchedEffect(Unit) { repo.purgeExpired() }
 
@@ -852,11 +1037,14 @@ private fun DeletedPane() {
             style = SubtitleStyle, color = LatentColors.Text3,
             modifier = Modifier.padding(bottom = 6.dp),
         )
-        if (deleted.isEmpty()) {
+        val list = deleted
+        if (list == null) {
+            Text("Reading…", style = LatentTypography.mono, color = LatentColors.Text3)
+        } else if (list.isEmpty()) {
             Text("Nothing here.", style = LatentTypography.sans, color = LatentColors.Text2)
         }
         val now = System.currentTimeMillis() / 1000
-        deleted.forEach { (s, at) ->
+        list.orEmpty().forEach { (s, at) ->
             val daysLeft = (SessionRepository.DELETED_KEEP_DAYS - (now - at) / 86_400).coerceAtLeast(1).toInt()
             Row(
                 Modifier

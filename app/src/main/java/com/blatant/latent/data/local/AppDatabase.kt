@@ -51,6 +51,8 @@ data class SessionRow(
     val startedAtSec: Long,
     val durationSec: Long,
     val tag: String?,
+    /** Optional one-liner: what the session was about (sessions.note on the backend). */
+    val note: String? = null,
     val privacy: Privacy,
     val videoLocalPath: String?,
     val videoRemoteUrl: String?,
@@ -146,7 +148,7 @@ interface ProfileDao {
 
 @Database(
     entities = [SessionRow::class, ProfileRow::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -181,9 +183,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v3 adds [SessionRow.note] — the caption iOS keeps in `sessions.note`. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN note TEXT")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "latent.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

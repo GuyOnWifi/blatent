@@ -1,13 +1,9 @@
 package com.blatant.latent.feature.edit
 
 import android.graphics.Matrix
+import android.net.Uri
 import android.view.TextureView
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,9 +35,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -51,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -71,12 +72,18 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.formatClock
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import kotlin.math.roundToInt
 
 // ─────────────────────────────── preview ───────────────────────────────
 
@@ -87,6 +94,10 @@ import java.util.Locale
  *
  * Trim and speed are live: the player loops inside the trim window at the
  * chosen rate. Without a video, the clock just runs over ink on a 5s loop.
+ *
+ * [playhead] is owned by the editor screen and written only from coroutines,
+ * then read inside draw/layout lambdas here. Nothing on this screen reads it
+ * during composition, so a 30fps playhead invalidates draws, never the tree.
  */
 @Composable
 internal fun StoryPreview(
@@ -96,26 +107,29 @@ internal fun StoryPreview(
     endedAtSec: Long,
     painter: StoryOverlayPainter,
     exportProgress: Float?,
-    onProgress: (Float) -> Unit,
+    playhead: MutableFloatState,
 ) {
     val context = LocalContext.current
-    var progress by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(progress) { onProgress(progress) }
     val latestSpec by rememberUpdatedState(spec)
 
-    val player = remember(videoPath) {
-        videoPath?.let {
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(File(it))))
-                repeatMode = Player.REPEAT_MODE_OFF
-                volume = 0f
-                playWhenReady = true
-                prepare()
-            }
+    // Build + prepare off the composition frame: the card shows its gradient
+    // until the first frame, instead of paying player setup inside composition.
+    val playerState = remember { mutableStateOf<ExoPlayer?>(null) }
+    LaunchedEffect(videoPath) {
+        playerState.value?.release()
+        playerState.value = null
+        val path = videoPath ?: return@LaunchedEffect
+        playerState.value = ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+            repeatMode = Player.REPEAT_MODE_OFF
+            volume = 0f
+            playWhenReady = true
+            prepare()
         }
     }
-    DisposableEffect(player) { onDispose { player?.release() } }
+    DisposableEffect(Unit) { onDispose { playerState.value?.release() } }
 
+    val player = playerState.value
     if (player != null) {
         LaunchedEffect(player, spec.speed) { player.setPlaybackSpeed(spec.speed) }
         LaunchedEffect(player, spec.trimIn, spec.trimOut) {
@@ -123,6 +137,7 @@ internal fun StoryPreview(
             if (d != C.TIME_UNSET && d > 0) player.seekTo((d * spec.trimIn).toLong())
         }
         // Poll the playhead ~30fps: drives the overlay clock and the trim loop.
+        // The write is a coroutine-side state write; readers are draw lambdas.
         LaunchedEffect(player) {
             while (true) {
                 val d = player.duration
@@ -133,19 +148,26 @@ internal fun StoryPreview(
                         player.seekTo((d * s.trimIn).toLong())
                         player.play()
                     }
-                    progress = pos.toFloat() / d
+                    playhead.floatValue = pos.toFloat() / d
                 }
                 delay(33)
             }
         }
-    } else {
-        val t = rememberInfiniteTransition(label = "clock")
-        val p by t.animateFloat(
-            0f, 1f,
-            infiniteRepeatable(tween((5000 / spec.speed).toInt(), easing = LinearEasing), RepeatMode.Restart),
-            label = "p",
-        )
-        progress = spec.trimIn + (spec.trimOut - spec.trimIn) * p
+    } else if (videoPath == null) {
+        // No footage: the clock runs over ink on a 5s loop, driven from the frame
+        // clock so it lands in state from a coroutine rather than mid-composition.
+        LaunchedEffect(Unit) {
+            var start = 0L
+            while (true) {
+                withInfiniteAnimationFrameNanos { now ->
+                    if (start == 0L) start = now
+                    val s = latestSpec
+                    val period = (5_000 / s.speed).toLong().coerceAtLeast(1L)
+                    val frac = ((now - start) % period).toFloat() / period
+                    playhead.floatValue = s.trimIn + (s.trimOut - s.trimIn) * frac
+                }
+            }
+        }
     }
 
     Box(
@@ -178,9 +200,9 @@ internal fun StoryPreview(
                 .background(Brush.verticalGradient(listOf(Color(0x55000000), Color.Transparent, Color(0x66000000)))),
         )
         Canvas(Modifier.fillMaxSize()) {
-            drawIntoCanvas { painter.draw(it.nativeCanvas, size.width, size.height, spec, progress) }
+            drawIntoCanvas { painter.draw(it.nativeCanvas, size.width, size.height, spec, playhead.floatValue) }
         }
-        StoryChrome(handle, endedAtSec, progress)
+        StoryChrome(handle, endedAtSec, playhead)
 
         if (exportProgress != null) {
             Box(
@@ -219,20 +241,20 @@ private fun TextureView.cropTo(v: VideoSize) {
 
 /** The story chrome: progress bar, avatar, @handle, relative time, X. Preview-only, never exported. */
 @Composable
-private fun StoryChrome(handle: String, endedAtSec: Long, progress: Float) {
+private fun StoryChrome(handle: String, endedAtSec: Long, progress: State<Float>) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
-        Box(
+        // Drawn, not laid out: the bar's width follows the playhead inside the
+        // draw pass, so 30fps playback never recomposes the chrome.
+        Canvas(
             Modifier
                 .fillMaxWidth()
                 .height(2.dp)
-                .clip(RoundedCornerShape(1.dp))
-                .background(Color(0x55F7F3EA)),
+                .clip(RoundedCornerShape(1.dp)),
         ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(progress.coerceIn(0f, 1f))
-                    .height(2.dp)
-                    .background(LatentColors.Paper),
+            drawRect(Color(0x55F7F3EA))
+            drawRect(
+                LatentColors.Paper,
+                size = Size(size.width * progress.value.coerceIn(0f, 1f), size.height),
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -287,8 +309,20 @@ internal fun ShareRow(onShare: (ShareTarget) -> Unit) {
         Text("Share to", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
         Spacer(Modifier.height(8.dp))
         val context = LocalContext.current
-        // Only apps that are actually installed; Messages, Photos and More always show.
-        val targets = remember { ShareTarget.available(context) }
+        // Only apps that are actually installed; Messages, Photos and More always
+        // show. Re-read on resume: install or remove an app and the row follows
+        // without leaving Edit.
+        var targets by remember { mutableStateOf(ShareTarget.available(context)) }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner, context) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    targets = ShareTarget.available(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -317,7 +351,7 @@ internal fun EditorSheet(
     spec: StorySpec?,
     onSpec: (StorySpec) -> Unit,
     videoPath: String?,
-    playhead: Float,
+    playhead: State<Float>,
 ) {
     Column(
         Modifier
@@ -523,16 +557,20 @@ private fun speedLabel(s: Float) = if (s % 1f == 0f) "${s.toInt()}×" else "$s×
  * least 5% of the clip between them, so the trim can never be empty.
  */
 @Composable
-private fun TrimTab(spec: StorySpec, onSpec: (StorySpec) -> Unit, videoPath: String?, playhead: Float) {
-    val durationMs = remember(videoPath) {
-        videoPath?.let {
-            runCatching {
-                android.media.MediaMetadataRetriever().use { r ->
-                    r.setDataSource(it)
-                    r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()
-                }
-            }.getOrNull()
-        } ?: 5_000L
+private fun TrimTab(spec: StorySpec, onSpec: (StorySpec) -> Unit, videoPath: String?, playhead: State<Float>) {
+    // Disk read off the main thread: the strip draws immediately and the true
+    // duration lands a frame or two later.
+    val durationMs by produceState(initialValue = 5_000L, videoPath) {
+        value = withContext(Dispatchers.IO) {
+            videoPath?.let {
+                runCatching {
+                    android.media.MediaMetadataRetriever().use { r ->
+                        r.setDataSource(it)
+                        r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()
+                    }
+                }.getOrNull()
+            } ?: 5_000L
+        }
     }
     val latest by rememberUpdatedState(spec)
     val density = LocalDensity.current
@@ -584,10 +622,13 @@ private fun TrimTab(spec: StorySpec, onSpec: (StorySpec) -> Unit, videoPath: Str
                     .fillMaxHeight()
                     .border(2.dp, LatentColors.Accent, RoundedCornerShape(10.dp)),
             )
-            // playhead
+            // playhead: placed in the layout pass, so the 30fps playhead never
+            // recomposes the strip, its twelve cells or this tab's labels
             Box(
                 Modifier
-                    .offset(x = maxWidth * playhead.coerceIn(0f, 1f) - 1.dp)
+                    .offset {
+                        IntOffset((widthPx * playhead.value.coerceIn(0f, 1f) - 1.dp.toPx()).roundToInt(), 0)
+                    }
                     .width(2.dp)
                     .fillMaxHeight()
                     .padding(vertical = 4.dp)

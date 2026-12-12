@@ -9,6 +9,7 @@ import com.blatant.latent.record.CameraRecorder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class LatentApp : Application() {
@@ -25,6 +26,16 @@ class LatentApp : Application() {
         // long break) and take their videos and posters with them.
         scope.launch {
             runCatching { SessionRepository(AppDatabase.instance).purgeExpired() }
+        }
+        // Catch-up sync: anything marked dirty (a caption or privacy changed, a
+        // push that failed on the tube) goes up on the next launch rather than
+        // waiting for another recording to finish.
+        scope.launch {
+            runCatching {
+                if (com.blatant.latent.data.remote.Supabase.userId.first() != null) {
+                    SessionRepository(AppDatabase.instance).pushDirty()
+                }
+            }
         }
         // Warm the CameraX provider at launch so the record screen doesn't pay
         // for ProcessCameraProvider discovery on its first composition. Idempotent.

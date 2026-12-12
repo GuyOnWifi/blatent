@@ -33,6 +33,8 @@ data class ProfileUi(
     val longestSec: Long = 0,
     val sessions: List<Session> = emptyList(),
     val loading: Boolean = true,
+    /** False when we have no profile row at all (not found, or never reached the server). */
+    val hasProfile: Boolean = true,
     /**
      * Sessions recorded while signed out that are sitting on this phone only.
      * Non-zero only for your own page while an account is signed in: they are
@@ -72,7 +74,9 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
     ) { sessions, me, rules, unowned, owner ->
         ProfileUi(
             isMe = true,
-            handle = me?.handle?.takeIf { it.isNotBlank() } ?: "you",
+            // Blank until the "me" row lands: the header says "your profile",
+            // never the placeholder "@you".
+            handle = me?.handle?.takeIf { it.isNotBlank() } ?: "",
             displayName = me?.displayName?.takeIf { it.isNotBlank() } ?: "You",
             avatarUrl = me?.avatarUrl,
             bio = me?.bio,
@@ -116,7 +120,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             )
             else -> emit(
                 ProfileUi(
-                    isMe = false, handle = h, loading = false,
+                    isMe = false, handle = h, loading = false, hasProfile = false,
                     emptyReason = if (result.isFailure) UNREACHABLE else "No one goes by @$h.",
                 )
             )

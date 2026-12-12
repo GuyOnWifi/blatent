@@ -56,6 +56,7 @@ import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
+import com.blatant.latent.ui.Copy
 import com.blatant.latent.ui.Routes
 
 /**
@@ -70,6 +71,12 @@ fun HomeScreen(nav: NavHostController) {
     val feed by remember { repo.feed() }.collectAsStateWithLifecycle(initialValue = FeedState())
     val liveNow by remember { repo.liveNow() }.collectAsStateWithLifecycle(initialValue = LiveNowState())
     val signedIn = rememberSignedIn()
+    // Read the local session history once for the whole screen. Hoisting it out of
+    // the LazyColumn item means scrolling the prompt card off-screen no longer
+    // disposes the collector and cancels the query, only to re-run it (and
+    // re-pick the prompt) when it scrolls back.
+    val mySessions by remember { SessionRepository(AppDatabase.instance).sessions }
+        .collectAsStateWithLifecycle(initialValue = null)
     // The Friends button wears a count when someone has asked to be your friend.
     val friends by FriendsRepository.state.collectAsStateWithLifecycle()
     LaunchedEffect(signedIn) {
@@ -93,14 +100,14 @@ fun HomeScreen(nav: NavHostController) {
             )
         }
         item(key = "prompt") {
-            val mine by remember { SessionRepository(AppDatabase.instance).sessions }
-                .collectAsStateWithLifecycle(initialValue = null)
-            mine?.let { PromptCard(choosePrompt(it)) { goRecord(nav) } }
+            mySessions?.let { PromptCard(choosePrompt(it)) { goRecord(nav) } }
         }
         item(key = "live") {
             LiveNowCard(
                 users = liveNow.users,
-                emptyText = if (signedIn == true) "Nobody's recording right now." else "Sign in to see who's locked in.",
+                emptyText = if (signedIn == true) Copy.NOBODY_RECORDING else Copy.SIGN_IN_FOR_LIVE,
+                loaded = liveNow.loaded,
+                failed = liveNow.failed,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
             Spacer(Modifier.height(20.dp))
@@ -116,7 +123,7 @@ fun HomeScreen(nav: NavHostController) {
             }
             signedIn == null || !feed.loaded -> item(key = "loading") {
                 Text(
-                    "Loading your friends…",
+                    Copy.LOADING,
                     style = LatentTypography.mono,
                     color = LatentColors.Text3,
                     modifier = Modifier.padding(24.dp),
@@ -124,8 +131,8 @@ fun HomeScreen(nav: NavHostController) {
             }
             feed.failed && feed.items.isEmpty() -> item(key = "failed") {
                 EmptyFeedCard(
-                    body = "Couldn't reach Latent just now.",
-                    action = "Try again",
+                    body = Copy.COULDNT_REACH,
+                    action = Copy.TRY_AGAIN,
                     onAction = { nav.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = true } } },
                 )
             }

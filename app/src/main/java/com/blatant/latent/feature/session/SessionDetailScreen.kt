@@ -31,11 +31,14 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,12 +63,16 @@ import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.FeedComment
 import com.blatant.latent.data.FeedItem
 import com.blatant.latent.data.SocialRepository
+import com.blatant.latent.data.remote.Supabase
+import io.github.jan.supabase.auth.auth
 import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.home.Avatar
 import com.blatant.latent.feature.home.SessionCard
 import com.blatant.latent.feature.home.relativeTime
+import com.blatant.latent.ui.Copy
 import com.blatant.latent.ui.Routes
+import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
@@ -80,7 +87,9 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
     // Boxed so "still looking" (nothing emitted yet) is not the same thing as
     // "gone" (the flow answered null). Both used to read as null, which left a
     // deleted or private session spinning on "Finding this session…" forever.
-    val found by remember(sessionId) { repo.feedItem(sessionId) }
+    // Re-keyed on retry so the whole lookup starts again.
+    var attempt by remember(sessionId) { mutableIntStateOf(0) }
+    val found by remember(sessionId, attempt) { repo.feedItem(sessionId) }
         .collectAsStateWithLifecycle(initialValue = null)
     // loading / failed / empty are three different answers: only "empty" gets the copy
     val comments by remember(sessionId) { repo.comments(sessionId) }
@@ -88,6 +97,14 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val signedIn = rememberSignedIn() == true
+    // Sharing goes through the editor, which builds a story for the session's
+    // owner. On someone else's post there is nothing honest to share, so the
+    // glyph is absent rather than opening an editor that fabricates a 00:00 story.
+    val myId = Supabase.client.auth.currentUserOrNull()?.id
+    val item = found?.item
+    val share: (() -> Unit)? = if (item != null && item.author.id == myId) {
+        ({ nav.navigate(Routes.edit(sessionId)) })
+    } else null
 
     Column(
         Modifier
@@ -99,7 +116,7 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
     ) {
         TopBar(
             onBack = { nav.popBackStack() },
-            onShare = { nav.navigate(Routes.edit(sessionId)) },
+            onShare = share,
         )
         LazyColumn(Modifier.weight(1f), state = listState) {
             item(key = "card") {
@@ -111,13 +128,27 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                         color = LatentColors.Text3,
                         modifier = Modifier.padding(24.dp),
                     )
-                    box.item == null -> Text(
-                        if (box.failed) "Couldn't reach Latent just now."
-                        else "This session isn't available. It may have been deleted.",
-                        style = LatentTypography.sans,
-                        color = LatentColors.Text2,
-                        modifier = Modifier.padding(24.dp),
-                    )
+                    box.item == null -> Column(Modifier.padding(24.dp)) {
+                        Text(
+                            if (box.failed) Copy.COULDNT_REACH
+                            else "This session isn't available. It may have been deleted.",
+                            style = LatentTypography.sans,
+                            color = LatentColors.Text2,
+                        )
+                        if (box.failed) {
+                            Spacer(Modifier.height(14.dp))
+                            Button(
+                                onClick = { attempt++ },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = LatentColors.Accent,
+                                    contentColor = LatentColors.OnAccent,
+                                ),
+                            ) {
+                                Text(Copy.TRY_AGAIN, style = LatentTypography.sansSemibold)
+                            }
+                        }
+                    }
                     else -> DetailCard(box.item, onComments = {
                         scope.launch { listState.animateScrollToItem(1) }
                     })
@@ -132,8 +163,26 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                 )
             }
             val loaded = comments?.items
-            if (comments?.loaded == true && loaded?.isEmpty() == true) {
-                item(key = "no-comments") {
+            when {
+                comments == null -> item(key = "comments-loading") {
+                    Text(
+                        "Loading comments…",
+                        style = LatentTypography.mono,
+                        color = LatentColors.Text3,
+                        modifier = Modifier.padding(start = 20.dp, bottom = 8.dp),
+                    )
+                }
+                comments?.failed == true && loaded.isNullOrEmpty() -> item(key = "comments-failed") {
+                    // Never invite someone to be "first" when the truth is we
+                    // couldn't load the thread.
+                    Text(
+                        "Couldn't load comments.",
+                        style = LatentTypography.sans.copy(fontSize = 14.sp),
+                        color = LatentColors.Text2,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+                comments?.loaded == true && loaded?.isEmpty() == true -> item(key = "no-comments") {
                     Text(
                         if (signedIn) "No comments yet. Say something kind."
                         else "Comments appear here once you sign in.",
@@ -149,17 +198,15 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
         }
         CommentInput(
             enabled = signedIn,
+            canPost = Supabase.enabled,
             onSignIn = { AuthPrompt.show() },
             onSend = { body -> repo.addComment(sessionId, body) },
         )
     }
 }
 
-/** Present whether or not the fetch found anything; see the note in [SessionDetailScreen]. */
-private class Found(val item: FeedItem?)
-
 @Composable
-private fun TopBar(onBack: () -> Unit, onShare: () -> Unit) {
+private fun TopBar(onBack: () -> Unit, onShare: (() -> Unit)?) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -168,8 +215,10 @@ private fun TopBar(onBack: () -> Unit, onShare: () -> Unit) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = LatentColors.Paper)
         }
         Spacer(Modifier.weight(1f))
-        CircleButton(onShare) {
-            Icon(Icons.Rounded.IosShare, contentDescription = "Share", tint = LatentColors.Paper)
+        if (onShare != null) {
+            CircleButton(onShare) {
+                Icon(Icons.Rounded.IosShare, contentDescription = "Share", tint = LatentColors.Paper)
+            }
         }
     }
 }
@@ -268,74 +317,108 @@ private fun CommentRow(c: FeedComment) {
 }
 
 @Composable
-private fun CommentInput(enabled: Boolean, onSignIn: () -> Unit, onSend: suspend (String) -> Boolean) {
+private fun CommentInput(
+    enabled: Boolean,
+    canPost: Boolean,
+    onSignIn: () -> Unit,
+    onSend: suspend (String) -> Boolean,
+) {
     var text by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val send = {
-        if (text.isNotBlank() && !sending) {
+        if (text.isNotBlank() && !sending && canPost) {
             val body = text
             sending = true
             scope.launch {
                 // Only clear the draft once the server has the comment. It used to
-                // clear first, so a failed send silently ate what you wrote.
-                if (onSend(body)) text = ""
+                // clear first, so a failed send silently ate what you wrote. On
+                // failure we now say so instead of just greying out the button.
+                if (onSend(body)) {
+                    text = ""
+                    error = null
+                } else {
+                    error = "Couldn't send. Try again."
+                }
                 sending = false
             }
         }
     }
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
             .background(LatentColors.Ink)
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(22.dp))
-                .background(LatentColors.Control)
-                .clickable(enabled = !enabled, onClick = onSignIn)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        ) {
-            if (text.isEmpty()) {
-                Text(
-                    if (enabled) "Add a comment…" else "Sign in to comment",
-                    style = LatentTypography.sans,
-                    // On Control, Text3 is only 3.0:1 — this hint is the only label
-                    // the field has.
-                    color = LatentColors.Text2,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(LatentColors.Control)
+                    .clickable(enabled = !enabled, onClick = onSignIn)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                if (text.isEmpty()) {
+                    Text(
+                        when {
+                            !canPost -> "Comments are unavailable in this build"
+                            enabled -> "Add a comment…"
+                            else -> "Sign in to comment"
+                        },
+                        style = LatentTypography.sans,
+                        // On Control, Text3 is only 3.0:1 — this hint is the only label
+                        // the field has.
+                        color = LatentColors.Text2,
+                    )
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it; error = null },
+                    enabled = enabled && canPost,
+                    textStyle = LatentTypography.sans.copy(color = LatentColors.Paper),
+                    cursorBrush = SolidColor(LatentColors.Accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { send() }),
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-            BasicTextField(
-                value = text,
-                onValueChange = { text = it },
-                enabled = enabled,
-                textStyle = LatentTypography.sans.copy(color = LatentColors.Paper),
-                cursorBrush = SolidColor(LatentColors.Accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { send() }),
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Spacer(Modifier.width(10.dp))
+            val ready = enabled && canPost && text.isNotBlank() && !sending
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (ready) LatentColors.Accent else LatentColors.Control)
+                    .clickable(enabled = ready) { send() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = "Send",
+                    tint = if (ready) LatentColors.OnAccent else LatentColors.Text3,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
-        Spacer(Modifier.width(10.dp))
-        val ready = enabled && text.isNotBlank() && !sending
-        Box(
-            Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(if (ready) LatentColors.Accent else LatentColors.Control)
-                .clickable(enabled = ready) { send() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.AutoMirrored.Rounded.Send,
-                contentDescription = "Send",
-                tint = if (ready) LatentColors.OnAccent else LatentColors.Text3,
-                modifier = Modifier.size(20.dp),
+        if (!canPost) {
+            Text(
+                "This build can't post comments.",
+                style = LatentTypography.sans.copy(fontSize = 12.sp),
+                color = LatentColors.Text3,
+                modifier = Modifier.padding(start = 8.dp, top = 6.dp),
             )
+        } else {
+            error?.let {
+                Text(
+                    it,
+                    style = LatentTypography.sans.copy(fontSize = 12.sp),
+                    color = LatentColors.Text2,
+                    modifier = Modifier.padding(start = 8.dp, top = 6.dp),
+                )
+            }
         }
     }
 }

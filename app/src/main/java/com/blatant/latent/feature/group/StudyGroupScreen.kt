@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -68,6 +70,7 @@ import androidx.compose.ui.res.stringResource
 import com.blatant.latent.core.LatentTagPalette
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.GroupBoard
+import com.blatant.latent.data.GroupMonth
 import com.blatant.latent.data.GroupStanding
 import com.blatant.latent.data.LiveNowState
 import com.blatant.latent.data.SocialRepository
@@ -82,6 +85,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
 
@@ -95,14 +99,24 @@ private fun groupHeatLevel(seconds: Long): Int = when {
     else -> 5
 }
 
-private val GroupHeat: List<HeatBucket>
-    @Composable get() = listOf(
-        HeatBucket(stringResource(R.string.heat_under_5), 1),
-        HeatBucket(stringResource(R.string.heat_5_15), 2),
-        HeatBucket(stringResource(R.string.heat_15_30), 3),
-        HeatBucket(stringResource(R.string.heat_30_50), 4),
-        HeatBucket(stringResource(R.string.heat_50_plus), 5),
-    )
+/** The same five buckets for every pass, so the calendar can skip recomposition. */
+@Composable
+private fun groupHeatLegend(): List<HeatBucket> {
+    val under5 = stringResource(R.string.heat_under_5)
+    val five15 = stringResource(R.string.heat_5_15)
+    val fifteen30 = stringResource(R.string.heat_15_30)
+    val thirty50 = stringResource(R.string.heat_30_50)
+    val fiftyPlus = stringResource(R.string.heat_50_plus)
+    return remember(under5, five15, fifteen30, thirty50, fiftyPlus) {
+        listOf(
+            HeatBucket(under5, 1),
+            HeatBucket(five15, 2),
+            HeatBucket(fifteen30, 3),
+            HeatBucket(thirty50, 4),
+            HeatBucket(fiftyPlus, 5),
+        )
+    }
+}
 
 /** Midnight on the most recent Sunday, local time: where this week's race starts. */
 private fun weekStartSec(): Long {
@@ -124,9 +138,12 @@ fun StudyGroupScreen(nav: NavHostController) {
     val weekStart = remember { weekStartSec() }
     // null until the first answer: an empty board and a pending one must not read
     // the same, or a slow network says "nobody logged time" about a full week.
-    val board by remember { repo.groupBoard(weekStart) }
+    // Retrying re-subscribes to a fresh query instead of trusting the stale one.
+    var boardAttempt by remember { mutableIntStateOf(0) }
+    val board by remember(boardAttempt) { repo.groupBoard(weekStart) }
         .collectAsStateWithLifecycle(initialValue = null)
     val liveNow by remember { repo.liveNow() }.collectAsStateWithLifecycle(initialValue = LiveNowState())
+    val groupHeat = groupHeatLegend()
     val scope = rememberCoroutineScope()
     val signedIn = rememberSignedIn()
 
@@ -169,9 +186,16 @@ fun StudyGroupScreen(nav: NavHostController) {
                 }
             }
             item(key = "live") {
+                // A failed or pending presence fetch must not read as "nobody is on":
+                // say what we actually know. The card itself only takes copy.
                 LiveNowCard(
                     users = liveNow.users,
-                    emptyText = if (signedIn == true) "Nobody's recording right now." else "Sign in to see who's locked in.",
+                    emptyText = when {
+                        liveNow.failed -> "Couldn't see who's live."
+                        !liveNow.loaded -> "Checking who's on…"
+                        signedIn == true -> "Nobody's recording right now."
+                        else -> "Sign in to see who's locked in."
+                    },
                 )
             }
             item(key = "board") {
@@ -187,8 +211,26 @@ fun StudyGroupScreen(nav: NavHostController) {
                         } else if (week == null) {
                             BoardEmpty("Reading this week's board…")
                         } else if (week.standings.isEmpty()) {
-                            BoardEmpty("Nobody has logged time this week yet. Be the first line on the chart.")
+                            // A failed fetch is not an empty week: never claim nobody
+                            // logged time when we simply didn't hear back.
+                            if (week.failed || !week.loaded) {
+                                BoardEmpty(
+                                    "Couldn't read this week's board.",
+                                    action = "Retry",
+                                    onAction = { boardAttempt++ },
+                                )
+                            } else {
+                                BoardEmpty("Nobody has logged time this week yet. Be the first line on the chart.")
+                            }
                         } else {
+                            if (week.failed) {
+                                Text(
+                                    "Couldn't refresh.",
+                                    Modifier.padding(horizontal = 18.dp).padding(bottom = 8.dp),
+                                    style = LatentTypography.mono.copy(fontSize = 11.sp),
+                                    color = LatentColors.Text3,
+                                )
+                            }
                             RaceChart(
                                 week,
                                 Modifier.fillMaxWidth().height(220.dp).padding(horizontal = 18.dp),
@@ -221,14 +263,23 @@ fun StudyGroupScreen(nav: NavHostController) {
             }
             if (signedIn == true) {
                 item(key = "heatmap") {
-                    var month by remember { mutableStateOf(java.time.YearMonth.now()) }
-                    var data by remember { mutableStateOf<com.blatant.latent.data.GroupMonth?>(null) }
+                    var month by remember { mutableStateOf(YearMonth.now()) }
+                    // Keep the month with its numbers: a late answer for November
+                    // must never paint November's totals under December's heading.
+                    var data by remember { mutableStateOf<Pair<YearMonth, GroupMonth?>?>(null) }
+                    var monthFailed by remember { mutableStateOf(false) }
                     // Re-fetch the month's heatmap when the month changes or the week's
                     // logged time actually moves. Keyed on the board's shape rather than
                     // the board itself: every 30s poll makes a new GroupBoard (and fresh
                     // elapsedSec/live flags), so the whole 5,000-row query ran on each ping.
                     val boardShape = board?.let { it.standings.size to it.standings.sumOf { s -> s.totalSec } }
-                    LaunchedEffect(month, boardShape) { data = repo.groupMonth(month) ?: data }
+                    LaunchedEffect(month, boardShape) {
+                        monthFailed = false
+                        val fetched = repo.groupMonth(month)
+                        data = month to fetched
+                        monthFailed = fetched == null
+                    }
+                    val fresh = data?.takeIf { it.first == month }?.second
                     Column {
                         Text(
                             stringResource(R.string.group_time),
@@ -236,13 +287,21 @@ fun StudyGroupScreen(nav: NavHostController) {
                             color = LatentColors.Paper,
                             modifier = Modifier.padding(start = 4.dp, bottom = 10.dp),
                         )
+                        if (monthFailed && fresh == null) {
+                            Text(
+                                "Couldn't read the group's month.",
+                                Modifier.padding(start = 4.dp, bottom = 8.dp),
+                                style = LatentTypography.mono.copy(fontSize = 11.sp),
+                                color = LatentColors.Text3,
+                            )
+                        }
                         ProfileCalendar(
                             month = month,
-                            secondsByDay = data?.secondsByDay ?: emptyMap(),
+                            secondsByDay = fresh?.secondsByDay ?: emptyMap(),
                             onMonthChange = { month = it },
                             levelOf = ::groupHeatLevel,
-                            legend = GroupHeat,
-                            firstLogDay = data?.firstLogDay,
+                            legend = groupHeat,
+                            firstLogDay = fresh?.firstLogDay,
                         )
                     }
                 }
@@ -280,6 +339,17 @@ private fun BoardEmpty(body: String, action: String? = null, onAction: () -> Uni
     }
 }
 
+/** One series' cached paint: the path, its colour and stroke width in px. */
+private class SeriesPaint(val path: Path, val color: Color, val width: Float)
+
+/** Everything the race chart draws, built once per board/size rather than per frame. */
+private class RaceGeometry(
+    val guides: List<Offset>,
+    val width: Float,
+    val labels: List<Pair<androidx.compose.ui.text.TextLayoutResult, Offset>>,
+    val series: List<SeriesPaint>,
+)
+
 /**
  * One running-total line per person across Sunday to Saturday. You're the
  * butter line, friends are grays (lighter the higher they rank). Lines stop at
@@ -300,31 +370,31 @@ private fun RaceChart(board: GroupBoard, modifier: Modifier) {
     val order = board.standings.map { it.handle }
     val maxTotal = board.daily.values.maxOfOrNull { it[lastDay] }?.coerceAtLeast(3600) ?: 3600
 
-    BoxWithConstraints(modifier) {
-        Canvas(Modifier.fillMaxSize()) {
-            val labelH = 18.dp.toPx()
-            val chartH = size.height - labelH
-            val stepX = size.width / 6f
-            val gridColor = LatentColors.Border
+    // The tiny weekday labels never change; measure each glyph once.
+    val weekLabels = remember(measurer, labelStyle) {
+        "SMTWTFS".map { measurer.measure(it.toString(), labelStyle) }
+    }
 
-            // faint horizontal guides
-            for (i in 1..3) {
-                val y = chartH * i / 4f
-                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-            }
-            // S M T W T F S
-            "SMTWTFS".forEachIndexed { i, c ->
-                val layout = measurer.measure(c.toString(), labelStyle)
-                val x = (i * stepX - layout.size.width / 2f).coerceIn(0f, size.width - layout.size.width)
-                drawText(layout, topLeft = Offset(x, size.height - layout.size.height))
-            }
+    BoxWithConstraints(modifier) {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+        val labelHpx = with(density) { 18.dp.toPx() }
+        val topInset = with(density) { 6.dp.toPx() }
+
+        // Paths, strokes and label offsets depend only on the board and the box;
+        // caching them keeps the draw pass free of allocations per frame.
+        val geometry = remember(board, widthPx, heightPx, lastDay, maxTotal) {
+            val chartH = heightPx - labelHpx
+            val stepX = widthPx / 6f
+            val gridColor = LatentColors.Border
 
             fun pathFor(series: LongArray): Path {
                 val p = Path()
                 var prev = Offset(0f, chartH)
                 p.moveTo(prev.x, prev.y)
                 for (d in 0..lastDay) {
-                    val pt = Offset(d * stepX, chartH - (series[d].toFloat() / maxTotal) * (chartH - 6.dp.toPx()))
+                    val pt = Offset(d * stepX, chartH - (series[d].toFloat() / maxTotal) * (chartH - topInset))
                     if (d == 0) {
                         p.lineTo(pt.x, pt.y)
                     } else {
@@ -337,25 +407,50 @@ private fun RaceChart(board: GroupBoard, modifier: Modifier) {
             }
 
             val friends = order.filter { it != board.meHandle }
+            val paints = mutableListOf<SeriesPaint>()
             friends.asReversed().forEachIndexed { idx, handle ->
                 val series = board.daily[handle] ?: return@forEachIndexed
                 // rank 1 among friends is brightest
                 val rank = friends.size - 1 - idx
                 val alpha = (0.75f - rank * 0.12f).coerceAtLeast(0.25f)
-                drawPath(
-                    pathFor(series),
+                paints += SeriesPaint(
+                    path = pathFor(series),
                     color = LatentColors.Paper.copy(alpha = alpha),
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    width = with(density) { 2.dp.toPx() },
                 )
             }
             board.meHandle?.let { me ->
                 board.daily[me]?.let { series ->
-                    drawPath(
-                        pathFor(series),
+                    paints += SeriesPaint(
+                        path = pathFor(series),
                         color = LatentColors.Accent,
-                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        width = with(density) { 2.5.dp.toPx() },
                     )
                 }
+            }
+
+            val labels = weekLabels.mapIndexed { i, layout ->
+                val x = (i * stepX - layout.size.width / 2f).coerceIn(0f, widthPx - layout.size.width)
+                layout to Offset(x, heightPx - layout.size.height)
+            }
+
+            RaceGeometry(
+                guides = (1..3).map { Offset(0f, chartH * it / 4f) },
+                width = widthPx,
+                labels = labels,
+                series = paints,
+            )
+        }
+
+        Canvas(Modifier.fillMaxSize()) {
+            geometry.guides.forEach { drawLine(LatentColors.Border, it, Offset(geometry.width, it.y), strokeWidth = 1f) }
+            geometry.labels.forEach { (layout, topLeft) -> drawText(layout, topLeft = topLeft) }
+            geometry.series.forEach { paint ->
+                drawPath(
+                    paint.path,
+                    color = paint.color,
+                    style = Stroke(width = paint.width, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
             }
         }
 

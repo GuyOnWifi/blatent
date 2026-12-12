@@ -119,6 +119,11 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     val streak = remember(ui.sessions) { stats.streakWeeks(ui.sessions) }
     val heat = remember(filtered, month) { stats.heatmapFor(filtered, month) }
 
+    // Still fetching the first answer: the page must not paint @handle, zeros and
+    // an empty calendar as if that were the person's whole record.
+    val reading = ui.loading && ui.sessions.isEmpty() && ui.displayName.isBlank() && ui.emptyReason == null
+    val showPage = ui.hasProfile && !reading
+
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(3),
         modifier = Modifier.fillMaxSize().background(LatentColors.Ink),
@@ -144,11 +149,13 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             )
         }
         full("identity") {
-            Identity(ui, streak, onFriends = {
-                if (ui.isMe) nav.navigate(Routes.FRIENDS) else nav.navigate(Routes.friendsOf(ui.handle))
-            })
+            if (showPage) {
+                Identity(ui, streak, onFriends = {
+                    if (ui.isMe) nav.navigate(Routes.FRIENDS) else nav.navigate(Routes.friendsOf(ui.handle))
+                })
+            }
         }
-        if (!ui.isMe) {
+        if (!ui.isMe && showPage) {
             full("actions") {
                 val standing = friends.standing(ui.handle)
                 val person = (friends.friends + friends.sent + friends.incoming).firstOrNull { it.handle == ui.handle }
@@ -173,7 +180,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                         person?.id?.let { id -> scope.launch { say(FriendsRepository.remove(id), "Removed @${ui.handle}.") } }
                     },
                     onMessage = {
-                        Toast.makeText(context, "Messages aren't on Android yet.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Messages are coming soon.", Toast.LENGTH_SHORT).show()
                     },
                     onNudge = {
                         scope.launch { say(vm.nudge(), "Nudged @${ui.handle} to lock in") }
@@ -181,7 +188,9 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                 )
             }
         }
-        full("toggle") { ViewToggle(view) { view = it } }
+        if (showPage) {
+            full("toggle") { ViewToggle(view) { view = it } }
+        }
 
         // Sessions recorded signed out live on this phone only. Offer to link
         // them here rather than showing them (or uploading them) unasked.
@@ -191,37 +200,58 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
 
         ui.emptyReason?.let { reason -> full("reason") { EmptyNote(reason) } }
 
-        when (view) {
-            ProfileView.Chart -> {
-                full("tags") { TagChips(tags, tagFilter) { tagFilter = it } }
-                full("numbers") {
-                    NumbersRow(
-                        sessions = filtered.size,
-                        totalSec = stats.totalOf(filtered),
-                        dailyAvgSec = stats.dailyAverage(filtered),
-                    )
-                }
-                full("calendar") {
-                    ProfileCalendar(
-                        month = month,
-                        secondsByDay = heat,
-                        onMonthChange = { month = it },
-                        firstLogDay = firstLogDay,
-                        modifier = Modifier.padding(horizontal = PagePad).padding(top = 12.dp, bottom = 24.dp),
-                    )
-                }
+        if (reading) {
+            full("reading") {
+                Text(
+                    "Reading @${ui.handle}'s page…",
+                    Modifier.fillMaxWidth().padding(horizontal = PagePad * 2, vertical = 28.dp),
+                    style = LatentTypography.mono.copy(fontSize = 13.sp),
+                    color = LatentColors.Text3,
+                    textAlign = TextAlign.Center,
+                )
             }
-            ProfileView.Grid -> {
-                if (ui.sessions.isEmpty() && ui.emptyReason == null && !ui.loading) {
-                    full("grid-empty") {
-                        EmptyNote(
-                            if (ui.isMe) "No sessions yet. Record one and it lands here."
-                            else "@${ui.handle} hasn't shared a session yet."
-                        )
+        }
+
+        if (showPage) {
+            when (view) {
+                ProfileView.Chart -> {
+                    val nothingYet = !ui.isMe && !ui.loading && ui.sessions.isEmpty() && ui.emptyReason == null
+                    if (nothingYet) {
+                        full("chart-empty") { EmptyNote("@${ui.handle} hasn't shared a session yet.") }
+                    } else {
+                        full("tags") { TagChips(tags, tagFilter) { tagFilter = it } }
+                        full("numbers") {
+                            NumbersRow(
+                                sessions = filtered.size,
+                                totalSec = stats.totalOf(filtered),
+                                dailyAvgSec = stats.dailyAverage(filtered),
+                            )
+                        }
+                        full("calendar") {
+                            ProfileCalendar(
+                                month = month,
+                                secondsByDay = heat,
+                                onMonthChange = { month = it },
+                                firstLogDay = firstLogDay,
+                                modifier = Modifier.padding(horizontal = PagePad).padding(top = 12.dp, bottom = 24.dp),
+                            )
+                        }
                     }
                 }
-                items(ui.sessions, key = { it.id }) { s ->
-                    SessionTile(s) { nav.navigate(Routes.session(s.id)) }
+                ProfileView.Grid -> {
+                    if (filtered.isEmpty()) {
+                        full("grid-empty") {
+                            EmptyNote(
+                                if (ui.isMe) {
+                                    if (ui.sessions.isEmpty()) "No sessions yet. Record one and it lands here."
+                                    else "No sessions with this tag."
+                                } else "@${ui.handle} hasn't shared a session yet."
+                            )
+                        }
+                    }
+                    items(filtered, key = { it.id }) { s ->
+                        SessionTile(s) { nav.navigate(Routes.session(s.id)) }
+                    }
                 }
             }
         }
@@ -280,9 +310,13 @@ private fun Header(
             }
         }
         Text(
-            "@$handle",
+            if (isMe && handle.isBlank()) "your profile" else "@$handle",
             Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
-            style = LatentTypography.sansSemibold.copy(fontSize = 18.sp, lineHeight = 24.sp),
+            style = if (isMe && handle.isBlank()) {
+                LatentTypography.mono.copy(fontSize = 13.sp)
+            } else {
+                LatentTypography.sansSemibold.copy(fontSize = 18.sp, lineHeight = 24.sp)
+            },
             color = LatentColors.Paper,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -330,7 +364,7 @@ private fun Identity(ui: ProfileUi, streakWeeks: Int, onFriends: () -> Unit) {
                     )
                     Spacer(Modifier.width(8.dp))
                     // Weekly streak rides next to the name, flame + count, like the iPhone header.
-                    val streakLabel = if (streakWeeks == 1) "1 week streak" else "$streakWeeks weeks streak"
+                    val streakLabel = if (streakWeeks == 1) "1-week streak" else "$streakWeeks-week streak"
                     Row(
                         Modifier.semantics(mergeDescendants = true) { contentDescription = streakLabel },
                         verticalAlignment = Alignment.CenterVertically,
@@ -426,7 +460,7 @@ private fun FriendActions(
                             // iOS labels the relationship, singular: "Friend ⌄".
                             Standing.Friends -> "Friend"
                             Standing.Requested -> "Requested"
-                            else -> "Asked you"
+                            else -> "Wants you"
                         },
                         style = LatentTypography.sansSemibold, color = LatentColors.Paper,
                     )

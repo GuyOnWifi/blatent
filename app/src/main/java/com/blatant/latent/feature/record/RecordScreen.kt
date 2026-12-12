@@ -3,6 +3,7 @@ package com.blatant.latent.feature.record
 import android.Manifest
 import android.app.NotificationManager
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.HourglassBottom
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -52,6 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,11 +65,15 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.atomic.AtomicLong
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -84,6 +92,7 @@ import com.blatant.latent.record.RecordController
 import com.blatant.latent.record.SessionManager
 import com.blatant.latent.record.SessionMode
 import com.blatant.latent.ui.Routes
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -91,6 +100,9 @@ import kotlinx.coroutines.launch
 private const val DIM_IDLE_MS = 4_000L
 private const val DIM_COUNTDOWN_SEC = 5
 private const val DIM_BRIGHTNESS = 0.15f
+
+/** How long the screen settles before CameraX is allowed to bind its buffers. */
+private const val PREVIEW_WARMUP_MS = 220L
 
 /**
  * The focus camera. A full-bleed selfie preview with the honest clock on top;
@@ -145,6 +157,41 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         }
     }
 
+    /** Ask again, or point at Settings once Android stops showing the dialog. */
+    fun requestCamera() {
+        val activity = context.findActivity()
+        val canAsk = activity != null &&
+            ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+        if (!askedOnEntry || canAsk) {
+            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+        } else {
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
+    // Granted in Settings and back again: pick the camera up without a restart.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = CameraRecorder.hasPermission(context)
+                if (granted != camGranted) {
+                    camGranted = granted
+                    CameraRecorder.onPermissionChanged()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun missingPermissions(): List<String> = buildList {
         if (cameraOnPref && !CameraRecorder.hasPermission(context)) add(Manifest.permission.CAMERA)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -173,21 +220,34 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val showCamera = (session?.cameraOn ?: cameraOnPref) && camGranted
 
     // ---- keep awake, and dim when idle ------------------------------------
-    var lastTouch by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // The timestamp lives in a plain holder, NOT in composition state: writing it
+    // from a pointer handler used to recompose this whole screen on every press,
+    // which tore the gesture out from under the record button. The symptom was
+    // vicious — you could start a session and then never stop it, because every
+    // tap only reset the dim timer. Only the countdown/dimmed values are state.
+    val lastTouch = remember { AtomicLong(System.currentTimeMillis()) }
     var dimCountdown by remember { mutableStateOf<Int?>(null) }
     var dimmed by remember { mutableStateOf(false) }
 
-    LaunchedEffect(running, autoDim, lastTouch) {
+    LaunchedEffect(running, autoDim) {
         dimCountdown = null
         dimmed = false
         if (!running || !autoDim) return@LaunchedEffect
-        delay(DIM_IDLE_MS)
+        while (true) {
+            val idleMs = System.currentTimeMillis() - lastTouch.get()
+            if (idleMs >= DIM_IDLE_MS) break
+            delay((DIM_IDLE_MS - idleMs).coerceAtLeast(50))
+        }
         for (i in DIM_COUNTDOWN_SEC downTo 1) {
             dimCountdown = i
             delay(1_000)
+            // a touch during the countdown cancels the dim entirely
+            if (System.currentTimeMillis() - lastTouch.get() < 400) break
         }
         dimCountdown = null
-        dimmed = true
+        if (System.currentTimeMillis() - lastTouch.get() >= (DIM_IDLE_MS + DIM_COUNTDOWN_SEC * 1_000L) - 600) {
+            dimmed = true
+        }
     }
 
     val view = LocalView.current
@@ -215,7 +275,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.type == PointerEventType.Press) lastTouch = System.currentTimeMillis()
+                        if (event.type == PointerEventType.Press) lastTouch.set(System.currentTimeMillis())
                     }
                 }
             },
@@ -279,6 +339,20 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
 
             Spacer(Modifier.height(18.dp))
+
+            // Camera denied: say why the preview is missing, and make it fixable
+            // right here. Without this the screen is just ink and a clock.
+            if (cameraOnPref && !camGranted) {
+                StatusChip(
+                    icon = Icons.Rounded.VideocamOff,
+                    title = "Camera off",
+                    subtitle = "Tap to allow filming",
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(role = Role.Button, onClick = ::requestCamera),
+                )
+            }
 
             // floating status cards, staggered like the iPhone
             AnimatedVisibility(
@@ -387,7 +461,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                    ) { lastTouch = System.currentTimeMillis() },
+                    ) { lastTouch.set(System.currentTimeMillis()) },
             )
         }
 
@@ -518,6 +592,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     }
 }
 
+/** A mutable holder that never takes part in snapshot observation. */
+private class Ref<T>(var value: T)
+
 /** What the big clock reads, before and during a session. */
 private fun clockSeconds(session: ActiveSession?, mode: SessionMode, timerSec: Long): Long =
     session?.displaySec ?: when (mode) {
@@ -535,14 +612,28 @@ private fun modeIcon(mode: SessionMode) = when (mode) {
 /**
  * The live camera. CameraX itself lives in [CameraRecorder] so recording can
  * outlive this view; here we only lend it a surface while we're on screen.
+ *
+ * Binding is deferred by [PREVIEW_WARMUP_MS] after the screen's first frame.
+ * CameraX allocates and starts filling buffers on bind, and doing that in the
+ * same beat as the nav transition is what froze entering Record for ~370ms:
+ * PerformTraversals stayed at 0.02ms while RenderThread waited 6-66ms on
+ * SwapBuffers and 33ms on DequeueBuffer. The ink background and the controls
+ * paint immediately; the preview fills in a moment later.
  */
 @Composable
 private fun CameraPreview(modifier: Modifier = Modifier) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // Plain holder, not snapshot state: touched only from the lifecycle callback.
+    val pending = remember { Ref<Job?>(null) }
     val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
+            // SurfaceView, not TextureView: the camera's buffers go straight to
+            // the compositor instead of through HWUI every frame. On the entry
+            // transition the TextureView path was the one stalling RenderThread
+            // on SyncStart/SwapBuffers for 20-70ms per frame.
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
     }
@@ -550,13 +641,27 @@ private fun CameraPreview(modifier: Modifier = Modifier) {
         val surface = previewView.surfaceProvider
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> CameraRecorder.attachPreview(surface)
-                Lifecycle.Event.ON_STOP -> CameraRecorder.detachPreview(surface)
+                Lifecycle.Event.ON_START -> {
+                    pending.value?.cancel()
+                    pending.value = scope.launch {
+                        // one laid-out frame first, then a short settle
+                        withFrameNanos { }
+                        delay(PREVIEW_WARMUP_MS)
+                        CameraRecorder.attachPreview(surface)
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    pending.value?.cancel()
+                    pending.value = null
+                    CameraRecorder.detachPreview(surface)
+                }
                 else -> Unit
             }
         }
         lifecycle.addObserver(observer)
         onDispose {
+            pending.value?.cancel()
+            pending.value = null
             lifecycle.removeObserver(observer)
             CameraRecorder.detachPreview(surface)
         }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +77,10 @@ fun FriendsScreen(nav: NavHostController) {
     var query by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Person>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    // "The server couldn't answer" is not "nobody matched": keep them apart so
+    // a 429 or a dead connection doesn't get dressed up as an empty result.
+    var searchFailed by remember { mutableStateOf(false) }
+    var searchAttempt by remember { mutableIntStateOf(0) }
     var note by remember { mutableStateOf<String?>(null) }
     val busy: SnapshotStateList<String> = remember { mutableStateListOf() }
 
@@ -85,11 +91,17 @@ fun FriendsScreen(nav: NavHostController) {
             delay(20_000)
         }
     }
-    LaunchedEffect(query) {
-        if (query.trim().removePrefix("@").length < 2) { results = emptyList(); searching = false; return@LaunchedEffect }
+    LaunchedEffect(query, searchAttempt) {
+        if (query.trim().removePrefix("@").length < 2) {
+            results = emptyList(); searching = false; searchFailed = false
+            return@LaunchedEffect
+        }
         searching = true
+        searchFailed = false
         delay(300)
-        results = FriendsRepository.search(query)
+        val outcome = FriendsRepository.search(query)
+        results = outcome.getOrDefault(emptyList())
+        searchFailed = outcome.isFailure
         searching = false
     }
 
@@ -178,8 +190,25 @@ fun FriendsScreen(nav: NavHostController) {
 
         val searchingNow = query.trim().removePrefix("@").length >= 2
         if (searchingNow) {
-            if (results.isEmpty() && !searching) {
-                val handle = query.trim().removePrefix("@")
+            val handle = query.trim().removePrefix("@")
+            if (searchFailed) {
+                item(key = "search-failed") {
+                    Column(Modifier.padding(horizontal = 20.dp)) {
+                        Text("Couldn't search right now.", style = LatentTypography.sans, color = LatentColors.Text2)
+                        Spacer(Modifier.height(10.dp))
+                        Pill("Retry", primary = false, enabled = !searching) {
+                            note = null
+                            searchAttempt++
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        // A failed search tells us nothing about whether the
+                        // handle exists, and the server can still take it.
+                        Pill("Send a request to @$handle", primary = true, enabled = "send:$handle" !in busy) {
+                            act("send:$handle", "Request sent to @$handle.") { FriendsRepository.send(handle) }
+                        }
+                    }
+                }
+            } else if (results.isEmpty() && !searching) {
                 item(key = "no-results") {
                     Column(Modifier.padding(horizontal = 20.dp)) {
                         Text("No one found for \"$handle\".", style = LatentTypography.sans, color = LatentColors.Text2)
@@ -189,6 +218,10 @@ fun FriendsScreen(nav: NavHostController) {
                             act("send:$handle", "Request sent to @$handle.") { FriendsRepository.send(handle) }
                         }
                     }
+                }
+            } else if (results.isEmpty() && searching) {
+                item(key = "searching") {
+                    Text("Searching…", Modifier.padding(24.dp), style = LatentTypography.mono, color = LatentColors.Text3)
                 }
             }
             items(results, key = { "r-${it.id}" }) { p ->
@@ -373,8 +406,20 @@ private fun Quiet(text: String, action: String? = null, onAction: () -> Unit = {
  */
 @Composable
 fun FriendsOfScreen(handle: String, nav: NavHostController) {
-    var people by remember(handle) { mutableStateOf<List<Person>?>(null) }
-    LaunchedEffect(handle) { people = FriendsRepository.friendsOf(handle) }
+    // Seed from the last visit so returning from a profile doesn't collapse the
+    // list to one "Loading…" row (which would clamp the restored scroll to the top).
+    var people by remember(handle) { mutableStateOf(FriendsRepository.cachedFriendsOf(handle)) }
+    var failed by remember(handle) { mutableStateOf(false) }
+    var attempt by remember(handle) { mutableIntStateOf(0) }
+    // Keyed on the handle and saved with the nav entry, so coming back restores
+    // the place in a long list instead of starting over at the first row.
+    val listState = rememberSaveable(handle, saver = LazyListState.Saver) { LazyListState() }
+
+    LaunchedEffect(handle, attempt) {
+        FriendsRepository.friendsOf(handle)
+            .onSuccess { people = it; failed = false }
+            .onFailure { if (people == null) failed = true }
+    }
 
     Column(Modifier.fillMaxSize().background(LatentColors.Ink).statusBarsPadding()) {
         Row(
@@ -400,16 +445,43 @@ fun FriendsOfScreen(handle: String, nav: NavHostController) {
         }
         LazyColumn(
             Modifier.weight(1f),
+            state = listState,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp),
         ) {
         val list = people
         if (list == null) {
-            item(key = "loading") { Quiet("Loading…") }
-        } else if (list.isEmpty()) {
-            item(key = "empty") { Quiet("No friends yet.") }
+            if (failed) {
+                item(key = "failed") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp)) {
+                        Text("Couldn't load @$handle's friends.", style = LatentTypography.sans, color = LatentColors.Text2)
+                        Spacer(Modifier.height(12.dp))
+                        Pill("Retry", primary = false, enabled = true) {
+                            failed = false
+                            attempt++
+                        }
+                    }
+                }
+            } else {
+                item(key = "loading") { Quiet("Loading…") }
+            }
         } else {
-            items(list, key = { "f-${it.id}" }) { p ->
-                PersonRow(p, onOpen = { nav.navigate(Routes.friend(p.handle)) }) {}
+            // The backend returns leftover rows for accounts that no longer
+            // exist (a handle with no name and no picture). Opening one led to a
+            // blank profile, so don't offer them as people.
+            val shown = list.filterNot { it.displayName == it.handle && it.avatarUrl == null }
+            if (shown.isEmpty()) {
+                item(key = "empty") {
+                    Quiet(if (list.isEmpty()) "No friends yet." else "No one to show.")
+                }
+            } else {
+                items(shown, key = { "f-${it.id}" }) { p ->
+                    PersonRow(p, onOpen = { nav.navigate(Routes.friend(p.handle)) }) {}
+                }
+            }
+            if (list.size >= 500) {
+                item(key = "cap") {
+                    Caption("Showing the first 500.")
+                }
             }
         }
         }

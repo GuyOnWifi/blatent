@@ -4,6 +4,7 @@ import com.blatant.latent.data.FriendProfile
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
 import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.data.remote.withNetworkTimeout
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
@@ -33,7 +34,7 @@ internal object ProfileRemote {
     fun currentUserId(): String? =
         runCatching { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull()
 
-    suspend fun profileByHandle(handle: String): FriendProfile? =
+    suspend fun profileByHandle(handle: String): FriendProfile? = withNetworkTimeout {
         Supabase.client.from("profiles")
             .select {
                 filter { eq("username", handle) }
@@ -43,8 +44,9 @@ internal object ProfileRemote {
             .firstOrNull()
             ?.toProfile()
             ?.withFriendCount()
+    }
 
-    suspend fun profileById(id: String): FriendProfile? =
+    suspend fun profileById(id: String): FriendProfile? = withNetworkTimeout {
         Supabase.client.from("profiles")
             .select {
                 filter { eq("id", id) }
@@ -54,18 +56,21 @@ internal object ProfileRemote {
             .firstOrNull()
             ?.toProfile()
             ?.withFriendCount()
+    }
 
     private suspend fun FriendProfile.withFriendCount(): FriendProfile {
         val n = runCatching {
-            Supabase.client.postgrest.rpc("friend_counts", buildJsonObject {
-                put("p_user_ids", JsonArray(listOf(JsonPrimitive(id))))
-            }).decodeList<JsonObject>().firstOrNull()?.long("friend_count")?.toInt()
+            withNetworkTimeout {
+                Supabase.client.postgrest.rpc("friend_counts", buildJsonObject {
+                    put("p_user_ids", JsonArray(listOf(JsonPrimitive(id))))
+                }).decodeList<JsonObject>().firstOrNull()?.long("friend_count")?.toInt()
+            }
         }.getOrNull()
         return if (n != null) copy(friendsCount = n) else this
     }
 
     /** What a friend chose to share: everything except Private, newest first. */
-    suspend fun sharedSessions(userId: String): List<Session> =
+    suspend fun sharedSessions(userId: String): List<Session> = withNetworkTimeout {
         Supabase.client.from("sessions")
             .select(Columns.raw("id, started_at, duration_secs, visibility, feed_published_at, work_type:work_types(label), kudos(count), comments(count)")) {
                 filter {
@@ -77,14 +82,17 @@ internal object ProfileRemote {
             }
             .decodeList<JsonObject>()
             .mapNotNull { it.toSession() }
+    }
 
     suspend fun updateMe(id: String, displayName: String, handle: String, bio: String) {
         // the row already exists (signup creates it), so this is an update, not an upsert
-        Supabase.client.from("profiles").update(buildJsonObject {
-            put("display_name", displayName)
-            if (handle.isNotBlank()) put("username", handle)
-            put("bio", bio)
-        }) { filter { eq("id", id) } }
+        withNetworkTimeout {
+            Supabase.client.from("profiles").update(buildJsonObject {
+                put("display_name", displayName)
+                if (handle.isNotBlank()) put("username", handle)
+                put("bio", bio)
+            }) { filter { eq("id", id) } }
+        }
     }
 
     private fun JsonObject.toProfile(): FriendProfile? {
@@ -105,6 +113,7 @@ internal object ProfileRemote {
             startedAtSec = epochSec("started_at") ?: return null,
             durationSec = long("duration_secs") ?: 0L,
             tag = (get("work_type") as? JsonObject)?.str("label"),
+            note = str("note"),
             privacy = Privacy.fromWire(str("visibility")),
             kudosCount = count("kudos"),
             commentCount = count("comments"),

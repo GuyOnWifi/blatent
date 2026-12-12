@@ -86,7 +86,14 @@ object EmojiCatalog {
 @Composable
 fun EmojiPickerDialog(onPick: (String?) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val catalog by produceState<EmojiCatalog.Catalog?>(null) { value = EmojiCatalog.load(context) }
+    // A missing or corrupt asset must not take the dialog (and the tag screen
+    // behind it) down: show a line and let the user close it.
+    var failed by remember { mutableStateOf(false) }
+    val catalog by produceState<EmojiCatalog.Catalog?>(null) {
+        value = runCatching { EmojiCatalog.load(context) }
+            .onFailure { failed = true }
+            .getOrNull()
+    }
     var query by remember { mutableStateOf("") }
     var group by remember { mutableIntStateOf(0) }
 
@@ -126,6 +133,15 @@ fun EmojiPickerDialog(onPick: (String?) -> Unit, onDismiss: () -> Unit) {
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (failed) {
+                Text(
+                    "Emoji aren't available on this build.",
+                    style = LatentTypography.sans,
+                    color = LatentColors.Text2,
+                    modifier = Modifier.padding(vertical = 24.dp),
+                )
+                return@Column
+            }
             val c = catalog
             if (c == null) {
                 Box(Modifier.fillMaxWidth().height(320.dp), contentAlignment = Alignment.Center) {
@@ -160,18 +176,28 @@ fun EmojiPickerDialog(onPick: (String?) -> Unit, onDismiss: () -> Unit) {
             val shown = remember(c, q, group) {
                 if (q.isEmpty()) c.entries.filter { it.group == group } else c.entries.filter { q in it.search }
             }
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(44.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 340.dp),
-            ) {
-                items(shown, key = { it.emoji }) { e ->
-                    Box(
-                        Modifier
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onPick(e.emoji) },
-                        contentAlignment = Alignment.Center,
-                    ) { Text(e.emoji, fontSize = 26.sp) }
+            if (shown.isEmpty()) {
+                Text(
+                    if (q.isEmpty()) "No emoji in this category."
+                    else "No emoji match \"${query.trim()}\".",
+                    style = LatentTypography.sans,
+                    color = LatentColors.Text2,
+                    modifier = Modifier.padding(vertical = 24.dp),
+                )
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(44.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 340.dp),
+                ) {
+                    items(shown, key = { it.emoji }) { e ->
+                        Box(
+                            Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onPick(e.emoji) },
+                            contentAlignment = Alignment.Center,
+                        ) { Text(e.emoji, fontSize = 26.sp) }
+                    }
                 }
             }
         }

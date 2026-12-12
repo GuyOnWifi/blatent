@@ -67,6 +67,7 @@ import com.blatant.latent.data.LiveNowUser
 import com.blatant.latent.R
 import androidx.compose.ui.res.stringResource
 import com.blatant.latent.data.SocialRepository
+import com.blatant.latent.ui.Copy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -143,7 +144,13 @@ fun rememberNowSec(): Long = rememberNowSecState().value
  * without hammering the server.
  */
 @Composable
-fun LiveNowCard(users: List<LiveNowUser>, emptyText: String, modifier: Modifier = Modifier) {
+fun LiveNowCard(
+    users: List<LiveNowUser>,
+    emptyText: String,
+    modifier: Modifier = Modifier,
+    loaded: Boolean = true,
+    failed: Boolean = false,
+) {
     val fetchedAt = remember(users) { System.currentTimeMillis() / 1000 }
     // Deliberately not unwrapped here: reading `.value` in this scope would
     // recompose the whole card every second. The clock Text reads it instead.
@@ -171,8 +178,16 @@ fun LiveNowCard(users: List<LiveNowUser>, emptyText: String, modifier: Modifier 
         }
         Spacer(Modifier.height(14.dp))
         if (users.isEmpty()) {
+            // Three different truths, three different sentences. "Nobody's
+            // recording" is only true once a fetch actually came back empty; it
+            // used to show on the first frame and on every failure, including
+            // when a friend was in fact live.
             Text(
-                emptyText,
+                when {
+                    failed -> Copy.LIVE_FAILED
+                    !loaded -> Copy.CHECKING_LIVE
+                    else -> emptyText
+                },
                 style = LatentTypography.sans.copy(fontSize = 14.sp),
                 // Body copy, not a caption: Text3 only reaches ~3.4:1 on Surface.
                 color = LatentColors.Text2,
@@ -449,10 +464,21 @@ fun SessionCard(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                s.tag?.takeIf(String::isNotBlank) ?: "Locked in",
+                s.tag?.takeIf(String::isNotBlank) ?: Copy.UNTAGGED,
                 style = LatentTypography.sansSemibold,
                 color = LatentColors.Paper,
             )
+            // The caption, when the person wrote one. iOS keeps it in sessions.note.
+            s.note?.takeIf(String::isNotBlank)?.let { caption ->
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    caption,
+                    style = LatentTypography.sans.copy(fontSize = 14.sp),
+                    color = LatentColors.Text2,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Spacer(Modifier.height(2.dp))
             Text(
                 sharedLabel,

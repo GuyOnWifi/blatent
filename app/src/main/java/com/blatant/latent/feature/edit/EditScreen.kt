@@ -6,12 +6,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -36,11 +41,19 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.blatant.latent.data.Privacy
+import kotlinx.coroutines.delay
 import com.blatant.latent.data.Session
 import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.StatsRepository
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.ui.Routes
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -60,17 +73,21 @@ fun EditScreen(nav: NavHostController, sessionId: String) {
     var session by remember { mutableStateOf<Session?>(null) }
     var spec by remember { mutableStateOf<StorySpec?>(null) }
     var handle by remember { mutableStateOf("you") }
-    var playhead by remember { mutableFloatStateOf(0f) }
+    // Held as a state object, never read in this composable's body: the preview
+    // writes it ~30fps and the trim strip reads it in layout/draw only.
+    val playhead = remember { mutableFloatStateOf(0f) }
     var tab by remember { mutableStateOf(EditTabKey.Timers) }
 
     // The export is cached against the spec that produced it; any edit invalidates it.
     var exported by remember { mutableStateOf<Pair<StorySpec, ExportResult>?>(null) }
     var exportProgress by remember { mutableStateOf<Float?>(null) }
+    var loaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(sessionId) {
         val db = AppDatabase.instance
         val s = SessionRepository(db).get(sessionId)
         session = s
+        loaded = true
         val all = runCatching { SessionRepository(db).sessions.first() }.getOrDefault(emptyList())
         spec = StorySpec(
             durationSec = s?.durationSec ?: 0,
@@ -90,6 +107,14 @@ fun EditScreen(nav: NavHostController, sessionId: String) {
     val painter = remember { StoryOverlayPainter(context) }
     val exporter = remember { VideoExporter(context) }
     val videoPath = session?.videoLocalPath?.takeIf { File(it).exists() }
+
+    // A session that isn't on this phone has nothing to edit and nothing to
+    // export. Terminal state, no composer, no share row: the share sheet must
+    // never open over five seconds of ink.
+    if (loaded && session == null) {
+        MissingSession(onClose = { if (!nav.popBackStack()) nav.navigate(Routes.HOME) })
+        return
+    }
 
     /** Export (or reuse the cached export), then hand the file to [then]. */
     fun withExport(then: suspend (File) -> Unit) {
@@ -155,12 +180,20 @@ fun EditScreen(nav: NavHostController, sessionId: String) {
                     endedAtSec = (session?.startedAtSec ?: 0) + (session?.durationSec ?: 0),
                     painter = painter,
                     exportProgress = exportProgress,
-                    onProgress = { playhead = it },
+                    playhead = playhead,
                 )
             }
         }
 
         ShareRow(onShare = ::share)
+
+        // Caption, tag and who can see it: the three things iOS asks for before you
+        // share. Saved the moment they change, so backing out never loses words.
+        SessionDetails(
+            sessionId = sessionId,
+            initial = session,
+            onSaved = { updated -> session = updated },
+        )
 
         EditorSheet(
             tab = tab,
@@ -208,6 +241,160 @@ private fun TopBar(onClose: () -> Unit, onDone: () -> Unit, busy: Boolean) {
                 CircularProgressIndicator(Modifier.size(18.dp), color = LatentColors.Ink, strokeWidth = 2.dp)
             } else {
                 Icon(Icons.Rounded.Check, "Export and share", tint = LatentColors.Ink, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+/** Opened for a session this phone doesn't have: nothing to edit, nothing to share. */
+@Composable
+private fun MissingSession(onClose: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(LatentColors.Ink)
+            .statusBarsPadding()
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            "This session isn't on this phone.",
+            style = LatentTypography.serif.copy(fontSize = 28.sp, lineHeight = 34.sp),
+            color = LatentColors.Paper,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "It may have been recorded on another device, or deleted.",
+            style = LatentTypography.sans.copy(fontSize = 14.sp, lineHeight = 20.sp),
+            color = LatentColors.Text2,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(24.dp))
+        Box(
+            Modifier
+                .height(50.dp)
+                .widthIn(max = 280.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(LatentColors.Control)
+                .clickable(onClick = onClose),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("Back", color = LatentColors.Paper, style = LatentTypography.sansSemibold)
+        }
+    }
+}
+
+/**
+ * Caption, tag and privacy — saved as they change rather than on Done, so a
+ * half-written caption survives backing out. Writes go through SessionRepository,
+ * which marks the row dirty so the next push carries `note`, the tag row and the
+ * new visibility to the backend.
+ */
+@Composable
+private fun SessionDetails(
+    sessionId: String,
+    initial: Session?,
+    onSaved: (Session) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val repo = remember { SessionRepository(AppDatabase.instance) }
+    val tags by com.blatant.latent.data.Prefs.tags.collectAsStateWithLifecycle(initialValue = emptyList())
+    val emoji by com.blatant.latent.data.Prefs.tagEmoji.collectAsStateWithLifecycle(initialValue = emptyMap())
+
+    var note by remember(sessionId) { mutableStateOf("") }
+    var tag by remember(sessionId) { mutableStateOf<String?>(null) }
+    var privacy by remember(sessionId) { mutableStateOf(Privacy.Private) }
+    var ready by remember(sessionId) { mutableStateOf(false) }
+
+    LaunchedEffect(initial) {
+        val s = initial ?: return@LaunchedEffect
+        if (!ready) {
+            note = s.note.orEmpty()
+            tag = s.tag
+            privacy = s.privacy
+            ready = true
+        }
+    }
+
+    // Debounced write: typing must not enqueue a database write per keystroke.
+    LaunchedEffect(note, tag, privacy, ready) {
+        if (!ready) return@LaunchedEffect
+        delay(400)
+        val current = repo.get(sessionId) ?: return@LaunchedEffect
+        repo.save(
+            current.copy(
+                note = note.trim().ifBlank { null },
+                tag = tag,
+                privacy = privacy,
+            ),
+        )
+        // Changing privacy or a caption marks the row dirty; nothing else would
+        // ever push it (the only other push happens when a recording finishes),
+        // so a later switch to Friends never reached the server. Push here.
+        runCatching { repo.pushDirty() }
+        onSaved(current.copy(note = note.trim().ifBlank { null }, tag = tag, privacy = privacy))
+    }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        OutlinedTextField(
+            value = note,
+            onValueChange = { if (it.length <= 120) note = it },
+            placeholder = { Text("What were you working on?", style = LatentTypography.sans.copy(fontSize = 14.sp), color = LatentColors.Text3) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = LatentColors.Accent,
+                unfocusedBorderColor = LatentColors.Border,
+                focusedContainerColor = LatentColors.Control,
+                unfocusedContainerColor = LatentColors.Control,
+                cursorColor = LatentColors.Accent,
+                focusedTextColor = LatentColors.Paper,
+                unfocusedTextColor = LatentColors.Paper,
+            ),
+            textStyle = LatentTypography.sans.copy(fontSize = 14.sp),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            tags.forEach { t ->
+                val label = emoji[t]?.let { "$it  $t" } ?: t
+                Text(
+                    label,
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (tag == t) LatentColors.Accent else LatentColors.Control)
+                        .clickable { tag = if (tag == t) null else t }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
+                    color = if (tag == t) LatentColors.OnAccent else LatentColors.Text2,
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Privacy.entries.forEach { p ->
+                val label = when (p) {
+                    Privacy.Private -> "Private"
+                    Privacy.Friends -> "Friends"
+                    Privacy.Group -> "Group"
+                }
+                Text(
+                    label,
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (privacy == p) LatentColors.Accent else LatentColors.Control)
+                        .clickable { privacy = p }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
+                    color = if (privacy == p) LatentColors.OnAccent else LatentColors.Text2,
+                )
             }
         }
     }

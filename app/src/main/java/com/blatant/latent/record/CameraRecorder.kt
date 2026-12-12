@@ -85,6 +85,15 @@ object CameraRecorder {
         .setResolutionSelector(
             ResolutionSelector.Builder()
                 .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                // 720p is plenty for a phone-sized preview and roughly halves the
+                // GPU buffer traffic that used to stall the compositor on entry.
+                // The timelapse's own 1280x720 frames set the real ceiling anyway.
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(1280, 720),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                    )
+                )
                 .build()
         )
         .build()

@@ -5,6 +5,7 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,8 +72,21 @@ object FriendsRepository {
     private val myId: String?
         get() = runCatching { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull()
 
+    /**
+     * The last list we saw for someone else's page, kept in memory so going back
+     * to it paints the same rows straight away instead of collapsing to a single
+     * "Loading…" item (which reset the scroll position to the top).
+     */
+    private val friendsOfCache = java.util.concurrent.ConcurrentHashMap<String, List<Person>>()
+
+    fun cachedFriendsOf(handle: String): List<Person>? = friendsOfCache[handle]
+
     /** Drops everything on sign-out so the next account never sees the last one's friends. */
-    fun clear() { _state.value = FriendsSnapshot(); owner = null }
+    fun clear() {
+        _state.value = FriendsSnapshot()
+        owner = null
+        friendsOfCache.clear()
+    }
 
     /** Whose lists these are; a different account means start over. */
     private var owner: String? = null
@@ -108,25 +122,44 @@ object FriendsRepository {
     /**
      * Someone else's friend list — for tapping the Friends stat on a profile
      * that isn't yours. Their graph, not ours: `list_friends_of(p_user_id)`.
+     * A failure is handed back as one: "we couldn't ask" is not "they have no
+     * friends", and the page says so instead of pretending the list is empty.
      */
-    suspend fun friendsOf(handle: String): List<Person> {
-        if (!Supabase.enabled) return emptyList()
-        val id = runCatching {
+    suspend fun friendsOf(handle: String): Result<List<Person>> {
+        if (!Supabase.enabled) return Result.success(emptyList())
+        val id = (try {
             Supabase.client.from("profiles").select(Columns.raw("id")) {
                 filter { eq("username", handle) }
             }.decodeList<JsonObject>().firstOrNull()?.str("id")
-        }.getOrNull() ?: return emptyList()
-        return runCatching { rpcList("list_friends_of", buildJsonObject { put("p_user_id", id) }) }
-            .getOrDefault(emptyList())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }) ?: return Result.success(emptyList())
+        return try {
+            Result.success(rpcList("list_friends_of", buildJsonObject { put("p_user_id", id) }))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }.onSuccess { friendsOfCache[handle] = it }
     }
 
-    /** People matching a name or handle, minus you. */
-    suspend fun search(query: String): List<Person> {
+    /** People matching a name or handle, minus you. Failure ≠ nobody matched. */
+    suspend fun search(query: String): Result<List<Person>> {
         val q = query.trim().removePrefix("@")
-        if (q.length < 2) return emptyList()
-        return runCatching { rpcList("search_people", buildJsonObject { put("p_query", q) }) }
-            .getOrDefault(emptyList())
-            .filter { it.id != myId }
+        if (q.length < 2) return Result.success(emptyList())
+        val me = myId ?: return Result.failure(IllegalStateException("Sign in first."))
+        return try {
+            Result.success(
+                rpcList("search_people", buildJsonObject { put("p_query", q) })
+                    .filter { it.id != me },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     /** Null on success, otherwise a sentence that says what went wrong. */

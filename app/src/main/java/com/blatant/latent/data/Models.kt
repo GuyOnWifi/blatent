@@ -18,6 +18,8 @@ data class Session(
     val startedAtSec: Long,
     val durationSec: Long,
     val tag: String? = null,
+    /** One line about what you were doing — the backend's `sessions.note`. */
+    val note: String? = null,
     val privacy: Privacy = Privacy.Private,
     val videoLocalPath: String? = null,
     val videoRemoteUrl: String? = null,

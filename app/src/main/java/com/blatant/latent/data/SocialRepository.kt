@@ -184,6 +184,14 @@ class SocialRepository(private val db: AppDatabase) {
         var last: FeedItem? = null
         var lastFailed = false
 
+        // Your own session is on this phone: show it before asking the network,
+        // or opening a just-recorded clip sits on "Finding this session…" for a
+        // whole round trip. Remote-only sessions still load right after.
+        localItem(sessionId)?.let { mine ->
+            last = mine
+            emit(FeedItemState(mine, loaded = true))
+        }
+
         suspend fun load(): FeedItemState {
             val remote = if (Supabase.enabled && myId != null) {
                 runCatching { withNetworkTimeout { fetchOne(sessionId) } }
@@ -191,10 +199,10 @@ class SocialRepository(private val db: AppDatabase) {
                 Result.success(null)
             }
             val local = localItem(sessionId)
-            val item = remote.getOrNull() ?: local
-            lastFailed = remote.isFailure && local == null
+            val item = remote.getOrNull() ?: local ?: last
+            lastFailed = remote.isFailure && item == null
             if (item != null) last = item
-            return FeedItemState(item ?: last, loaded = true, failed = lastFailed)
+            return FeedItemState(item, loaded = true, failed = lastFailed)
         }
 
         emit(load())
@@ -319,6 +327,7 @@ class SocialRepository(private val db: AppDatabase) {
                 // Prefer the real tag list, largest first, and fall back to the
                 // legacy label so older rows still read.
                 tag = row.biggestTagLabel() ?: row.obj("work_type")?.str("label"),
+                note = row.str("note"),
                 privacy = Privacy.fromWire(row.str("visibility")),
                 // clips live in a private object store behind a presign service we
                 // can't reach, so remote media stays null until that is wired
@@ -769,7 +778,7 @@ class SocialRepository(private val db: AppDatabase) {
 
         /** Embeds the author, tag, kudos-givers and counts alongside each session. */
         private const val FEED_COLUMNS =
-            "id, owner_id, started_at, duration_secs, visibility, feed_published_at, " +
+            "id, owner_id, started_at, duration_secs, visibility, feed_published_at, note, " +
                 "owner:profiles!owner_id(id, username, display_name, avatar_url, bio), " +
                 "work_type:work_types(label), " +
                 "session_tags(label, seconds, sort_order), " +

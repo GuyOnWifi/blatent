@@ -54,6 +54,19 @@ import java.util.Locale
 private fun heatColor(level: Int, maxLevel: Int): Color =
     if (level == 0) Color.Transparent else LatentColors.Accent.copy(alpha = level.toFloat() / maxLevel)
 
+// Formatters are thread-safe and allocation-free once built; building one per
+// day cell (and per recomposition) was the calendar's biggest source of churn.
+private val ReadoutDayFormat = DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
+private val SpokenDayFormat = DateTimeFormatter.ofPattern("MMMM d", Locale.getDefault())
+
+/** One day's painting data, built once per month's data rather than per tap. */
+private data class CalendarCell(
+    val day: Int,
+    val level: Int,
+    val isToday: Boolean,
+    val label: String,
+)
+
 /** One legend swatch: its label and the heat level it is painted at. */
 data class HeatBucket(val label: String, val level: Int)
 
@@ -78,10 +91,33 @@ fun ProfileCalendar(
     /** The earliest day anyone logged anything, so an empty past day can say "by this date". */
     firstLogDay: LocalDate? = null,
 ) {
-    val current = YearMonth.now()
-    val today = LocalDate.now()
+    // "Now" is read once per month, not on every recomposition of every cell.
+    val current = remember(month) { YearMonth.now() }
+    val today = remember(month) { LocalDate.now() }
     val maxLevel = legend.maxOf { it.level }
     var selected by remember(month) { mutableStateOf<Int?>(null) }
+
+    // Levels and spoken labels are the expensive part (formatting, date math).
+    // Build them when the data or month changes; a tap only flips [selected].
+    val cells = remember(month, secondsByDay, firstLogDay, legend, levelOf) {
+        val lead = month.atDay(1).dayOfWeek.value % 7
+        val days = List(lead) { null } + (1..month.lengthOfMonth()).toList()
+        days.chunked(7).map { week ->
+            week.map { day ->
+                if (day == null) null else {
+                    val date = month.atDay(day)
+                    val sec = secondsByDay[day] ?: 0L
+                    CalendarCell(
+                        day = day,
+                        level = levelOf(sec),
+                        isToday = date == today,
+                        label = spokenDayLabel(date, sec),
+                    )
+                }
+            }
+        }
+    }
+
     Column(
         modifier
             .fillMaxWidth()
@@ -119,26 +155,23 @@ fun ProfileCalendar(
         }
         Spacer(Modifier.height(10.dp))
 
-        val lead = month.atDay(1).dayOfWeek.value % 7
-        val cells = List(lead) { null } + (1..month.lengthOfMonth()).toList()
-        cells.chunked(7).forEach { week ->
+        cells.forEach { week ->
             Row(
                 Modifier.fillMaxWidth().padding(bottom = gap),
                 horizontalArrangement = Arrangement.spacedBy(gap),
             ) {
                 for (i in 0 until 7) {
-                    val day = week.getOrNull(i)
+                    val cell = week.getOrNull(i)
                     Box(Modifier.weight(1f).aspectRatio(1f)) {
-                        if (day != null) {
-                            val sec = secondsByDay[day] ?: 0L
+                        if (cell != null) {
                             DayCell(
-                                day = day,
-                                level = levelOf(sec),
+                                day = cell.day,
+                                level = cell.level,
                                 maxLevel = maxLevel,
-                                isToday = month.atDay(day) == today,
-                                selected = selected == day,
-                                label = dayLabel(month.atDay(day), sec),
-                                onClick = { selected = if (selected == day) null else day },
+                                isToday = cell.isToday,
+                                selected = selected == cell.day,
+                                label = cell.label,
+                                onClick = { selected = if (selected == cell.day) null else cell.day },
                             )
                         }
                     }
@@ -153,7 +186,7 @@ fun ProfileCalendar(
                 when {
                     sec > 0 -> stringResource(
                         R.string.label_colon,
-                        date.format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())),
+                        date.format(ReadoutDayFormat),
                         formatDuration(sec),
                     )
                     firstLogDay == null || date.isBefore(firstLogDay) -> stringResource(R.string.heat_before_first)
@@ -230,8 +263,8 @@ private fun DayCell(day: Int, level: Int, maxLevel: Int, isToday: Boolean, selec
 }
 
 /** "December 12, 1h 20m" — a day cell the screen reader can actually name. */
-private fun dayLabel(date: LocalDate, sec: Long): String {
-    val d = date.format(DateTimeFormatter.ofPattern("MMMM d", Locale.getDefault()))
+private fun spokenDayLabel(date: LocalDate, sec: Long): String {
+    val d = date.format(SpokenDayFormat)
     return if (sec > 0) "$d, ${formatDuration(sec)}" else d
 }
 

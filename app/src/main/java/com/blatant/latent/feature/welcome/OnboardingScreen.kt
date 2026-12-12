@@ -227,7 +227,7 @@ private fun LandingPage(active: Boolean, load: Boolean, onNext: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                "la·tent /ˈleːtənt/ adj.\npresent and real, but hidden.",
+                "la·tent /ˈleɪ.tənt/ adj.\npresent and real, but hidden.",
                 style = LatentTypography.mono,
                 color = LatentColors.Text2,
                 textAlign = TextAlign.Center,

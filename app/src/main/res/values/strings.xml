@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Latent</string>
+    <string name="session_channel_name">Focus session</string>
+    <string name="session_channel_desc">The clock that keeps running while you work.</string>
+</resources>

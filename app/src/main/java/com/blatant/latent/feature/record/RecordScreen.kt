@@ -1,0 +1,545 @@
+package com.blatant.latent.feature.record
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AppBlocking
+import androidx.compose.material.icons.rounded.AvTimer
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.HourglassBottom
+import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavHostController
+import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.core.formatClock
+import com.blatant.latent.data.Prefs
+import com.blatant.latent.record.ActiveSession
+import com.blatant.latent.record.CameraRecorder
+import com.blatant.latent.record.POMODORO_FOCUS_SEC
+import com.blatant.latent.record.PauseReason
+import com.blatant.latent.record.RecordController
+import com.blatant.latent.record.SessionManager
+import com.blatant.latent.record.SessionMode
+import com.blatant.latent.ui.Routes
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** How long you can leave the screen untouched before the dim countdown starts. */
+private const val DIM_IDLE_MS = 4_000L
+private const val DIM_COUNTDOWN_SEC = 5
+private const val DIM_BRIGHTNESS = 0.15f
+
+/**
+ * The focus camera. A full-bleed selfie preview with the honest clock on top;
+ * press the butter square to start, press it again to finish. Leave the app
+ * and the clock stops until you come back.
+ */
+@Composable
+fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    remember { CameraRecorder.init(context) }
+
+    val session by SessionManager.state.collectAsStateWithLifecycle()
+    val saving by RecordController.saving.collectAsStateWithLifecycle()
+    val finishedId by RecordController.finishedId.collectAsStateWithLifecycle()
+    val silenced by RecordController.notificationsSilenced.collectAsStateWithLifecycle()
+    val cameraOnPref by Prefs.cameraOn.collectAsStateWithLifecycle(initialValue = true)
+    val autoDim by Prefs.autoDim.collectAsStateWithLifecycle(initialValue = true)
+    val speed by Prefs.speed.collectAsStateWithLifecycle(initialValue = 1f)
+    val blockedApps by Prefs.blockedApps.collectAsStateWithLifecycle(initialValue = emptySet())
+
+    var mode by rememberSaveable { mutableStateOf(SessionMode.STOPWATCH) }
+    var timerSec by rememberSaveable { mutableLongStateOf(25L * 60) }
+    var showModeSheet by rememberSaveable { mutableStateOf(false) }
+    var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var speedOpen by remember { mutableStateOf(false) }
+    var confirmClose by remember { mutableStateOf(false) }
+
+    // ---- permissions -------------------------------------------------------
+    var camGranted by remember { mutableStateOf(CameraRecorder.hasPermission(context)) }
+    var startAfterPermission by rememberSaveable { mutableStateOf(false) }
+    var askedOnEntry by rememberSaveable { mutableStateOf(false) }
+
+    fun startSession() {
+        RecordController.start(
+            context = context,
+            mode = mode,
+            targetSec = if (mode == SessionMode.TIMER) timerSec else null,
+            cameraOn = cameraOnPref,
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        camGranted = CameraRecorder.hasPermission(context)
+        CameraRecorder.onPermissionChanged()
+        if (startAfterPermission) {
+            startAfterPermission = false
+            // denied the camera? you still get the honest clock, just without the film
+            startSession()
+        }
+    }
+
+    fun missingPermissions(): List<String> = buildList {
+        if (cameraOnPref && !CameraRecorder.hasPermission(context)) add(Manifest.permission.CAMERA)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) add(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    // first visit: ask for the camera so the preview can show before you press record
+    LaunchedEffect(cameraOnPref) {
+        if (cameraOnPref && !camGranted && !askedOnEntry) {
+            askedOnEntry = true
+            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+        }
+    }
+
+    // ---- finished: straight to the editor ---------------------------------
+    LaunchedEffect(finishedId) {
+        val id = finishedId ?: return@LaunchedEffect
+        RecordController.consumeFinished()
+        nav.navigate(Routes.edit(id))
+    }
+
+    val recording = session != null
+    val running = session?.running == true
+    val showCamera = (session?.cameraOn ?: cameraOnPref) && camGranted
+
+    // ---- keep awake, and dim when idle ------------------------------------
+    var lastTouch by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var dimCountdown by remember { mutableStateOf<Int?>(null) }
+    var dimmed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(running, autoDim, lastTouch) {
+        dimCountdown = null
+        dimmed = false
+        if (!running || !autoDim) return@LaunchedEffect
+        delay(DIM_IDLE_MS)
+        for (i in DIM_COUNTDOWN_SEC downTo 1) {
+            dimCountdown = i
+            delay(1_000)
+        }
+        dimCountdown = null
+        dimmed = true
+    }
+
+    val view = LocalView.current
+    DisposableEffect(recording) {
+        view.keepScreenOn = recording
+        onDispose { view.keepScreenOn = false }
+    }
+    DisposableEffect(dimmed) {
+        val window = context.findActivity()?.window
+        fun setBrightness(value: Float) {
+            window ?: return
+            window.attributes = window.attributes.apply { screenBrightness = value }
+        }
+        setBrightness(if (dimmed) DIM_BRIGHTNESS else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+        onDispose { setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) }
+    }
+
+    // ---- the screen --------------------------------------------------------
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(LatentColors.Ink)
+            .pointerInput(Unit) {
+                // watch every touch without stealing it, to reset the dim timer
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Press) lastTouch = System.currentTimeMillis()
+                    }
+                }
+            },
+    ) {
+        if (showCamera) CameraPreview(Modifier.fillMaxSize())
+
+        // a whisper of shade at top and bottom so the clock and controls read on bright scenes
+        if (showCamera) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.35f), Color.Transparent)
+                        )
+                    )
+            )
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.35f))
+                        )
+                    )
+            )
+        }
+
+        // top bar: close, clock, moon
+        Column(
+            Modifier
+                .fillMaxWidth()
+                // LatentRoot's Scaffold already pads us below the status bar
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                OverlayIcon(
+                    Icons.Rounded.Close,
+                    contentDescription = if (recording) "End session" else "Close",
+                    onClick = {
+                        if (recording) confirmClose = true
+                        else if (!nav.popBackStack()) nav.navigate(Routes.HOME)
+                    },
+                )
+                OverlayIcon(
+                    Icons.Rounded.NightsStay,
+                    contentDescription = "Focus settings",
+                    onClick = { showSettingsSheet = true },
+                    size = 22,
+                )
+            }
+            SessionClock(
+                text = formatClock(clockSeconds(session, mode, timerSec)),
+                caption = session?.phaseLabel
+                    ?: if (session == null && mode == SessionMode.POMODORO) "Focus · round 1" else null,
+                modifier = Modifier.padding(top = 0.dp),
+            )
+
+            Spacer(Modifier.height(18.dp))
+
+            // floating status cards, staggered like the iPhone
+            AnimatedVisibility(
+                visible = running && (silenced || blockedApps.isNotEmpty()),
+                enter = fadeIn() + slideInHorizontally { -it / 3 },
+                exit = fadeOut() + slideOutHorizontally { -it / 3 },
+                modifier = Modifier
+                    .align(Alignment.Start)
+                    .padding(start = 8.dp),
+            ) {
+                StatusChip(
+                    icon = Icons.Rounded.AppBlocking,
+                    title = "Apps blocked",
+                    subtitle = if (silenced) "notifications off" else "leaving pauses the clock",
+                )
+            }
+        }
+
+        // bottom: dim toast, speed pill, controls
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(bottom = bottomInset + 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            AnimatedVisibility(visible = dimCountdown != null, enter = fadeIn(), exit = fadeOut()) {
+                DimToast(
+                    secondsLeft = dimCountdown ?: 1,
+                    icon = Icons.Rounded.Bedtime,
+                    modifier = Modifier.padding(bottom = 14.dp),
+                )
+            }
+            if (showCamera) {
+                SpeedPill(
+                    speed = speed,
+                    expanded = speedOpen,
+                    onToggle = { speedOpen = !speedOpen },
+                    onPick = { s ->
+                        speedOpen = false
+                        scope.launch { Prefs.setSpeed(s) }
+                    },
+                    modifier = Modifier.padding(bottom = 14.dp),
+                )
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 40.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OverlayIcon(
+                    icon = modeIcon(session?.mode ?: mode),
+                    contentDescription = "Clock mode",
+                    onClick = { showModeSheet = true },
+                    enabled = !recording,
+                )
+                RecordButton(
+                    recording = recording,
+                    enabled = !saving,
+                    onClick = {
+                        if (recording) {
+                            RecordController.finish(context)
+                        } else {
+                            val missing = missingPermissions()
+                            if (missing.isEmpty()) startSession()
+                            else {
+                                startAfterPermission = true
+                                permissionLauncher.launch(missing.toTypedArray())
+                            }
+                        }
+                    },
+                )
+                OverlayIcon(
+                    icon = Icons.Rounded.Cameraswitch,
+                    contentDescription = "Flip camera",
+                    onClick = { CameraRecorder.flipLens() },
+                    enabled = showCamera,
+                )
+            }
+        }
+
+        // dimmed: one tap anywhere wakes the screen (and does nothing else)
+        if (dimmed) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { lastTouch = System.currentTimeMillis() },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = dimmed && running,
+            enter = fadeIn() + slideInHorizontally { it / 3 },
+            exit = fadeOut() + slideOutHorizontally { it / 3 },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 16.dp),
+        ) {
+            StatusChip(icon = Icons.Rounded.Bedtime, title = "Screen off", subtitle = "battery saved")
+        }
+
+        // paused: the clock stopped because you left, or you paused it
+        val s = session
+        if (s != null && !s.running && s.pauseReason != null && !s.done && !saving) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(LatentColors.Ink.copy(alpha = 0.72f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {},
+                contentAlignment = Alignment.Center,
+            ) {
+                PausedCard(
+                    title = if (s.pauseReason == PauseReason.LEFT_APP) "You left Latent" else "Paused",
+                    clock = formatClock(s.displaySec),
+                    footnote = if (s.pauseReason == PauseReason.LEFT_APP) {
+                        "The clock stopped while you were away."
+                    } else null,
+                    onResume = { SessionManager.resume() },
+                    onFinish = { RecordController.finish(context) },
+                    modifier = Modifier.padding(24.dp),
+                )
+            }
+        }
+
+        if (saving) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(LatentColors.Ink.copy(alpha = 0.8f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = LatentColors.Accent, strokeWidth = 2.dp)
+                    Spacer(Modifier.height(14.dp))
+                    Text("Saving your session", style = LatentTypography.serif.copy(fontSize = 22.sp))
+                }
+            }
+        }
+    }
+
+    // ---- sheets & dialogs ---------------------------------------------------
+    if (showModeSheet) {
+        ModeSheet(
+            mode = mode,
+            timerSec = timerSec,
+            onPick = { m, t ->
+                mode = m
+                timerSec = t
+                showModeSheet = false
+            },
+            onDismiss = { showModeSheet = false },
+        )
+    }
+
+    if (showSettingsSheet) {
+        val nm = remember { context.getSystemService(NotificationManager::class.java) }
+        FocusSettingsSheet(
+            cameraOn = cameraOnPref,
+            autoDim = autoDim,
+            speed = speed,
+            blockedApps = blockedApps.size,
+            dndGranted = nm?.isNotificationPolicyAccessGranted == true,
+            recording = recording,
+            onCameraOn = { on ->
+                scope.launch { Prefs.setCameraOn(on) }
+                if (on && !camGranted) permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+            },
+            onAutoDim = { on -> scope.launch { Prefs.setAutoDim(on) } },
+            onSpeed = { v -> scope.launch { Prefs.setSpeed(v) } },
+            onOpenDndAccess = {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            },
+            onOpenSettings = {
+                showSettingsSheet = false
+                nav.navigate(Routes.SETTINGS)
+            },
+            onDismiss = { showSettingsSheet = false },
+        )
+    }
+
+    if (confirmClose) {
+        AlertDialog(
+            onDismissRequest = { confirmClose = false },
+            containerColor = LatentColors.Surface,
+            titleContentColor = LatentColors.Paper,
+            textContentColor = LatentColors.Text2,
+            title = { Text("End this session?", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
+            text = { Text("Finish saves what you've done so far. Discard throws it away.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClose = false
+                    RecordController.finish(context)
+                }) { Text("Finish", color = LatentColors.Accent) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        confirmClose = false
+                        RecordController.discard(context)
+                    }) { Text("Discard", color = LatentColors.Recording) }
+                    TextButton(onClick = { confirmClose = false }) {
+                        Text("Keep going", color = LatentColors.Paper)
+                    }
+                }
+            },
+        )
+    }
+}
+
+/** What the big clock reads, before and during a session. */
+private fun clockSeconds(session: ActiveSession?, mode: SessionMode, timerSec: Long): Long =
+    session?.displaySec ?: when (mode) {
+        SessionMode.STOPWATCH -> 0L
+        SessionMode.TIMER -> timerSec
+        SessionMode.POMODORO -> POMODORO_FOCUS_SEC
+    }
+
+private fun modeIcon(mode: SessionMode) = when (mode) {
+    SessionMode.STOPWATCH -> Icons.Rounded.AvTimer
+    SessionMode.TIMER -> Icons.Rounded.HourglassBottom
+    SessionMode.POMODORO -> Icons.Rounded.Timer
+}
+
+/**
+ * The live camera. CameraX itself lives in [CameraRecorder] so recording can
+ * outlive this view; here we only lend it a surface while we're on screen.
+ */
+@Composable
+private fun CameraPreview(modifier: Modifier = Modifier) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val context = LocalContext.current
+    val previewView = remember {
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+    }
+    DisposableEffect(lifecycle, previewView) {
+        val surface = previewView.surfaceProvider
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> CameraRecorder.attachPreview(surface)
+                Lifecycle.Event.ON_STOP -> CameraRecorder.detachPreview(surface)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            CameraRecorder.detachPreview(surface)
+        }
+    }
+    AndroidView(factory = { previewView }, modifier = modifier)
+}

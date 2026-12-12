@@ -1,0 +1,311 @@
+package com.blatant.latent.feature.session
+
+import android.net.Uri
+import android.view.TextureView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.navigation.NavHostController
+import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.data.FeedComment
+import com.blatant.latent.data.FeedItem
+import com.blatant.latent.data.SocialRepository
+import com.blatant.latent.feature.auth.AuthPrompt
+import com.blatant.latent.feature.auth.rememberSignedIn
+import com.blatant.latent.feature.home.Avatar
+import com.blatant.latent.feature.home.SessionCard
+import com.blatant.latent.feature.home.relativeTime
+import com.blatant.latent.ui.Routes
+import kotlinx.coroutines.launch
+import java.io.File
+
+/**
+ * One session up close: the same card as the feed, nearly edge to edge, with the
+ * timelapse playable in place and the conversation underneath.
+ */
+@Composable
+fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
+    val repo = SocialRepository.shared
+    val item by remember(sessionId) { repo.feedItem(sessionId) }.collectAsState(initial = null)
+    val comments by remember(sessionId) { repo.comments(sessionId) }.collectAsState(initial = emptyList())
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val signedIn = rememberSignedIn() == true
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(LatentColors.Ink)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        TopBar(
+            onBack = { nav.popBackStack() },
+            onShare = { nav.navigate(Routes.edit(sessionId)) },
+        )
+        LazyColumn(Modifier.weight(1f), state = listState) {
+            item(key = "card") {
+                when (val it = item) {
+                    null -> Text(
+                        "Finding this session…",
+                        style = LatentTypography.mono,
+                        color = LatentColors.Text3,
+                        modifier = Modifier.padding(24.dp),
+                    )
+                    else -> DetailCard(it, onComments = {
+                        scope.launch { listState.animateScrollToItem(1) }
+                    })
+                }
+            }
+            item(key = "comments-header") {
+                Text(
+                    "COMMENTS",
+                    style = LatentTypography.mono.copy(fontSize = 11.sp),
+                    color = LatentColors.Text3,
+                    modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 8.dp),
+                )
+            }
+            if (comments.isEmpty()) {
+                item(key = "no-comments") {
+                    Text(
+                        if (signedIn) "No comments yet. Say something kind."
+                        else "Comments appear here once you sign in.",
+                        style = LatentTypography.sans.copy(fontSize = 14.sp),
+                        color = LatentColors.Text3,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            items(comments, key = { it.id }) { CommentRow(it) }
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+        CommentInput(
+            enabled = signedIn,
+            onSignIn = { AuthPrompt.show() },
+            onSend = { body -> scope.launch { repo.addComment(sessionId, body) } },
+        )
+    }
+}
+
+@Composable
+private fun TopBar(onBack: () -> Unit, onShare: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircleButton(onBack) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = LatentColors.Paper)
+        }
+        Spacer(Modifier.weight(1f))
+        CircleButton(onShare) {
+            Icon(Icons.Rounded.IosShare, contentDescription = "Share", tint = LatentColors.Paper)
+        }
+    }
+}
+
+@Composable
+private fun CircleButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(LatentColors.Surface)
+            .border(1.dp, LatentColors.Border, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+/**
+ * The feed card, as a wide inset card. Tapping the poster swaps it for the timelapse
+ * itself; we only spin up a player once you ask for one.
+ */
+@Composable
+private fun DetailCard(item: FeedItem, onComments: () -> Unit) {
+    val s = item.session
+    val source: Uri? = s.videoLocalPath?.let { File(it) }?.takeIf { it.exists() }?.let(Uri::fromFile)
+        ?: s.videoRemoteUrl?.let(Uri::parse)
+    var playing by remember(s.id) { mutableStateOf(false) }
+
+    SessionCard(
+        item = item,
+        onOpen = if (source != null && !playing) ({ playing = true }) else null,
+        onComments = onComments,
+        fullBleed = true,
+        posterOverlay = {
+            if (playing && source != null) {
+                VideoSurface(source, Modifier.fillMaxSize())
+            } else if (source != null) {
+                Icon(
+                    Icons.Rounded.PlayArrow,
+                    contentDescription = "Play",
+                    tint = LatentColors.Paper,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.35f))
+                        .padding(10.dp),
+                )
+            }
+        },
+    )
+}
+
+/** A bare ExoPlayer on a TextureView, looping. Released when it leaves the screen. */
+@Composable
+private fun VideoSurface(uri: Uri, modifier: Modifier) {
+    val context = LocalContext.current
+    val player = remember(uri) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(uri))
+            repeatMode = Player.REPEAT_MODE_ALL
+            playWhenReady = true
+            prepare()
+        }
+    }
+    DisposableEffect(player) { onDispose { player.release() } }
+    AndroidView(
+        factory = { ctx -> TextureView(ctx).also(player::setVideoTextureView) },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun CommentRow(c: FeedComment) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+        Avatar(c.authorAvatarUrl, c.authorHandle, 34.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "@${c.authorHandle}",
+                    style = LatentTypography.sans.copy(fontSize = 13.sp),
+                    color = LatentColors.Text3,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    relativeTime(c.createdAtSec),
+                    style = LatentTypography.mono.copy(fontSize = 10.sp),
+                    color = LatentColors.Text3,
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(c.body, style = LatentTypography.sans, color = LatentColors.Paper)
+        }
+    }
+}
+
+@Composable
+private fun CommentInput(enabled: Boolean, onSignIn: () -> Unit, onSend: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    val send = {
+        if (text.isNotBlank()) {
+            onSend(text)
+            text = ""
+        }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(LatentColors.Ink)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(22.dp))
+                .background(LatentColors.Control)
+                .clickable(enabled = !enabled, onClick = onSignIn)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            if (text.isEmpty()) {
+                Text(
+                    if (enabled) "Add a comment…" else "Sign in to comment",
+                    style = LatentTypography.sans,
+                    color = LatentColors.Text3,
+                )
+            }
+            BasicTextField(
+                value = text,
+                onValueChange = { text = it },
+                enabled = enabled,
+                textStyle = LatentTypography.sans.copy(color = LatentColors.Paper),
+                cursorBrush = SolidColor(LatentColors.Accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { send() }),
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        val ready = enabled && text.isNotBlank()
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(if (ready) LatentColors.Accent else LatentColors.Control)
+                .clickable(enabled = ready) { send() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.AutoMirrored.Rounded.Send,
+                contentDescription = "Send",
+                tint = if (ready) LatentColors.OnAccent else LatentColors.Text3,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}

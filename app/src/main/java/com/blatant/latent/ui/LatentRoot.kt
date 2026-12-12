@@ -1,0 +1,185 @@
+package com.blatant.latent.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.blatant.latent.core.LatentColors
+import com.blatant.latent.feature.auth.AuthSheetHost
+import com.blatant.latent.feature.edit.EditScreen
+import com.blatant.latent.feature.group.StudyGroupScreen
+import com.blatant.latent.feature.home.HomeScreen
+import com.blatant.latent.feature.profile.ProfileScreen
+import com.blatant.latent.feature.record.RecordScreen
+import com.blatant.latent.feature.session.SessionDetailScreen
+import com.blatant.latent.feature.settings.SettingsScreen
+import com.blatant.latent.feature.welcome.OnboardingScreen
+import androidx.navigation.navDeepLink
+
+object Routes {
+    const val HOME = "home"
+    const val RECORD = "record"
+    const val PROFILE = "profile"
+    const val SESSION = "session/{sessionId}"
+    const val FRIEND = "friend/{handle}"
+    const val EDIT = "edit/{sessionId}"
+    const val GROUP = "group"
+    const val SETTINGS = "settings"
+    const val WELCOME = "welcome"
+
+    fun session(id: String) = "session/$id"
+    fun friend(handle: String) = "friend/$handle"
+    fun edit(id: String) = "edit/$id"
+}
+
+@Composable
+fun LatentRoot() {
+    val nav = rememberNavController()
+    val backStack by nav.currentBackStackEntryAsState()
+    val route = backStack?.destination?.route
+    AuthSheetHost()
+
+    val showBar = route == null ||
+        route == Routes.HOME || route == Routes.RECORD || route == Routes.PROFILE
+
+    Scaffold(
+        containerColor = LatentColors.Ink,
+        contentColor = LatentColors.Paper,
+        bottomBar = {
+            if (showBar) LatentBottomBar(nav, overCamera = route == Routes.RECORD)
+        },
+    ) { inner ->
+        // Record runs its camera edge-to-edge under the floating bar, so it only
+        // takes the top inset; it pads its own controls above the bar instead.
+        val underBar = route == Routes.RECORD
+        val barInset = inner.calculateBottomPadding()
+        Box(Modifier.padding(if (underBar) PaddingValues(top = inner.calculateTopPadding()) else inner)) {
+            NavHost(nav, startDestination = Routes.HOME) {
+                composable(Routes.HOME) { HomeScreen(nav) }
+                composable(Routes.RECORD) { RecordScreen(nav, bottomInset = barInset) }
+                composable(Routes.PROFILE) { ProfileScreen(nav, handle = null) }
+                composable(Routes.FRIEND) { entry ->
+                    ProfileScreen(nav, handle = entry.arguments?.getString("handle"))
+                }
+                composable(Routes.SESSION) { entry ->
+                    SessionDetailScreen(nav, entry.arguments?.getString("sessionId") ?: "")
+                }
+                composable(Routes.EDIT) { entry ->
+                    EditScreen(nav, entry.arguments?.getString("sessionId") ?: "")
+                }
+                composable(Routes.GROUP) { StudyGroupScreen(nav) }
+                composable(Routes.SETTINGS) { SettingsScreen(nav) }
+                // latent://welcome reopens the flow (handy for QA without signing out).
+                composable(Routes.WELCOME, deepLinks = listOf(navDeepLink { uriPattern = "latent://welcome" })) {
+                    OnboardingScreen(nav)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The three-tab bar: a floating ink pill, icons only. The selected tab sits in
+ * a warm-white pill, exactly like the iPhone.
+ */
+@Composable
+private fun LatentBottomBar(nav: NavHostController, overCamera: Boolean = false) {
+    val backStack by nav.currentBackStackEntryAsState()
+    val route = backStack?.destination?.route
+
+    fun go(target: String) {
+        if (route == target) return
+        nav.navigate(target) {
+            popUpTo(Routes.HOME) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(if (overCamera) Color.Transparent else LatentColors.Ink)
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+                .clip(RoundedCornerShape(30.dp))
+                .background(LatentColors.Surface)
+                .border(1.dp, LatentColors.Border, RoundedCornerShape(30.dp))
+                .padding(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TabSlot(Icons.Rounded.Home, "Home", route == Routes.HOME || route == null) { go(Routes.HOME) }
+            TabSlot(Icons.Rounded.CameraAlt, "Record", route == Routes.RECORD) { go(Routes.RECORD) }
+            TabSlot(Icons.Rounded.Person, "Profile", route == Routes.PROFILE) { go(Routes.PROFILE) }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.TabSlot(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(24.dp))
+            .background(if (selected) LatentColors.Paper else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (selected) LatentColors.Ink else LatentColors.Text3,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}

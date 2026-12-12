@@ -1,0 +1,540 @@
+package com.blatant.latent.feature.profile
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.WavingHand
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavHostController
+import coil3.compose.AsyncImage
+import com.blatant.latent.core.LatentColors
+import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.core.formatDuration
+import com.blatant.latent.ui.Routes
+import kotlinx.coroutines.launch
+import java.time.YearMonth
+
+private enum class ProfileView { Chart, Grid }
+
+private val PagePad = 20.dp
+
+/**
+ * A person's page: who they are, how much they've put in, and every session behind it.
+ * handle == null is your own page. One staggered grid carries the whole screen so the
+ * header scrolls away with the tiles, like the iPhone.
+ */
+@Composable
+fun ProfileScreen(nav: NavHostController, handle: String?) {
+    val vm: ProfileViewModel = viewModel(key = "profile:${handle ?: "me"}") { ProfileViewModel(handle) }
+    val ui by vm.state.collectAsStateWithLifecycle()
+    val relationship by vm.relationship.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var view by rememberSaveable { mutableStateOf(ProfileView.Chart) }
+    var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var month by rememberSaveable { mutableStateOf(YearMonth.now()) }
+    var editing by remember { mutableStateOf(false) }
+
+    val stats = vm.stats
+    val tags = remember(ui.sessions) { stats.tagsByWeight(ui.sessions) }
+    val filtered = remember(ui.sessions, tagFilter) {
+        tagFilter?.let { t -> ui.sessions.filter { it.tag == t } } ?: ui.sessions
+    }
+    val streak = remember(ui.sessions) { stats.streakWeeks(ui.sessions) }
+    val heat = remember(filtered, month) { stats.heatmapFor(filtered, month) }
+
+    LazyVerticalStaggeredGrid(
+        columns = StaggeredGridCells.Fixed(3),
+        modifier = Modifier.fillMaxSize().background(LatentColors.Ink),
+        verticalItemSpacing = 2.dp,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        full("header") {
+            Header(
+                handle = ui.handle,
+                isMe = ui.isMe,
+                onBack = {
+                    if (nav.previousBackStackEntry != null) nav.popBackStack()
+                    else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
+                },
+                onEdit = { editing = true },
+                onSettings = { nav.navigate(Routes.SETTINGS) },
+                onSignOut = {
+                    scope.launch {
+                        vm.signOut()
+                        nav.navigate(Routes.WELCOME) { popUpTo(nav.graph.id) { inclusive = true } }
+                    }
+                },
+            )
+        }
+        full("identity") { Identity(ui, streak) }
+        if (!ui.isMe) {
+            full("actions") {
+                FriendActions(
+                    relationship = relationship,
+                    onRelationship = vm::setRelationship,
+                    onMessage = {
+                        Toast.makeText(context, "Messages aren't on Android yet.", Toast.LENGTH_SHORT).show()
+                    },
+                    onNudge = {
+                        vm.nudge()
+                        Toast.makeText(context, "Nudged @${ui.handle} to lock in", Toast.LENGTH_SHORT).show()
+                    },
+                )
+            }
+        }
+        full("toggle") { ViewToggle(view) { view = it } }
+
+        ui.emptyReason?.let { reason -> full("reason") { EmptyNote(reason) } }
+
+        when (view) {
+            ProfileView.Chart -> {
+                full("tags") { TagChips(tags, tagFilter) { tagFilter = it } }
+                full("numbers") {
+                    NumbersRow(
+                        sessions = filtered.size,
+                        totalSec = stats.totalOf(filtered),
+                        dailyAvgSec = stats.dailyAverage(filtered),
+                    )
+                }
+                full("calendar") {
+                    ProfileCalendar(
+                        month = month,
+                        secondsByDay = heat,
+                        onMonthChange = { month = it },
+                        modifier = Modifier.padding(horizontal = PagePad).padding(top = 12.dp, bottom = 24.dp),
+                    )
+                }
+            }
+            ProfileView.Grid -> {
+                if (ui.sessions.isEmpty() && ui.emptyReason == null && !ui.loading) {
+                    full("grid-empty") {
+                        EmptyNote(
+                            if (ui.isMe) "No sessions yet. Record one and it lands here."
+                            else "@${ui.handle} hasn't shared a session yet."
+                        )
+                    }
+                }
+                items(ui.sessions, key = { it.id }) { s ->
+                    SessionTile(s) { nav.navigate(Routes.session(s.id)) }
+                }
+            }
+        }
+    }
+
+    if (editing) {
+        EditProfileDialog(
+            initialName = ui.displayName,
+            initialHandle = ui.handle,
+            initialBio = ui.bio.orEmpty(),
+            onDismiss = { editing = false },
+            onSave = { name, h, bio ->
+                vm.saveMe(name, h, bio)
+                editing = false
+            },
+        )
+    }
+}
+
+/** A row that spans all three columns. */
+private fun androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridScope.full(
+    key: String,
+    content: @Composable () -> Unit,
+) = item(key = key, span = StaggeredGridItemSpan.FullLine) { content() }
+
+@Composable
+private fun CircleButton(icon: ImageVector, label: String, onClick: () -> Unit, size: Int = 44) {
+    Box(
+        Modifier
+            .size(size.dp)
+            .clip(CircleShape)
+            .background(LatentColors.Control)
+            .border(1.dp, LatentColors.Border, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, Modifier.size((size * 0.45f).dp), tint = LatentColors.Paper)
+    }
+}
+
+@Composable
+private fun Header(
+    handle: String,
+    isMe: Boolean,
+    onBack: () -> Unit,
+    onEdit: () -> Unit,
+    onSettings: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth().padding(horizontal = PagePad, vertical = 12.dp)) {
+        // Your own profile is a root tab: nothing to go back to.
+        if (!isMe) {
+            Box(Modifier.align(Alignment.CenterStart)) {
+                CircleButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
+            }
+        }
+        Text(
+            "@$handle",
+            Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
+            style = LatentTypography.sansSemibold.copy(fontSize = 18.sp, lineHeight = 24.sp),
+            color = LatentColors.Paper,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Box(Modifier.align(Alignment.CenterEnd)) {
+            CircleButton(Icons.Rounded.MoreHoriz, "More", { menu = true })
+            DropdownMenu(
+                expanded = menu,
+                onDismissRequest = { menu = false },
+                containerColor = LatentColors.Control,
+            ) {
+                if (isMe) MenuRow("Edit profile") { menu = false; onEdit() }
+                MenuRow("Settings") { menu = false; onSettings() }
+                if (Supabase.enabled) MenuRow("Sign out", destructive = true) { menu = false; onSignOut() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuRow(label: String, destructive: Boolean = false, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = {
+            Text(label, style = LatentTypography.sans, color = if (destructive) LatentColors.Recording else LatentColors.Paper)
+        },
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun Identity(ui: ProfileUi, streakWeeks: Int) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = PagePad)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Avatar(ui.avatarUrl)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        ui.displayName.ifBlank { "@${ui.handle}" },
+                        style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
+                        color = LatentColors.Paper,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    // Weekly streak rides next to the name, flame + count, like the iPhone header.
+                    val streakLabel = if (streakWeeks == 1) "1 week streak" else "$streakWeeks week streak"
+                    Row(
+                        Modifier.semantics(mergeDescendants = true) { contentDescription = streakLabel },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.LocalFireDepartment, null, Modifier.size(13.dp),
+                            tint = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            streakWeeks.toString(),
+                            style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
+                            color = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    StatTrio(ui.friendsCount?.toString() ?: "–", "Friends")
+                    StatTrio(formatDuration(ui.allTimeSec), "All time")
+                    StatTrio(formatDuration(ui.longestSec), "Longest")
+                }
+            }
+        }
+        ui.bio?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(12.dp))
+            Text(it, style = LatentTypography.sans, color = LatentColors.Text2)
+        }
+        Spacer(Modifier.height(14.dp))
+    }
+}
+
+@Composable
+private fun Avatar(url: String?) {
+    Box(
+        Modifier.size(72.dp).clip(CircleShape).background(LatentColors.Control),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (url != null) {
+            AsyncImage(url, "Avatar", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        } else {
+            Icon(Icons.Rounded.Person, null, Modifier.size(34.dp), tint = LatentColors.Text3)
+        }
+    }
+}
+
+@Composable
+private fun StatTrio(value: String, caption: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = LatentTypography.sansSemibold.copy(fontSize = 17.sp, lineHeight = 22.sp), color = LatentColors.Paper)
+        Text(caption, style = LatentTypography.sans.copy(fontSize = 13.sp, lineHeight = 17.sp), color = LatentColors.Text2)
+    }
+}
+
+@Composable
+private fun FriendActions(
+    relationship: Relationship,
+    onRelationship: (Relationship) -> Unit,
+    onMessage: () -> Unit,
+    onNudge: () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = PagePad).padding(bottom = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) {
+            ActionButton(Modifier.fillMaxWidth(), onClick = { open = true }) {
+                Text(relationship.label, style = LatentTypography.sansSemibold, color = LatentColors.Paper)
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = LatentColors.Text2)
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = LatentColors.Control) {
+                Relationship.entries.forEach { r ->
+                    MenuRow(r.label) { open = false; onRelationship(r) }
+                }
+            }
+        }
+        ActionButton(Modifier.weight(1f), onClick = onMessage) {
+            Text("Message", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
+        }
+        CircleButton(Icons.Rounded.WavingHand, "Nudge", onNudge, size = 40)
+    }
+}
+
+@Composable
+private fun ActionButton(modifier: Modifier, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Row(
+        modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(LatentColors.Control)
+            .clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) { content() }
+}
+
+@Composable
+private fun ViewToggle(view: ProfileView, onChange: (ProfileView) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = PagePad)) {
+        Row(Modifier.fillMaxWidth()) {
+            listOf(
+                ProfileView.Chart to Icons.AutoMirrored.Rounded.TrendingUp,
+                ProfileView.Grid to Icons.Rounded.GridView,
+            ).forEach { (v, icon) ->
+                val active = v == view
+                Column(
+                    Modifier.weight(1f).clickable { onChange(v) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        icon, if (v == ProfileView.Chart) "Chart" else "Sessions",
+                        Modifier.padding(vertical = 10.dp).size(20.dp),
+                        tint = if (active) LatentColors.Paper else LatentColors.Text3,
+                    )
+                    Box(
+                        Modifier.fillMaxWidth().height(2.dp)
+                            .background(if (active) LatentColors.Paper else LatentColors.Border)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(if (view == ProfileView.Chart) 16.dp else 2.dp))
+    }
+}
+
+@Composable
+private fun TagChips(tags: List<String>, selected: String?, onSelect: (String?) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = PagePad),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Tag emoji are a device-local choice (Settings → Tags); friends' tags show plain.
+        val emoji by com.blatant.latent.data.Prefs.tagEmoji.collectAsState(initial = emptyMap())
+        Chip("All", selected == null) { onSelect(null) }
+        tags.forEach { t ->
+            val label = emoji[t]?.let { "$it  $t" } ?: t
+            Chip(label, selected == t) { onSelect(if (selected == t) null else t) }
+        }
+    }
+}
+
+@Composable
+private fun Chip(label: String, active: Boolean, onClick: () -> Unit) {
+    Text(
+        label,
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (active) LatentColors.Paper else LatentColors.Control)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        style = LatentTypography.sans.copy(fontSize = 14.sp),
+        color = if (active) LatentColors.Ink else LatentColors.Paper,
+        maxLines = 1,
+    )
+}
+
+@Composable
+private fun NumbersRow(sessions: Int, totalSec: Long, dailyAvgSec: Long) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = PagePad).padding(top = 24.dp)) {
+        BigNumber("SESSIONS", sessions.toString(), Modifier.weight(1f))
+        BigNumber("TOTAL TIME", formatDuration(totalSec), Modifier.weight(1f))
+        BigNumber("DAILY AVERAGE", formatDuration(dailyAvgSec), Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun BigNumber(caption: String, value: String, modifier: Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            caption,
+            style = LatentTypography.mono.copy(fontSize = 10.sp, letterSpacing = 1.4.sp),
+            color = LatentColors.Text3,
+            maxLines = 1,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            value,
+            style = LatentTypography.serif.copy(fontSize = 28.sp, lineHeight = 34.sp),
+            color = LatentColors.Paper,
+            maxLines = 1,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun EmptyNote(text: String) {
+    Text(
+        text,
+        Modifier.fillMaxWidth().padding(horizontal = PagePad * 2, vertical = 28.dp),
+        style = LatentTypography.sans,
+        color = LatentColors.Text3,
+        textAlign = TextAlign.Center,
+    )
+}
+
+/** Your name, handle and bio. Saved to the local "me" row; pushed up when signed in. */
+@Composable
+private fun EditProfileDialog(
+    initialName: String,
+    initialHandle: String,
+    initialBio: String,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String) -> Unit,
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var handle by remember { mutableStateOf(initialHandle) }
+    var bio by remember { mutableStateOf(initialBio) }
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = LatentColors.Accent,
+        unfocusedBorderColor = LatentColors.Border,
+        cursorColor = LatentColors.Accent,
+        focusedLabelColor = LatentColors.Accent,
+        unfocusedLabelColor = LatentColors.Text3,
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LatentColors.Surface,
+        title = { Text("Edit profile", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    name, { name = it }, label = { Text("Name") }, singleLine = true, colors = fieldColors,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                )
+                OutlinedTextField(
+                    handle, { handle = it.filter { c -> c.isLetterOrDigit() || c == '_' || c == '.' }.lowercase() },
+                    label = { Text("Handle") }, prefix = { Text("@") }, singleLine = true, colors = fieldColors,
+                )
+                OutlinedTextField(
+                    bio, { bio = it.take(120) }, label = { Text("Bio") }, colors = fieldColors,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(name, handle, bio) }, enabled = handle.isNotBlank()) {
+                Text("Save", color = LatentColors.Accent)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = LatentColors.Text2) }
+        },
+    )
+}

@@ -1,0 +1,203 @@
+package com.blatant.latent.record
+
+import com.blatant.latent.data.Session
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
+import java.util.UUID
+
+enum class SessionMode { STOPWATCH, TIMER, POMODORO }
+
+enum class PomodoroPhase { FOCUS, BREAK }
+
+/** Why the clock is stopped: you walked away, or you pressed Pause yourself. */
+enum class PauseReason { LEFT_APP, MANUAL }
+
+/** Pomodoro rhythm: 25 minutes of focus, 5 minutes to breathe. */
+const val POMODORO_FOCUS_SEC = 25L * 60
+const val POMODORO_BREAK_SEC = 5L * 60
+
+/** How long a paused session waits for you before it finishes on its own. */
+const val LEFT_APP_GRACE_SEC = 15L * 60
+
+data class ActiveSession(
+    val id: String,
+    val mode: SessionMode,
+    val cameraOn: Boolean,
+    val startedAtSec: Long,
+    /**
+     * Seconds of real work banked so far. Grows only while [running], and
+     * never during a pomodoro break: a break is rest, not work.
+     */
+    val accumulatedSec: Long,
+    val running: Boolean,
+    /** Timer mode only: the goal you set before you started. */
+    val targetSec: Long?,
+    val phase: PomodoroPhase,
+    val phaseRound: Int,
+    /** Seconds spent in the current pomodoro phase. */
+    val phaseElapsedSec: Long = 0,
+    /** true while you are away: "You left Latent, session paused". */
+    val leftApp: Boolean,
+    /** Set whenever the clock stops; null while it runs. */
+    val pauseReason: PauseReason? = null,
+    /** Wall-clock second the clock stopped; drives the 15 minute grace. */
+    val pausedAtSec: Long? = null,
+) {
+    /**
+     * What the big clock shows. A stopwatch counts up, a timer counts down to
+     * its goal, a pomodoro counts down the current phase.
+     */
+    val displaySec: Long
+        get() = when (mode) {
+            SessionMode.STOPWATCH -> accumulatedSec
+            SessionMode.TIMER -> ((targetSec ?: 0L) - accumulatedSec).coerceAtLeast(0)
+            SessionMode.POMODORO -> (phaseLengthSec - phaseElapsedSec).coerceAtLeast(0)
+        }
+
+    val phaseLengthSec: Long
+        get() = if (phase == PomodoroPhase.FOCUS) POMODORO_FOCUS_SEC else POMODORO_BREAK_SEC
+
+    /** A timer that has reached its goal. Stopwatches and pomodoros never are. */
+    val done: Boolean
+        get() = mode == SessionMode.TIMER && targetSec != null && accumulatedSec >= targetSec
+
+    /** Frames are only worth keeping while you are actually working. */
+    val capturing: Boolean
+        get() = running && cameraOn && !(mode == SessionMode.POMODORO && phase == PomodoroPhase.BREAK)
+
+    /** "Focus · round 2" / "Break · round 2", or null outside pomodoro. */
+    val phaseLabel: String?
+        get() = if (mode != SessionMode.POMODORO) null else {
+            val name = if (phase == PomodoroPhase.FOCUS) "Focus" else "Break"
+            "$name · round $phaseRound"
+        }
+}
+
+/**
+ * The clock that outlives the screen. Holds the one running session in memory,
+ * ticks it, and lets the foreground service, the record screen and the
+ * notification all read the same truth.
+ *
+ * It knows nothing about cameras or databases; [RecordController] wraps it
+ * with the camera and the saving, so prefer that from UI code.
+ */
+object SessionManager {
+
+    private val _state = MutableStateFlow<ActiveSession?>(null)
+    val state: StateFlow<ActiveSession?> = _state.asStateFlow()
+
+    /** Optional hook fired with the finished (media-less) session. */
+    var onFinished: ((Session) -> Unit)? = null
+
+    private fun nowSec() = System.currentTimeMillis() / 1000
+
+    fun start(
+        mode: SessionMode = SessionMode.STOPWATCH,
+        cameraOn: Boolean = true,
+        targetSec: Long? = null,
+    ): ActiveSession {
+        if (_state.value != null) finish()
+        val s = ActiveSession(
+            id = UUID.randomUUID().toString(),
+            mode = mode,
+            cameraOn = cameraOn,
+            startedAtSec = nowSec(),
+            accumulatedSec = 0,
+            running = true,
+            targetSec = if (mode == SessionMode.TIMER) targetSec else null,
+            phase = PomodoroPhase.FOCUS,
+            phaseRound = 1,
+            leftApp = false,
+        )
+        _state.value = s
+        return s
+    }
+
+    fun pause() = mutate {
+        if (!it.running) it
+        else it.copy(running = false, pauseReason = PauseReason.MANUAL, pausedAtSec = nowSec())
+    }
+
+    fun resume() = mutate {
+        if (it.done) it
+        else it.copy(running = true, leftApp = false, pauseReason = null, pausedAtSec = null)
+    }
+
+    /** Called when the app leaves the foreground: the clock stops, honestly. */
+    fun onAppBackground() = mutate {
+        it.copy(
+            running = false,
+            leftApp = true,
+            pauseReason = PauseReason.LEFT_APP,
+            // keep the first moment you left if you were already paused
+            pausedAtSec = it.pausedAtSec ?: nowSec(),
+        )
+    }
+
+    /**
+     * You came back. The clock stays stopped until you choose Resume on the
+     * paused card; [ActiveSession.pauseReason] remembers that you had left.
+     */
+    fun onAppForeground() = mutate { it.copy(leftApp = false) }
+
+    /** Seconds the session has been sitting paused, or 0 while it runs. */
+    fun pausedForSec(): Long {
+        val s = _state.value ?: return 0
+        val at = s.pausedAtSec ?: return 0
+        return (nowSec() - at).coerceAtLeast(0)
+    }
+
+    /** One second of time. Driven by the service's ticker. */
+    fun tick() = _state.update { s ->
+        if (s == null || !s.running) return@update s
+        when (s.mode) {
+            SessionMode.STOPWATCH -> s.copy(accumulatedSec = s.accumulatedSec + 1)
+            SessionMode.TIMER -> {
+                val next = s.copy(accumulatedSec = s.accumulatedSec + 1)
+                if (next.done) next.copy(running = false, pausedAtSec = nowSec()) else next
+            }
+            SessionMode.POMODORO -> {
+                val worked = if (s.phase == PomodoroPhase.FOCUS) 1 else 0
+                val next = s.copy(
+                    accumulatedSec = s.accumulatedSec + worked,
+                    phaseElapsedSec = s.phaseElapsedSec + 1,
+                )
+                when {
+                    next.phaseElapsedSec < next.phaseLengthSec -> next
+                    next.phase == PomodoroPhase.FOCUS ->
+                        next.copy(phase = PomodoroPhase.BREAK, phaseElapsedSec = 0)
+                    else -> next.copy(
+                        phase = PomodoroPhase.FOCUS,
+                        phaseRound = next.phaseRound + 1,
+                        phaseElapsedSec = 0,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Ends the session and hands back the finished piece of work. */
+    fun finish(): Session? {
+        // getAndUpdate makes finish race-safe: only one caller wins the session
+        val s = _state.getAndUpdate { null } ?: return null
+        val session = Session(
+            id = s.id,
+            startedAtSec = s.startedAtSec,
+            durationSec = s.accumulatedSec,
+            tag = null,
+        )
+        onFinished?.invoke(session)
+        return session
+    }
+
+    fun cancel() {
+        _state.value = null
+    }
+
+    private inline fun mutate(transform: (ActiveSession) -> ActiveSession) {
+        _state.update { it?.let(transform) }
+    }
+}

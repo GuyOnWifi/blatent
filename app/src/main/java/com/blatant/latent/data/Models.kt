@@ -74,4 +74,12 @@ data class FeedItem(
     val session: Session,
     val author: FriendProfile,
     val kudosUsers: List<String>,
+    /**
+     * Six RGB colours sampled from the actual clip, straight out of the backend's
+     * `media.preview` blob (19 bytes: a 1-byte header then 6 x RGB). The video file
+     * itself lives in storage only the iPhone app can address, but the colours do
+     * travel — so a poster can wear the clip's real palette instead of a hash of
+     * its tag. Kept as ARGB ints so the data layer stays free of Compose types.
+     */
+    val posterColors: List<Int> = emptyList(),
 )

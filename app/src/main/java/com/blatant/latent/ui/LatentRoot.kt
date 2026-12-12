@@ -46,6 +46,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.ui.unit.IntOffset
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -82,6 +89,9 @@ object Routes {
     fun friend(handle: String) = "friend/$handle"
     fun edit(id: String) = "edit/$id"
     fun friendsOf(handle: String) = "friends_of/$handle"
+
+    /** The three bottom-bar destinations: replaced, never pushed. */
+    val TAB_ROUTES = setOf(HOME, RECORD, PROFILE)
 }
 
 @Composable
@@ -130,7 +140,33 @@ fun LatentRoot() {
             var start by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(Unit) { start = if (Prefs.welcomeSeen.first()) Routes.HOME else Routes.WELCOME }
             val startRoute = start ?: return@Box
-            NavHost(nav, startDestination = startRoute) {
+            // Navigation's stock transitions are a 700ms fade with a slight scale,
+            // which reads as a zoom-out on every tap — and it is most of the ~0.9s
+            // a tab switch used to cost. Pushed pages slide the way iOS pushes
+            // (in from the right, back out to the right); the three tabs cross-fade
+            // quickly, because a bottom-bar tap is a replacement, not a push.
+            val quick = tween<Float>(durationMillis = 220)
+            val slide = tween<IntOffset>(durationMillis = 280, easing = FastOutSlowInEasing)
+            NavHost(
+                nav,
+                startDestination = startRoute,
+                enterTransition = {
+                    val toTab = targetState.destination.route in Routes.TAB_ROUTES
+                    if (toTab) fadeIn(quick) else slideIntoContainer(SlideDirection.Start, slide)
+                },
+                exitTransition = {
+                    val toTab = targetState.destination.route in Routes.TAB_ROUTES
+                    if (toTab) fadeOut(quick) else slideOutOfContainer(SlideDirection.Start, slide)
+                },
+                popEnterTransition = {
+                    val fromTab = initialState.destination.route in Routes.TAB_ROUTES
+                    if (fromTab) fadeIn(quick) else slideIntoContainer(SlideDirection.End, slide)
+                },
+                popExitTransition = {
+                    val toTab = initialState.destination.route in Routes.TAB_ROUTES
+                    if (toTab) fadeOut(quick) else slideOutOfContainer(SlideDirection.End, slide)
+                },
+            ) {
                 composable(Routes.HOME) { HomeScreen(nav) }
                 composable(Routes.RECORD) { RecordScreen(nav, bottomInset = barInset) }
                 composable(Routes.PROFILE) { ProfileScreen(nav, handle = null) }

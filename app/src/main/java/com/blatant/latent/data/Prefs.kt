@@ -84,12 +84,12 @@ object Prefs {
     private val defaultTags = listOf("Building Latent", "Locked in", "Reading", "Studying", "Practice")
 
     /**
-     * One tag per comma. A stored empty string means "nothing was ever chosen"
-     * — not "the user deleted every tag" — so it falls back to the defaults.
-     * (An empty tag list used to leave the profile with only an "All" chip.)
+     * One tag per comma. A missing value means "never chosen" and shows the
+     * defaults; an empty value means the user deleted them all, so it stays
+     * empty. (Collapsing the two made deleting the last tag resurrect all five.)
      */
     private fun String?.toTagList(): List<String> =
-        this?.split(",")?.filter(String::isNotBlank)?.ifEmpty { defaultTags } ?: defaultTags
+        this?.split(",")?.filter(String::isNotBlank) ?: defaultTags
 
     /** Has the first-launch welcome flow been shown? (Deep link latent://welcome can replay it.) */
     val welcomeSeen: Flow<Boolean> by lazy {

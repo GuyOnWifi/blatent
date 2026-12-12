@@ -254,7 +254,7 @@ class SocialRepository(private val db: AppDatabase) {
         if (items.isEmpty()) return items
         val rows = runCatching {
             Supabase.client.from("media")
-                .select(Columns.raw("session_id, kind, storage_key, thumbnail_key")) { limit(500) }
+                .select(Columns.raw("session_id, kind, storage_key, thumbnail_key, preview")) { limit(500) }
                 .decodeList<JsonObject>()
         }.getOrDefault(emptyList())
         val urls = coroutineScope {
@@ -272,6 +272,7 @@ class SocialRepository(private val db: AppDatabase) {
                     videoRemoteUrl = videoKey?.let { urls[it] },
                     thumbnailRemoteUrl = row.str("thumbnail_key")?.let { urls[it] },
                 ),
+                posterColors = previewPalette(row.str("preview")),
             )
         }
     }
@@ -313,7 +314,11 @@ class SocialRepository(private val db: AppDatabase) {
                 id = sessionId,
                 startedAtSec = row.epochSec("started_at") ?: 0,
                 durationSec = row.long("duration_secs") ?: 0,
-                tag = row.obj("work_type")?.str("label"),
+                // A session's tags live in session_tags (one row per tag with the
+                // seconds spent on it); work_types is the single legacy label.
+                // Prefer the real tag list, largest first, and fall back to the
+                // legacy label so older rows still read.
+                tag = row.biggestTagLabel() ?: row.obj("work_type")?.str("label"),
                 privacy = Privacy.fromWire(row.str("visibility")),
                 // clips live in a private object store behind a presign service we
                 // can't reach, so remote media stays null until that is wired
@@ -767,6 +772,7 @@ class SocialRepository(private val db: AppDatabase) {
             "id, owner_id, started_at, duration_secs, visibility, feed_published_at, " +
                 "owner:profiles!owner_id(id, username, display_name, avatar_url, bio), " +
                 "work_type:work_types(label), " +
+                "session_tags(label, seconds, sort_order), " +
                 "kudos(actor_id, actor:profiles!actor_id(username, display_name)), " +
                 // exact total: PostgREST caps the list embed above at 1000 rows,
                 // the count embed is computed by postgres and uncapped
@@ -804,6 +810,37 @@ private fun JsonObject.obj(key: String): JsonObject? = when (val v = this[key]) 
 
 private fun JsonObject.arr(key: String): List<JsonObject> =
     (this[key] as? JsonArray)?.filterIsInstance<JsonObject>() ?: emptyList()
+
+/**
+ * The tag this session spent the most time on, out of its `session_tags` rows.
+ * Ties fall back to sort_order, then to the label so the choice is stable.
+ */
+private fun JsonObject.biggestTagLabel(): String? =
+    arr("session_tags")
+        .mapNotNull { t -> t.str("label")?.takeIf(String::isNotBlank)?.let { it to (t.long("seconds") ?: 0L) } }
+        .sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first })
+        .firstOrNull()?.first
+
+/**
+ * The backend's tiny poster: a fixed-size blob whose last 18 bytes are six RGB
+ * triplets sampled from the clip (the video file itself sits in storage only the
+ * iPhone app can address, but these colours travel with the row). Anything that
+ * doesn't decode is treated as "no palette", so the tag-hashed gradient stands in.
+ */
+private fun previewPalette(preview: String?): List<Int> {
+    if (preview.isNullOrBlank()) return emptyList()
+    val bytes = runCatching {
+        android.util.Base64.decode(preview, android.util.Base64.DEFAULT)
+    }.getOrNull() ?: return emptyList()
+    if (bytes.size < 18) return emptyList()
+    val tail = bytes.copyOfRange(bytes.size - 18, bytes.size)
+    return (0 until 6).map { i ->
+        val r = tail[i * 3].toInt() and 0xFF
+        val g = tail[i * 3 + 1].toInt() and 0xFF
+        val b = tail[i * 3 + 2].toInt() and 0xFF
+        (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+}
 
 /** PostgREST returns embedded counts as `[{"count": n}]`. */
 private fun JsonObject.count(key: String): Int? {

@@ -53,6 +53,7 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.Google
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.providers.builtin.IDToken
+import io.github.jan.supabase.auth.providers.builtin.OTP
 import io.github.jan.supabase.auth.OtpType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,6 +87,9 @@ private val Unset = Any()
 
 private enum class Mode { SignIn, SignUp }
 
+/** What the emailed code we're waiting for proves: a new account, or a password-less sign-in. */
+private enum class CodeKind { SignUp, SignIn }
+
 /** Hosts the sheet; closes itself the moment a session exists. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -113,6 +117,9 @@ private fun AuthSheetContent() {
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var awaitingCode by remember { mutableStateOf(false) }
+    // Which kind of code we're waiting on: a sign-up confirmation, or a
+    // password-less sign-in. They verify against different OTP types.
+    var codeKind by remember { mutableStateOf(CodeKind.SignUp) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -147,13 +154,36 @@ private fun AuthSheetContent() {
                 KeyboardType.NumberPassword, ImeAction.Done)
             Action("Verify", code.length >= 6 && !busy, busy) {
                 run {
-                    Supabase.client.auth.verifyEmailOtp(OtpType.Email.SIGNUP, email.trim(), code)
+                    // The server picks the code's type from whether the account
+                    // already existed: a new address gets a sign-up confirmation,
+                    // an existing one a magic link. The client can't know which, so
+                    // try the expected type first and fall back to the other.
+                    val first = when (codeKind) {
+                        CodeKind.SignUp -> OtpType.Email.SIGNUP
+                        CodeKind.SignIn -> OtpType.Email.MAGIC_LINK
+                    }
+                    val second = when (codeKind) {
+                        CodeKind.SignUp -> OtpType.Email.MAGIC_LINK
+                        CodeKind.SignIn -> OtpType.Email.SIGNUP
+                    }
+                    try {
+                        Supabase.client.auth.verifyEmailOtp(first, email.trim(), code)
+                    } catch (e: Exception) {
+                        if (Supabase.client.auth.currentSessionOrNull() != null) throw e
+                        Supabase.client.auth.verifyEmailOtp(second, email.trim(), code)
+                    }
                     null
                 }
             }
             Link("Send a new code") {
                 run {
-                    Supabase.client.auth.resendEmail(OtpType.Email.SIGNUP, email.trim())
+                    when (codeKind) {
+                        CodeKind.SignUp -> Supabase.client.auth.resendEmail(OtpType.Email.SIGNUP, email.trim())
+                        CodeKind.SignIn -> Supabase.client.auth.signInWith(OTP) {
+                            this.email = email.trim()
+                            createUser = true
+                        }
+                    }
                     "New code sent."
                 }
             }
@@ -174,17 +204,40 @@ private fun AuthSheetContent() {
                     if (mode == Mode.SignUp) {
                         Supabase.client.auth.signUpWith(Email) { this.email = e; this.password = password }
                         // Latent confirms by emailed code; a session only exists after verifying it.
-                        if (Supabase.client.auth.currentSessionOrNull() == null) awaitingCode = true
+                        if (Supabase.client.auth.currentSessionOrNull() == null) {
+                            codeKind = CodeKind.SignUp
+                            awaitingCode = true
+                        }
                     } else {
                         try {
                             Supabase.client.auth.signInWith(Email) { this.email = e; this.password = password }
                         } catch (ex: Exception) {
                             if (ex.message?.contains("not confirmed", ignoreCase = true) == true) {
                                 Supabase.client.auth.resendEmail(OtpType.Email.SIGNUP, e)
+                                codeKind = CodeKind.SignUp
                                 awaitingCode = true
                             } else throw ex
                         }
                     }
+                    null
+                }
+            }
+            // The iPhone app signs you in with an emailed code and no password at
+            // all — and creates the account from that same code when the address is
+            // new. Ask for one here too; it works for every account, password or not.
+            Link("Email me a code instead") {
+                if (!emailOk) {
+                    message = "Enter your email first."
+                    return@Link
+                }
+                run {
+                    val e = email.trim()
+                    Supabase.client.auth.signInWith(OTP) {
+                        this.email = e
+                        createUser = true
+                    }
+                    codeKind = CodeKind.SignIn
+                    awaitingCode = true
                     null
                 }
             }

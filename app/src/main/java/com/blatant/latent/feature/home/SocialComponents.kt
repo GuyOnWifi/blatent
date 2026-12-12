@@ -35,7 +35,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -113,18 +115,27 @@ fun Avatar(url: String?, name: String, size: Dp, modifier: Modifier = Modifier) 
 
 // --------------------------------------------------------------- live now
 
-/** Wall-clock seconds, ticking once a second while on screen. */
+/**
+ * Wall-clock seconds as a [State], ticking once a second while on screen.
+ *
+ * Callers pass the State down and read `.value` only in the leaf that paints a
+ * clock, so a tick invalidates that Text instead of the whole card (avatar row,
+ * names, copy). [rememberNowSec] stays for callers that just want the number.
+ */
 @Composable
-fun rememberNowSec(): Long {
-    var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
+fun rememberNowSecState(): State<Long> {
+    val now = remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000)
-            now = System.currentTimeMillis() / 1000
+            now.longValue = System.currentTimeMillis() / 1000
         }
     }
     return now
 }
+
+@Composable
+fun rememberNowSec(): Long = rememberNowSecState().value
 
 /**
  * Red dot, "Live now", and a row of friends recording right this second. Each
@@ -134,7 +145,9 @@ fun rememberNowSec(): Long {
 @Composable
 fun LiveNowCard(users: List<LiveNowUser>, emptyText: String, modifier: Modifier = Modifier) {
     val fetchedAt = remember(users) { System.currentTimeMillis() / 1000 }
-    val now = rememberNowSec()
+    // Deliberately not unwrapped here: reading `.value` in this scope would
+    // recompose the whole card every second. The clock Text reads it instead.
+    val now = rememberNowSecState()
     Column(
         modifier
             .fillMaxWidth()
@@ -171,7 +184,7 @@ fun LiveNowCard(users: List<LiveNowUser>, emptyText: String, modifier: Modifier 
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 users.take(4).forEach { u ->
-                    LiveFriend(u, elapsed = u.elapsedSec + (now - fetchedAt).coerceAtLeast(0))
+                    LiveFriend(u, now = now, fetchedAt = fetchedAt)
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -198,7 +211,7 @@ private fun studyingNow(users: List<LiveNowUser>): String {
 }
 
 @Composable
-private fun LiveFriend(user: LiveNowUser, elapsed: Long) {
+private fun LiveFriend(user: LiveNowUser, now: State<Long>, fetchedAt: Long) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box {
             Avatar(
@@ -229,17 +242,28 @@ private fun LiveFriend(user: LiveNowUser, elapsed: Long) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            liveClock(elapsed),
-            style = LatentTypography.mono,
-            color = LatentColors.Recording,
-        )
+        // Narrowest possible reader of the ticker: a leaf Text recomposes each
+        // second, not the avatar, handle or the rest of the card.
+        LiveClockText(user.elapsedSec, fetchedAt, now)
     }
+}
+
+@Composable
+private fun LiveClockText(baseElapsed: Long, fetchedAt: Long, now: State<Long>) {
+    val elapsed = (baseElapsed + (now.value - fetchedAt)).coerceAtLeast(0)
+    Text(
+        liveClock(elapsed),
+        style = LatentTypography.mono,
+        color = LatentColors.Recording,
+    )
 }
 
 /** "56:19" under an hour, "1:32:13" past it — matches the iPhone. */
 fun liveClock(sec: Long): String =
-    if (sec < 3600) "%d:%02d".format(sec / 60, sec % 60) else formatClock(sec)
+    if (sec < 3600) {
+        val s = sec % 60
+        "${sec / 60}:" + if (s < 10) "0$s" else s.toString()
+    } else formatClock(sec)
 
 // ----------------------------------------------------------- session card
 
@@ -280,8 +304,26 @@ fun SessionCard(
 ) {
     val repo = SocialRepository.shared
     val scope = rememberCoroutineScope()
-    val mine by repo.myKudos.collectAsState()
     val s = item.session
+    // Each card holds a lightweight derived flag rather than reading the whole
+    // global set in composition. Any toggle writes a new Set, but only the card
+    // whose membership actually changed invalidates, so one heart tap no longer
+    // recomposes every visible card (and re-allocates its gradient, File, and
+    // date strings).
+    val mine by repo.myKudos.collectAsState()
+    val given by remember(s.id) { derivedStateOf { s.id in mine } }
+    val seed = s.tag?.takeIf(String::isNotBlank) ?: item.author.handle
+    val posterBrush = remember(seed, item.posterColors) {
+        // Six colours sampled from the clip itself, when the backend sent them;
+        // otherwise a tint hashed from the tag so cards still differ.
+        if (item.posterColors.size >= 2) paletteGradient(item.posterColors) else posterGradient(seed)
+    }
+    val localThumb = remember(s.thumbnailLocalPath) { s.thumbnailLocalPath?.let(::File) }
+    val range = remember(s.startedAtSec, s.durationSec) { timeRange(s.startedAtSec, s.durationSec) }
+    val sharedAt = remember(s.sharedAtSec, s.startedAtSec, s.durationSec) {
+        s.sharedAtSec ?: (s.startedAtSec + s.durationSec)
+    }
+    val sharedLabel = remember(sharedAt) { relativeTime(sharedAt) }
 
     // Remember what the server said when this card's numbers arrived, so a local
     // toggle moves the count from that base instead of double counting. Keyed on the
@@ -289,7 +331,6 @@ fun SessionCard(
     // patched URLs, and re-reading myKudos there made an optimistic tap look
     // already-counted, so the number visibly dropped by one until the next refresh.
     val serverGiven = remember(s.id, s.kudosCount, item.kudosUsers.size) { s.id in repo.myKudos.value }
-    val given = s.id in mine
     val count = (s.kudosCount + (if (given) 1 else 0) - (if (serverGiven) 1 else 0)).coerceAtLeast(0)
 
     Column(modifier.fillMaxWidth()) {
@@ -333,10 +374,10 @@ fun SessionCard(
                 .fillMaxWidth()
                 .aspectRatio(4f / 5f)
                 .clip(shape)
-                .background(posterGradient(s.tag ?: item.author.handle))
+                .background(posterBrush)
                 .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
         ) {
-            val thumb: Any? = s.thumbnailRemoteUrl ?: s.thumbnailLocalPath?.let(::File)
+            val thumb: Any? = s.thumbnailRemoteUrl ?: localThumb
             if (thumb != null) {
                 AsyncImage(
                     model = thumb,
@@ -349,12 +390,7 @@ fun SessionCard(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.55f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.6f),
-                        )
-                    )
+                    .background(PosterScrim)
             )
             if (posterOverlay != null) {
                 posterOverlay()
@@ -374,7 +410,7 @@ fun SessionCard(
             Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
                 Text(formatDuration(s.durationSec), style = LatentTypography.serif, color = LatentColors.Paper)
                 Text(
-                    timeRange(s.startedAtSec, s.durationSec),
+                    range,
                     style = LatentTypography.mono,
                     color = LatentColors.Paper.copy(alpha = 0.85f),
                 )
@@ -419,7 +455,7 @@ fun SessionCard(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                relativeTime(s.sharedAtSec ?: (s.startedAtSec + s.durationSec)),
+                sharedLabel,
                 style = LatentTypography.sans.copy(fontSize = 13.sp),
                 color = LatentColors.Text3,
             )
@@ -490,6 +526,12 @@ fun KudosHeart(given: Boolean, onToggle: () -> Unit) {
     }
 }
 
+/** The poster's soft floor, allocated once: one shared Brush for every card. */
+private val PosterScrim = Brush.verticalGradient(
+    0.55f to Color.Transparent,
+    1f to Color.Black.copy(alpha = 0.6f),
+)
+
 /** A warm, tag-tinted stand-in while the poster loads or when there is none. */
 private fun posterGradient(seed: String): Brush {
     val tint = LatentTagPalette.forTag(seed)
@@ -500,6 +542,22 @@ private fun posterGradient(seed: String): Brush {
             LatentColors.Surface,
         )
     )
+}
+
+/**
+ * A poster built from the six colours the backend sampled from the clip. The
+ * first and last are pulled toward the app's ink so overlaid text keeps its
+ * contrast, and the middle one is used as-is: the result reads like a soft
+ * blur of the video rather than a flat placeholder.
+ */
+private fun paletteGradient(colors: List<Int>): Brush {
+    val sampled = colors.map { Color(it) }
+    // Pulled well toward the ink: a clip's brightest sample (a lamp, a screen)
+    // should tint the poster, not become it — overlaying text has to stay legible.
+    val top = lerpColor(LatentColors.Control, sampled.first(), 0.34f)
+    val middle = lerpColor(LatentColors.Control, sampled[sampled.size / 2], 0.55f)
+    val bottom = lerpColor(LatentColors.Surface, sampled.last(), 0.30f)
+    return Brush.linearGradient(listOf(top, middle, bottom))
 }
 
 private fun lerpColor(a: Color, b: Color, t: Float) = Color(

@@ -25,14 +25,14 @@
     <string name="tags_archived_row">%1$s · archived %2$s</string>
     <string name="tags_move_title">Move %1$d into %2$s</string>
     <string name="tags_move_body">It becomes a subtag. Its %1$s and %2$s stay, and count in the tag you pick too.</string>
-    <string name="tags_inside_counts">%1$s is now inside %2$s, and counts toward All time like it.</string>
-    <string name="tags_inside_not_counts">%1$s is now inside %2$s, and no longer counts toward All time, like it.</string>
+    <string name="tags_inside_counts">%1$s is now inside %2$s, so it counts toward All time too.</string>
+    <string name="tags_inside_not_counts">%1$s is now inside %2$s, so it no longer counts toward All time either.</string>
     <string name="tags_inside_same">%1$s is now inside %2$s. Your totals didn\'t change.</string>
     <string name="tags_delete_body">%1$d posts go to Recently deleted, where they stay for 30 days. That\'s %2$s in all.</string>
     <string name="tags_delete_body_one">1 post goes to Recently deleted, where it stays for 30 days. That\'s %1$s in all.</string>
     <string name="tags_delete_shared_other">%1$d posts shared with other tags stay. This tag\'s %2$s on them moves to %3$s.</string>
     <string name="tags_delete_shared_one">1 post shared with other tags stays. This tag\'s %1$s on it moves to %2$s.</string>
-    <string name="tags_moved_many">%1$d tags moved. They now follow %2$s’s Counts toward All time setting.</string>
+    <string name="tags_moved_many">%1$d tags moved. They now follow %2$s\'s Counts toward All time setting.</string>
 
     <!-- Heatmap legend -->
     <string name="heat_under_5">Under 5h</string>
@@ -50,8 +50,8 @@
     <string name="prompt_finish_strong">Lock in today to finish it strong.</string>
     <string name="prompt_whenever">Lock in whenever you\'re ready.</string>
     <string name="prompt_once_this_week">You locked in once this week. Make it twice.</string>
-    <string name="prompt_twice_this_week">Twice this week already. Go again today.</string>
-    <string name="prompt_showed_up_once">You showed up once. Show up again today.</string>
+    <string name="prompt_twice_this_week">Twice this week already. One more makes three.</string>
+    <string name="prompt_showed_up_once">You showed up once. Twice makes a habit.</string>
     <string name="prompt_locked_in_twice">You\'ve locked in twice. Lock in again today.</string>
     <string name="prompt_camera_waiting">Your camera\'s been waiting all day.</string>
     <string name="prompt_prop_up">Prop your phone up and lock in for 25 minutes.</string>

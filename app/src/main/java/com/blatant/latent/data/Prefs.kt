@@ -51,28 +51,50 @@ object Prefs {
     private val LAST_SESSION = longPreferencesKey("last_session_sec")
     private val REMINDERS_STOPPED = booleanPreferencesKey("reminders_stopped")
 
-    val cameraOn: Flow<Boolean> get() = store.data.map { it[CAMERA_ON] ?: true }
-    val autoDim: Flow<Boolean> get() = store.data.map { it[AUTO_DIM] ?: true }
-    val notificationsOn: Flow<Boolean> get() = store.data.map { it[NOTIFICATIONS] ?: true }
-    val speed: Flow<Float> get() = store.data.map { it[SPEED]?.toFloatOrNull() ?: 1f }
-    val defaultPrivacy: Flow<Privacy> get() =
+    // Each of these is ONE Flow instance, built once on first read. collectAsState keys its
+    // subscription on the flow object, so the old `get() = store.data.map { … }` form built a
+    // new flow on every read — every recomposition tore down and restarted the DataStore
+    // collector (four subscriptions a second while recording). Lazy instances keep it stable.
+    val cameraOn: Flow<Boolean> by lazy {
+        store.data.map { it[CAMERA_ON] ?: true }
+    }
+    val autoDim: Flow<Boolean> by lazy {
+        store.data.map { it[AUTO_DIM] ?: true }
+    }
+    val notificationsOn: Flow<Boolean> by lazy {
+        store.data.map { it[NOTIFICATIONS] ?: true }
+    }
+    val speed: Flow<Float> by lazy {
+        store.data.map { it[SPEED]?.toFloatOrNull() ?: 1f }
+    }
+    val defaultPrivacy: Flow<Privacy> by lazy {
         store.data.map { Privacy.fromWire(it[DEFAULT_PRIVACY]) }
-    val blockedApps: Flow<Set<String>> get() =
+    }
+    val blockedApps: Flow<Set<String>> by lazy {
         store.data.map {
             it[BLOCKED_APPS]?.split(",")?.filter(String::isNotBlank)?.toSet() ?: emptySet()
         }
+    }
 
-    val tags: Flow<List<String>> get() =
+    val tags: Flow<List<String>> by lazy {
         store.data.map { it[TAGS].toTagList() }
+    }
 
     /** The tags a fresh install starts with, shown until the list is first written. */
     private val defaultTags = listOf("Building Latent", "Locked in", "Reading", "Studying", "Practice")
 
+    /**
+     * One tag per comma. A stored empty string means "nothing was ever chosen"
+     * — not "the user deleted every tag" — so it falls back to the defaults.
+     * (An empty tag list used to leave the profile with only an "All" chip.)
+     */
     private fun String?.toTagList(): List<String> =
-        this?.split(",")?.filter(String::isNotBlank) ?: defaultTags
+        this?.split(",")?.filter(String::isNotBlank)?.ifEmpty { defaultTags } ?: defaultTags
 
     /** Has the first-launch welcome flow been shown? (Deep link latent://welcome can replay it.) */
-    val welcomeSeen: Flow<Boolean> get() = store.data.map { it[WELCOME_SEEN] ?: false }
+    val welcomeSeen: Flow<Boolean> by lazy {
+        store.data.map { it[WELCOME_SEEN] ?: false }
+    }
     suspend fun setWelcomeSeen() = store.edit { it[WELCOME_SEEN] = true }
 
     suspend fun setCameraOn(on: Boolean) = store.edit { it[CAMERA_ON] = on }
@@ -88,12 +110,13 @@ object Prefs {
      * string) so session tags and stats grouping never change. One
      * "tag<TAB>emoji" pair per line.
      */
-    val tagEmoji: Flow<Map<String, String>> get() =
+    val tagEmoji: Flow<Map<String, String>> by lazy {
         store.data.map { prefs ->
-            prefs[TAG_EMOJI].orEmpty().lineSequence()
-                .mapNotNull { line -> line.split('\t').takeIf { it.size == 2 && it[1].isNotBlank() }?.let { it[0] to it[1] } }
-                .toMap()
-        }
+    prefs[TAG_EMOJI].orEmpty().lineSequence()
+    .mapNotNull { line -> line.split('\t').takeIf { it.size == 2 && it[1].isNotBlank() }?.let { it[0] to it[1] } }
+    .toMap()
+    }
+    }
 
     suspend fun setTagEmoji(map: Map<String, String>) = store.edit { prefs ->
         prefs[TAG_EMOJI] = map.entries.joinToString("\n") { "${it.key}\t${it.value}" }
@@ -109,22 +132,28 @@ object Prefs {
         entries.joinToString("\n") { "${it.key}\t${it.value}" }
 
     /** child tag -> parent tag. One level deep: a tag with subtags can't itself become one. */
-    val tagParents: Flow<Map<String, String>> get() = store.data.map { it[TAG_PARENT].toPairs() }
+    val tagParents: Flow<Map<String, String>> by lazy {
+        store.data.map { it[TAG_PARENT].toPairs() }
+    }
 
     /** Tags that don't count toward All time. Subtags follow their parent's setting. */
-    val tagsOutsideAllTime: Flow<Set<String>> get() =
+    val tagsOutsideAllTime: Flow<Set<String>> by lazy {
         store.data.map { it[TAG_NO_ALL_TIME].orEmpty().lines().filter(String::isNotBlank).toSet() }
+    }
 
     /** Archived tags (hidden from pickers, still counted) with the epoch second they were archived. */
-    val tagsArchived: Flow<Map<String, Long>> get() =
+    val tagsArchived: Flow<Map<String, Long>> by lazy {
         store.data.map { p -> p[TAG_ARCHIVED].toPairs().mapNotNull { (k, v) -> v.toLongOrNull()?.let { k to it } }.toMap() }
+    }
 
     /** Posts deleted from a tag: session id -> epoch second deleted. They stay recoverable for 30 days. */
-    val deletedSessions: Flow<Map<String, Long>> get() =
+    val deletedSessions: Flow<Map<String, Long>> by lazy {
         store.data.map { p -> p[DELETED_SESSIONS].toPairs().mapNotNull { (k, v) -> v.toLongOrNull()?.let { k to it } }.toMap() }
+    }
 
-    val tagRules: Flow<TagRules> get() =
+    val tagRules: Flow<TagRules> by lazy {
         kotlinx.coroutines.flow.combine(tagParents, tagsOutsideAllTime) { p, o -> TagRules(p, o) }
+    }
 
     suspend fun setTagParents(map: Map<String, String>) = store.edit { it[TAG_PARENT] = map.fromPairs() }
     suspend fun setTagsOutsideAllTime(tags: Set<String>) = store.edit { it[TAG_NO_ALL_TIME] = tags.joinToString("\n") }
@@ -178,19 +207,27 @@ object Prefs {
     // --------------------------------------------------------------- invites
 
     /** Invite links you've handed to the share sheet (iOS: the invite_shared event). */
-    val invitesSent: Flow<Int> get() = store.data.map { it[INVITES_SENT] ?: 0 }
+    val invitesSent: Flow<Int> by lazy {
+        store.data.map { it[INVITES_SENT] ?: 0 }
+    }
     suspend fun bumpInvitesSent() = store.edit { it[INVITES_SENT] = (it[INVITES_SENT] ?: 0) + 1 }
 
     // ------------------------------------------------------------ retention
 
-    val lastOpenedSec: Flow<Long> get() = store.data.map { it[LAST_OPENED] ?: 0L }
-    val surveyShownForSec: Flow<Long> get() = store.data.map { it[SURVEY_SHOWN_FOR] ?: 0L }
+    val lastOpenedSec: Flow<Long> by lazy {
+        store.data.map { it[LAST_OPENED] ?: 0L }
+    }
+    val surveyShownForSec: Flow<Long> by lazy {
+        store.data.map { it[SURVEY_SHOWN_FOR] ?: 0L }
+    }
     suspend fun setLastOpenedSec(sec: Long) = store.edit { it[LAST_OPENED] = sec }
     suspend fun setSurveyShownFor(sec: Long) = store.edit { it[SURVEY_SHOWN_FOR] = sec }
 
     // -------------------------------------------------------------- reminders
 
-    val lastSessionSec: Flow<Long> get() = store.data.map { it[LAST_SESSION] ?: 0L }
+    val lastSessionSec: Flow<Long> by lazy {
+        store.data.map { it[LAST_SESSION] ?: 0L }
+    }
 
     /**
      * Record the newest session start. A new session also un-stops the
@@ -202,6 +239,8 @@ object Prefs {
     }
 
     /** Set when the long-gap "we'll stop these" reminder has gone out, so it goes out once. */
-    val remindersStopped: Flow<Boolean> get() = store.data.map { it[REMINDERS_STOPPED] ?: false }
+    val remindersStopped: Flow<Boolean> by lazy {
+        store.data.map { it[REMINDERS_STOPPED] ?: false }
+    }
     suspend fun setRemindersStopped(stopped: Boolean) = store.edit { it[REMINDERS_STOPPED] = stopped }
 }

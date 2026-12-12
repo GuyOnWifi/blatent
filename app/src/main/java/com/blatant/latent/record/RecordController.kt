@@ -98,6 +98,19 @@ object RecordController {
     }
 
     /** Finishes and saves in the background; watch [finishedId] for the result. */
+    /**
+     * Resume after a pause — including after the process died and the session was
+     * restored from disk, when neither the camera nor the ticker is running yet.
+     */
+    fun resume(context: Context) {
+        val app = context.applicationContext
+        val s = SessionManager.state.value ?: return
+        SessionManager.resume()
+        CameraRecorder.init(app)
+        if (s.cameraOn && CameraRecorder.hasPermission(app)) CameraRecorder.beginSession(s.id)
+        ContextCompat.startForegroundService(app, Intent(app, SessionService::class.java))
+    }
+
     fun finish(context: Context) {
         val app = context.applicationContext
         scope.launch { finishAndSave(app) }
@@ -114,7 +127,13 @@ object RecordController {
         _saving.value = true
         try {
             restoreNotifications(app)
-            val media = CameraRecorder.endSession(session.id)
+            // A session restored after a process kill has no encoder in this
+            // process; whatever the previous one wrote is still on disk.
+            val live = CameraRecorder.endSession(session.id)
+            val media = if (live.videoPath == null) {
+                val orphan = CameraRecorder.clipFor(session.id)
+                if (orphan != null) live.copy(videoPath = orphan.absolutePath) else live
+            } else live
 
             // a tap-and-untap is not a session; nothing to edit, nothing to save
             if (session.durationSec < 1 && media.videoPath == null) {

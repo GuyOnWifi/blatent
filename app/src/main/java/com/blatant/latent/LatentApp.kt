@@ -40,6 +40,14 @@ class LatentApp : Application() {
         // Warm the CameraX provider at launch so the record screen doesn't pay
         // for ProcessCameraProvider discovery on its first composition. Idempotent.
         CameraRecorder.init(this)
+
+        // A session whose process was killed (battery saver, low memory, an app
+        // update) is restored paused, and the app opens on the record screen so you
+        // can resume or finish it instead of silently losing the time.
+        com.blatant.latent.record.SessionManager.attach(this)
+        if (com.blatant.latent.record.SessionManager.restoreLeftover()) {
+            com.blatant.latent.ui.DeepLinks.submit("latent://record")
+        }
         // One daily reminder job, kept in step with the Settings switch.
         scope.launch {
             Prefs.notificationsOn.collect { Reminders.setEnabled(this@LatentApp, it) }

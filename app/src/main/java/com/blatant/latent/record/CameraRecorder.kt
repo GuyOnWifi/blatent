@@ -232,6 +232,10 @@ object CameraRecorder {
     private fun sessionFile(id: String, ext: String) =
         File(File(appContext.filesDir, "sessions"), "$id.$ext")
 
+    /** The clip a session id maps to, whether or not this process recorded it. */
+    fun clipFor(sessionId: String): File? =
+        sessionFile(sessionId, "mp4").takeIf { it.exists() && it.length() > 0 }
+
     /**
      * Opens, rebinds or closes the camera to match what is wanted right now.
      * Always on the main thread: LifecycleRegistry and CameraX insist.

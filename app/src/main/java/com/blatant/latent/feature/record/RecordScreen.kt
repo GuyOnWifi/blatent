@@ -525,7 +525,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     footnote = if (s.pauseReason == PauseReason.LEFT_APP) {
                         "The clock stopped while you were away."
                     } else null,
-                    onResume = { SessionManager.resume() },
+                    onResume = { RecordController.resume(context) },
                     onFinish = { RecordController.finish(context) },
                     modifier = Modifier.padding(24.dp),
                 )

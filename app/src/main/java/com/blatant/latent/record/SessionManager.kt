@@ -92,6 +92,31 @@ object SessionManager {
     /** Optional hook fired with the finished (media-less) session. */
     var onFinished: ((Session) -> Unit)? = null
 
+    /** Needed to write the in-flight session to disk; set from Application. */
+    private var appContext: android.content.Context? = null
+    private var ticksSinceSave = 0
+
+    fun attach(context: android.content.Context) {
+        appContext = context.applicationContext
+    }
+
+    /** Writes the clock to disk so a process kill cannot erase the session. */
+    private fun persist() {
+        LiveSessionStore.save(appContext, _state.value)
+    }
+
+    /**
+     * Brings back a session whose process died (battery saver, low memory, an
+     * update). Returns true when something was restored, so the app can send you
+     * to the record screen instead of Home.
+     */
+    fun restoreLeftover(): Boolean {
+        if (_state.value != null) return false
+        val restored = LiveSessionStore.load(appContext, nowSec()) ?: return false
+        _state.value = restored
+        return true
+    }
+
     private fun nowSec() = System.currentTimeMillis() / 1000
 
     fun start(
@@ -113,6 +138,7 @@ object SessionManager {
             leftApp = false,
         )
         _state.value = s
+        persist()
         return s
     }
 
@@ -153,6 +179,10 @@ object SessionManager {
     /** One second of time. Driven by the service's ticker. */
     fun tick() = _state.update { s ->
         if (s == null || !s.running) return@update s
+        if (++ticksSinceSave >= 10) {
+            ticksSinceSave = 0
+            LiveSessionStore.save(appContext, s)
+        }
         when (s.mode) {
             SessionMode.STOPWATCH -> s.copy(accumulatedSec = s.accumulatedSec + 1)
             SessionMode.TIMER -> {
@@ -183,6 +213,7 @@ object SessionManager {
     fun finish(): Session? {
         // getAndUpdate makes finish race-safe: only one caller wins the session
         val s = _state.getAndUpdate { null } ?: return null
+        LiveSessionStore.clear(appContext)
         val session = Session(
             id = s.id,
             startedAtSec = s.startedAtSec,
@@ -195,9 +226,11 @@ object SessionManager {
 
     fun cancel() {
         _state.value = null
+        LiveSessionStore.clear(appContext)
     }
 
     private inline fun mutate(transform: (ActiveSession) -> ActiveSession) {
         _state.update { it?.let(transform) }
+        persist()
     }
 }

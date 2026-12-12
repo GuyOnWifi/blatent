@@ -218,6 +218,29 @@ fun LatentRoot() {
             }
         }
     }
+
+    // Composed after the Scaffold on purpose: BackHandler instances are consulted
+    // newest-first, and NavHost registers its own inside the Scaffold. Registered
+    // earlier, ours never saw the gesture and Android finished the activity — the
+    // "whole screen zooms out" the user reported. Here it wins at a root tab.
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val backing = remember { mutableStateOf(false) }
+    LaunchedEffect(route) { backing.value = false }
+    androidx.activity.compose.BackHandler(enabled = route != null && route in Routes.TAB_ROUTES) {
+        when {
+            route == Routes.RECORD -> nav.navigate(Routes.HOME) {
+                popUpTo(Routes.HOME) { inclusive = true }
+                launchSingleTop = true
+            }
+            backing.value -> (ctx as? android.app.Activity)?.finish()
+            else -> {
+                backing.value = true
+                android.widget.Toast
+                    .makeText(ctx, "Press back again to leave Latent", android.widget.Toast.LENGTH_SHORT)
+                    .show()
+            }
+        }
+    }
 }
 
 /**

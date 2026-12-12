@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.HourglassBottom
 import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.AlertDialog
@@ -99,7 +100,7 @@ import kotlinx.coroutines.launch
 /** How long you can leave the screen untouched before the dim countdown starts. */
 private const val DIM_IDLE_MS = 4_000L
 private const val DIM_COUNTDOWN_SEC = 5
-private const val DIM_BRIGHTNESS = 0.15f
+private const val DIM_BRIGHTNESS = 0.0f   // "Screen off" must go dark, not glow at 15%
 
 /** How long the screen settles before CameraX is allowed to bind its buffers. */
 private const val PREVIEW_WARMUP_MS = 220L
@@ -405,12 +406,24 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OverlayIcon(
-                    icon = modeIcon(session?.mode ?: mode),
-                    contentDescription = "Clock mode",
-                    onClick = { showModeSheet = true },
-                    enabled = !recording,
-                )
+                // While a session runs, the left control is Pause: the clock model
+                // has always supported it, but nothing in the UI ever called it, so
+                // "pause" simply did not exist for the user.
+                if (recording) {
+                    OverlayIcon(
+                        icon = Icons.Rounded.Pause,
+                        contentDescription = "Pause the clock",
+                        onClick = { SessionManager.pause() },
+                        enabled = running,
+                    )
+                } else {
+                    OverlayIcon(
+                        icon = modeIcon(session?.mode ?: mode),
+                        contentDescription = "Clock mode",
+                        onClick = { showModeSheet = true },
+                        enabled = !recording,
+                    )
+                }
                 RecordButton(
                     recording = recording,
                     enabled = !saving,
@@ -457,7 +470,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f))
+                    .background(Color.Black.copy(alpha = 0.985f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,

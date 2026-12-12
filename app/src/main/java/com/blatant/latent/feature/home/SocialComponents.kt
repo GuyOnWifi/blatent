@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,7 +68,9 @@ import com.blatant.latent.data.FeedItem
 import com.blatant.latent.data.LiveNowUser
 import com.blatant.latent.R
 import androidx.compose.ui.res.stringResource
+import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.SocialRepository
+import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.ui.Copy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -375,9 +379,44 @@ fun SessionCard(
                     )
                 }
             }
-            // No menu is wired to this glyph yet, so it must not announce itself as a
-            // control: a "More" that does nothing is worse than silence.
-            Icon(Icons.Rounded.MoreHoriz, contentDescription = null, tint = LatentColors.Text2)
+            // The three dots are real on your own post (delete), and absent on someone
+            // else's: we have no report/block endpoint, and a glyph that does nothing
+            // is worse than no glyph.
+            if (repo.isMine(item)) {
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    Icon(
+                        Icons.Rounded.MoreHoriz,
+                        contentDescription = "More",
+                        tint = LatentColors.Text2,
+                        modifier = Modifier.clickable { menu = true }.padding(4.dp),
+                    )
+                    DropdownMenu(
+                        expanded = menu,
+                        onDismissRequest = { menu = false },
+                        containerColor = LatentColors.Control,
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Delete post",
+                                    style = LatentTypography.sans,
+                                    color = LatentColors.Recording,
+                                )
+                            },
+                            onClick = {
+                                menu = false
+                                scope.launch {
+                                    SessionRepository(AppDatabase.instance)
+                                        .moveToRecentlyDeleted(listOf(s.id))
+                                    // The feed reads its own rows, so poke it after the write.
+                                    SocialRepository.shared.poke()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
         }
 
         // poster

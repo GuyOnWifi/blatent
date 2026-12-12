@@ -146,6 +146,14 @@ class SocialRepository(private val db: AppDatabase) {
     @Volatile
     private var cachedFeed: FeedState? = null
 
+    /** Is this card yours? Decides whether a menu may offer to delete it. */
+    fun isMine(item: FeedItem): Boolean = myId != null && item.author.id == myId
+
+    /** Pokes every open flow to refetch, after we write something ourselves. */
+    fun poke() {
+        localChanges.tryEmit(Unit)
+    }
+
     /** Pokes every open flow to refetch, after we write something ourselves. */
     private val localChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
 

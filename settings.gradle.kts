@@ -22,3 +22,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Latent"
 include(":app")
+include(":baselineprofile")

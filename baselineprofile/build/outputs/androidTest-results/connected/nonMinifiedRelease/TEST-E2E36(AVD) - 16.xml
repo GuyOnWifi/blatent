@@ -1,9 +1,0 @@
-<?xml version='1.0' encoding='UTF-8' ?>
-<testsuites tests="1" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-12T07:56:29" hostname="localhost">
-  <testsuite name="com.blatant.latent.baselineprofile.BaselineProfileGenerator" tests="1" failures="0" errors="0" skipped="0" time="178.716" timestamp="2026-12-12T07:56:29" hostname="localhost">
-    <properties>
-      <property name="device" value="emulator-5556" />
-    </properties>
-    <testcase name="generate" classname="com.blatant.latent.baselineprofile.BaselineProfileGenerator" time="178.716" />
-  </testsuite>
-</testsuites>

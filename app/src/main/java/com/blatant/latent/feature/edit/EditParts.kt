@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -298,8 +299,10 @@ private fun relativeAgo(atSec: Long): String {
 internal fun ShareRow(onShare: (ShareTarget) -> Unit) {
     Column(
         Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+            // A compact card hugging the left edge, the way iOS floats it over the
+            // preview — not a full-width panel.
+            .wrapContentWidth(Alignment.Start)
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(LatentColors.Surface)
             .border(1.dp, LatentColors.Border, RoundedCornerShape(18.dp))

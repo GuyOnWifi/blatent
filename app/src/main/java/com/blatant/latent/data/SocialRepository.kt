@@ -147,7 +147,8 @@ class SocialRepository(private val db: AppDatabase) {
     private var cachedFeed: FeedState? = null
 
     /** Is this card yours? Decides whether a menu may offer to delete it. */
-    fun isMine(item: FeedItem): Boolean = myId != null && item.author.id == myId
+    fun isMine(item: FeedItem): Boolean =
+        item.author.id == "me" || (myId != null && item.author.id == myId)
 
     /** Pokes every open flow to refetch, after we write something ourselves. */
     fun poke() {

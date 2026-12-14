@@ -8,6 +8,21 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
+import com.blatant.latent.core.LatentColors
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -145,107 +160,67 @@ object Sharing {
  */
 @Composable
 fun ShareGlyph(target: ShareTarget, size: Dp = 38.dp) {
-    Canvas(Modifier.size(size)) {
-        val r = CornerRadius(this.size.minDimension * 0.24f)
-        when (target) {
-            ShareTarget.Instagram -> {
-                drawRoundRect(
-                    Brush.linearGradient(
-                        listOf(Color(0xFFFEDA75), Color(0xFFFA7E1E), Color(0xFFD62976), Color(0xFF962FBF), Color(0xFF4F5BD5)),
-                        start = Offset(0f, this.size.height), end = Offset(this.size.width, 0f),
-                    ),
-                    cornerRadius = r,
-                )
-                val s = this.size.minDimension
-                drawRoundRect(
-                    Color.White, topLeft = Offset(s * 0.22f, s * 0.22f), size = Size(s * 0.56f, s * 0.56f),
-                    cornerRadius = CornerRadius(s * 0.17f), style = Stroke(s * 0.075f),
-                )
-                drawCircle(Color.White, s * 0.13f, center, style = Stroke(s * 0.075f))
-                drawCircle(Color.White, s * 0.035f, Offset(s * 0.66f, s * 0.34f))
-            }
-            ShareTarget.TikTok -> {
-                drawRoundRect(Color.Black, cornerRadius = r)
-                note(Color(0xFF25F4EE), -0.03f)
-                note(Color(0xFFFE2C55), 0.03f)
-                note(Color.White, 0f)
-            }
-            ShareTarget.Snapchat -> {
-                drawRoundRect(Color(0xFFFFFC00), cornerRadius = r)
-                val s = this.size.minDimension
-                val ghost = Path().apply {
-                    moveTo(s * 0.5f, s * 0.2f)
-                    cubicTo(s * 0.72f, s * 0.2f, s * 0.7f, s * 0.42f, s * 0.7f, s * 0.5f)
-                    lineTo(s * 0.8f, s * 0.6f)
-                    lineTo(s * 0.7f, s * 0.66f)
-                    lineTo(s * 0.74f, s * 0.76f)
-                    lineTo(s * 0.26f, s * 0.76f)
-                    lineTo(s * 0.3f, s * 0.66f)
-                    lineTo(s * 0.2f, s * 0.6f)
-                    lineTo(s * 0.3f, s * 0.5f)
-                    cubicTo(s * 0.3f, s * 0.42f, s * 0.28f, s * 0.2f, s * 0.5f, s * 0.2f)
-                    close()
-                }
-                drawPath(ghost, Color.White)
-                drawPath(ghost, Color.Black, style = Stroke(s * 0.035f))
-            }
-            ShareTarget.Messages -> {
-                drawRoundRect(Color(0xFF34C759), cornerRadius = r)
-                val s = this.size.minDimension
-                drawOval(Color.White, topLeft = Offset(s * 0.18f, s * 0.24f), size = Size(s * 0.64f, s * 0.48f))
-                val tail = Path().apply {
-                    moveTo(s * 0.3f, s * 0.62f); lineTo(s * 0.22f, s * 0.8f); lineTo(s * 0.44f, s * 0.68f); close()
-                }
-                drawPath(tail, Color.White)
-            }
-            ShareTarget.WhatsApp -> {
-                drawRoundRect(Color(0xFF25D366), cornerRadius = r)
-                val s = this.size.minDimension
-                drawCircle(Color.White, s * 0.27f, center, style = Stroke(s * 0.07f))
-                val tail = Path().apply {
-                    moveTo(s * 0.27f, s * 0.6f); lineTo(s * 0.22f, s * 0.8f); lineTo(s * 0.42f, s * 0.74f); close()
-                }
-                drawPath(tail, Color.White)
-                drawCircle(Color.White, s * 0.07f, Offset(s * 0.43f, s * 0.44f))
-                drawCircle(Color.White, s * 0.07f, Offset(s * 0.57f, s * 0.58f))
-            }
-            ShareTarget.Spotify -> {
-                drawRoundRect(Color(0xFF121212), cornerRadius = r)
-                val s = this.size.minDimension
-                drawCircle(Color(0xFF1ED760), s * 0.32f, center)
-                listOf(0.38f to 0.075f, 0.5f to 0.06f, 0.61f to 0.05f).forEachIndexed { i, (y, w) ->
-                    val inset = s * (0.3f + i * 0.04f)
-                    drawArc(
-                        Color(0xFF121212), startAngle = 200f, sweepAngle = 140f, useCenter = false,
-                        topLeft = Offset(inset, s * y), size = Size(s - inset * 2, s * 0.3f),
-                        style = Stroke(s * w, cap = androidx.compose.ui.graphics.StrokeCap.Round),
-                    )
-                }
-            }
-            ShareTarget.More -> {
-                drawRoundRect(Color(0xFF22201D), cornerRadius = r)
-                val s = this.size.minDimension
-                listOf(0.3f, 0.5f, 0.7f).forEach { x -> drawCircle(Color(0xFFF7F3EA), s * 0.055f, Offset(s * x, s * 0.5f)) }
-            }
-            ShareTarget.Photos -> {
-                drawRoundRect(Color.White, cornerRadius = r)
-                val petals = listOf(
-                    0xFFF5A623, 0xFFF8E71C, 0xFF7ED321, 0xFF50E3C2,
-                    0xFF4A90E2, 0xFF9013FE, 0xFFD0021B, 0xFFF56A00,
-                )
-                val s = this.size.minDimension
-                petals.forEachIndexed { i, c ->
-                    rotate(i * 45f) {
-                        drawRoundRect(
-                            Color(c).copy(alpha = 0.85f),
-                            topLeft = Offset(center.x - s * 0.08f, center.y - s * 0.36f),
-                            size = Size(s * 0.16f, s * 0.3f),
-                            cornerRadius = CornerRadius(s * 0.08f),
+    val context = LocalContext.current
+    // The REAL launcher icon of the app you're sharing to. These used to be painted
+    // by hand in Canvas — an Instagram outline, a Spotify circle — which is why they
+    // looked broken next to the real thing.
+    val packageName = remember(target) { target.resolvedPackage(context) }
+    val bitmap = remember(packageName) {
+        packageName?.let { pkg ->
+            runCatching {
+                context.packageManager.getApplicationIcon(pkg)
+                    .toBitmap(width = 152, height = 152)
+                    .asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                modifier = Modifier.size(size).clip(RoundedCornerShape(size * 0.24f)),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            // Only "More" reaches this: a neutral tile with a dotted glyph, because
+            // there is no app behind it.
+            Box(
+                Modifier
+                    .size(size)
+                    .clip(RoundedCornerShape(size * 0.24f))
+                    .background(LatentColors.Control),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    repeat(3) {
+                        Box(
+                            Modifier
+                                .size(size * 0.11f)
+                                .clip(CircleShape)
+                                .background(LatentColors.Text2)
                         )
                     }
                 }
             }
         }
+    }
+}
+
+/** Which installed app a target points at (Messages and Photos are resolved to the default app). */
+internal fun ShareTarget.resolvedPackage(context: Context): String? {
+    pkg?.let { return it }
+    val pm = context.packageManager
+    return when (this) {
+        ShareTarget.Messages -> if (Build.VERSION.SDK_INT >= 19) {
+            android.provider.Telephony.Sms.getDefaultSmsPackage(context)
+        } else null
+        ShareTarget.Photos -> {
+            val intent = Intent(Intent.ACTION_VIEW).setType("image/*")
+            runCatching { pm.resolveActivity(intent, 0)?.activityInfo?.packageName }.getOrNull()
+                ?: runCatching { pm.resolveActivity(Intent(android.content.Intent.ACTION_PICK).setType("image/*"), 0)?.activityInfo?.packageName }.getOrNull()
+        }
+        else -> null
     }
 }
 

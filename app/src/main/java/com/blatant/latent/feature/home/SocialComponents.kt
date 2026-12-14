@@ -448,7 +448,10 @@ fun SessionCard(
             )
             if (posterOverlay != null) {
                 posterOverlay()
-            } else {
+            } else if (s.videoRemoteUrl != null || s.videoLocalPath != null) {
+                // Only promise playback when there is something to play. A play
+                // triangle over a poster with no clip behind it is the reason
+                // "friends' videos don't work" felt broken rather than unsupported.
                 Icon(
                     Icons.Rounded.PlayArrow,
                     contentDescription = null,
@@ -502,22 +505,31 @@ fun SessionCard(
                 KudosRow(item.kudosUsers, total = maxOf(count, item.kudosUsers.size))
             }
             Spacer(Modifier.height(10.dp))
+            // One line, the way iOS writes it: first name in semibold then the
+            // caption in regular ("RJ  Interview prep"). Falls back to the tag.
+            val note = s.note?.takeIf(String::isNotBlank)
+            val first = item.author.displayName.substringBefore(' ').ifBlank { item.author.handle }
             Text(
-                s.tag?.takeIf(String::isNotBlank) ?: Copy.UNTAGGED,
-                style = LatentTypography.sansSemibold,
+                if (note != null) {
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        pushStyle(
+                            androidx.compose.ui.text.SpanStyle(
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            )
+                        )
+                        append(first)
+                        pop()
+                        append("  ")
+                        append(note)
+                    }
+                } else {
+                    androidx.compose.ui.text.AnnotatedString(s.tag?.takeIf(String::isNotBlank) ?: Copy.UNTAGGED)
+                },
+                style = LatentTypography.sans.copy(fontSize = 14.sp),
                 color = LatentColors.Paper,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
-            // The caption, when the person wrote one. iOS keeps it in sessions.note.
-            s.note?.takeIf(String::isNotBlank)?.let { caption ->
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    caption,
-                    style = LatentTypography.sans.copy(fontSize = 14.sp),
-                    color = LatentColors.Text2,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
             Spacer(Modifier.height(2.dp))
             Text(
                 sharedLabel,

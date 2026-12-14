@@ -104,15 +104,21 @@ fun LatentRoot() {
     // A notification tapped while we're open (single-top activity) leaves its URI
     // here; navigate to it the same way a cold start would.
     LaunchedEffect(Unit) {
+        // Wait until the graph exists. A restored session posts latent://record from
+        // Application.onCreate, which used to reach this collector before NavHost had
+        // set a graph — "Cannot navigate to record" and an instant crash on launch.
+        while (runCatching { nav.currentDestination }.getOrNull() == null) {
+            kotlinx.coroutines.delay(50)
+        }
         DeepLinks.pending.collect { uri ->
             if (uri == null) return@collect
             when {
                 uri.startsWith("latent://record") -> {
                     DeepLinks.take()
-                    nav.navigate(Routes.RECORD) {
+                    runCatching { nav.navigate(Routes.RECORD) {
                         popUpTo(Routes.HOME) { saveState = true }
                         launchSingleTop = true
-                    }
+                    } }
                 }
                 uri.startsWith("latent://welcome") -> {
                     DeepLinks.take()

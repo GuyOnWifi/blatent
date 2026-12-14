@@ -6,6 +6,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,7 +111,16 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
     // glyph is absent rather than opening an editor that fabricates a 00:00 story.
     val myId = Supabase.client.auth.currentUserOrNull()?.id
     val item = found?.item
-    val mine = item != null && item.author.id == myId
+    // Ownership must not wait for the network. A row that exists on this phone is
+    // yours, and that is a local database read — gating the ⋯ on `item` made the
+    // menu appear seconds late, after the remote fetch answered.
+    var localMine by remember(sessionId) { mutableStateOf(false) }
+    LaunchedEffect(sessionId) {
+        localMine = runCatching {
+            SessionRepository(AppDatabase.instance).get(sessionId) != null
+        }.getOrDefault(false)
+    }
+    val mine = localMine || item?.author?.id == myId || item?.author?.id == "me"
     val share: (() -> Unit)? = if (mine) ({ nav.navigate(Routes.edit(sessionId)) }) else null
     // Deleting lives here because your own posts are private by default and never
     // appear in the feed, where the card menu offers it.
@@ -163,9 +176,11 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                             }
                         }
                     }
-                    else -> DetailCard(box.item, onComments = {
-                        scope.launch { listState.animateScrollToItem(1) }
-                    })
+                    else -> DetailCard(
+                        item = box.item,
+                        comments = comments?.items.orEmpty(),
+                        onComments = { scope.launch { listState.animateScrollToItem(1) } },
+                    )
                 }
             }
             item(key = "comments-header") {
@@ -274,7 +289,11 @@ private fun CircleButton(onClick: () -> Unit, content: @Composable () -> Unit) {
  * itself; we only spin up a player once you ask for one.
  */
 @Composable
-private fun DetailCard(item: FeedItem, onComments: () -> Unit) {
+private fun DetailCard(
+    item: FeedItem,
+    comments: List<FeedComment>,
+    onComments: () -> Unit,
+) {
     val s = item.session
     val source: Uri? = s.videoLocalPath?.let { File(it) }?.takeIf { it.exists() }?.let(Uri::fromFile)
         ?: s.videoRemoteUrl?.let(Uri::parse)
@@ -286,9 +305,15 @@ private fun DetailCard(item: FeedItem, onComments: () -> Unit) {
         onComments = onComments,
         fullBleed = true,
         posterOverlay = {
+            // iOS floats the newest comments over the clip as speech bubbles, so the
+            // video reads as something people are reacting to. We show the two most
+            // recent; the full thread is below.
+            if (!playing && comments.isNotEmpty()) {
+                CommentBubbles(comments.take(2))
+            }
             if (playing && source != null) {
                 VideoSurface(source, Modifier.fillMaxSize())
-            } else if (source != null) {
+            } else if (source != null && comments.isEmpty()) {
                 Icon(
                     Icons.Rounded.PlayArrow,
                     contentDescription = "Play",
@@ -453,6 +478,52 @@ private fun CommentInput(
                     color = LatentColors.Text2,
                     modifier = Modifier.padding(start = 8.dp, top = 6.dp),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * The newest comments, floating over the clip the way the iPhone shows them:
+ * a dark rounded card, small @handle above, the words in body size. The first
+ * sits higher and the second lower so they don't stack into a wall.
+ */
+@Composable
+private fun BoxScope.CommentBubbles(comments: List<FeedComment>) {
+    Column(
+        Modifier
+            .align(Alignment.TopStart)
+            .padding(top = 18.dp)
+            .fillMaxWidth(0.94f),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        comments.forEachIndexed { i, c ->
+            Row(
+                Modifier
+                    .padding(start = if (i == 0) 0.dp else 28.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(LatentColors.Surface.copy(alpha = 0.94f))
+                    .border(1.dp, LatentColors.Border, RoundedCornerShape(22.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Avatar(c.authorAvatarUrl, c.authorHandle, 40.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (c.authorHandle.isBlank()) "Someone" else "@${c.authorHandle}",
+                        style = LatentTypography.sans.copy(fontSize = 13.sp),
+                        color = LatentColors.Text3,
+                        maxLines = 1,
+                    )
+                    Text(
+                        c.body,
+                        style = LatentTypography.sansSemibold.copy(fontSize = 16.sp, lineHeight = 21.sp),
+                        color = LatentColors.Paper,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

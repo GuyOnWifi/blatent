@@ -1,5 +1,7 @@
 package com.blatant.latent.feature.profile
 
+import androidx.compose.ui.draw.shadow
+
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,6 +34,8 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.TrendingUp
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.ui.semantics.Role
@@ -128,8 +132,8 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(3),
         modifier = Modifier.fillMaxSize().background(LatentColors.Ink),
-        verticalItemSpacing = 2.dp,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalItemSpacing = 1.dp,
+        horizontalArrangement = Arrangement.spacedBy(1.dp),
     ) {
         full("header") {
             Header(
@@ -229,13 +233,71 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                             )
                         }
                         full("calendar") {
-                            ProfileCalendar(
-                                month = month,
-                                secondsByDay = heat,
-                                onMonthChange = { month = it },
-                                firstLogDay = firstLogDay,
-                                modifier = Modifier.padding(horizontal = PagePad).padding(top = 12.dp, bottom = 24.dp),
-                            )
+                            // iOS floats the month-over-month change over the heatmap:
+                            // "38% up / from last month". Only shown when there is a
+                            // previous month to compare against.
+                            val monthDelta = remember(ui.sessions) {
+                                val zone = java.time.ZoneId.systemDefault()
+                                val byMonth = ui.sessions.groupBy {
+                                    java.time.Instant.ofEpochSecond(it.startedAtSec)
+                                        .atZone(zone).toLocalDate().withDayOfMonth(1)
+                                }.mapValues { (_, list) -> list.sumOf { it.durationSec } }
+                                val thisMonth = java.time.LocalDate.now().withDayOfMonth(1)
+                                val last = byMonth[thisMonth] ?: 0L
+                                val before = byMonth[thisMonth.minusMonths(1)] ?: 0L
+                                if (before > 0 && last > 0) {
+                                    (((last - before) * 100.0) / before).roundToInt()
+                                } else null
+                            }
+                            Box {
+                                ProfileCalendar(
+                                    month = month,
+                                    secondsByDay = heat,
+                                    onMonthChange = { month = it },
+                                    firstLogDay = firstLogDay,
+                                    modifier = Modifier.padding(horizontal = PagePad).padding(top = 12.dp, bottom = 24.dp),
+                                )
+                                val delta = monthDelta
+                                if (delta != null && delta != 0) {
+                                    Row(
+                                        Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(end = PagePad + 4.dp, bottom = 44.dp)
+                                            .shadow(16.dp, RoundedCornerShape(18.dp))
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(LatentColors.Control)
+                                            .border(1.dp, LatentColors.Border, RoundedCornerShape(18.dp))
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
+                                                .background(LatentColors.Accent),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.TrendingUp,
+                                                contentDescription = null,
+                                                tint = LatentColors.OnAccent,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                "${if (delta > 0) "+" else ""}$delta%",
+                                                style = LatentTypography.sansSemibold.copy(fontSize = 20.sp),
+                                                color = LatentColors.Paper,
+                                            )
+                                            Text(
+                                                if (delta > 0) "up from last month" else "down from last month",
+                                                style = LatentTypography.sans.copy(fontSize = 13.sp),
+                                                color = LatentColors.Text2,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

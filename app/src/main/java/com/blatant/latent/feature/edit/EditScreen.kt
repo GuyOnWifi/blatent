@@ -50,6 +50,7 @@ import com.blatant.latent.data.Privacy
 import kotlinx.coroutines.delay
 import com.blatant.latent.data.Session
 import com.blatant.latent.data.SessionRepository
+import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.StatsRepository
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.remote.Supabase
@@ -95,11 +96,20 @@ fun EditScreen(nav: NavHostController, sessionId: String) {
             tag = s?.tag,
             streakWeeks = runCatching { StatsRepository(db).streakWeeks(all) }.getOrDefault(0),
         )
-        if (Supabase.enabled) {
+        // The handle burned into the story comes from the profile row you edit in
+        // Settings — auth metadata still holds the old one (and the email prefix is
+        // not a username at all), which is why a renamed account kept showing the
+        // stale handle here.
+        runCatching {
+            val me = AppDatabase.instance.profileDao().observeAll().first()
+                .firstOrNull { it.id == "me" }
+            me?.handle?.takeIf { it.isNotBlank() }?.let { handle = it }
+        }
+        if (Supabase.enabled && handle.isBlank()) {
             runCatching {
                 val u = Supabase.client.auth.currentUserOrNull()
                 val meta = u?.userMetadata?.get("handle")?.toString()?.trim('"')
-                handle = meta ?: u?.email?.substringBefore('@') ?: handle
+                handle = meta ?: u?.email?.substringBefore('@') ?: "you"
             }
         }
     }
@@ -160,7 +170,30 @@ fun EditScreen(nav: NavHostController, sessionId: String) {
     ) {
         TopBar(
             onClose = { nav.popBackStack() },
-            onDone = { withExport { Sharing.chooser(context, it) } },
+            onDone = {
+                // ✓ means "I'm done with this session": it is saved, tagged, and
+                // pushed to the backend so your friends can see it if you chose
+                // Friends/Group. It used to only export an mp4 and open a share
+                // sheet, which looked like nothing was uploaded at all.
+                scope.launch {
+                    val repo = SessionRepository(AppDatabase.instance)
+                    val saved = repo.get(sessionId)
+                    if (saved != null) {
+                        runCatching { repo.pushDirty() }
+                        android.widget.Toast.makeText(
+                            context,
+                            when (saved.privacy) {
+                                Privacy.Private -> "Saved. Only you can see it."
+                                Privacy.Friends -> "Posted to your friends."
+                                Privacy.Group -> "Posted to your group."
+                            },
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    SocialRepository.shared.poke()
+                    nav.popBackStack()
+                }
+            },
             busy = exportProgress != null,
         )
 

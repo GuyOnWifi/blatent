@@ -56,7 +56,9 @@ fun SessionTile(session: Session, onClick: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
-            .aspectRatio(3f / 4f)
+            // Square, like the iPhone's "every session, saved" wall — the grid is
+            // gapless so a month of work reads as one surface.
+            .aspectRatio(1f)
             .background(warmPlaceholder(session.tag))
             .clickable(onClick = onClick),
     ) {

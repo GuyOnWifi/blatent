@@ -460,6 +460,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 // The lens you're on, named under the flip control: "Front" or "Back".
                 val front by CameraRecorder.front.collectAsStateWithLifecycle()
                 val lensLabel = stringResource(if (front) R.string.record_flip_front else R.string.record_flip_back)
+                // iOS has no "Front"/"Back" caption here — just the flip glyph.
                 Box(contentAlignment = Alignment.Center) {
                     OverlayIcon(
                         icon = Icons.Rounded.Cameraswitch,
@@ -468,15 +469,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                         contentDescription = "Switch camera, ${lensLabel.lowercase()} camera",
                         onClick = { CameraRecorder.flipLens() },
                         enabled = showCamera,
-                    )
-                    Text(
-                        lensLabel,
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .offset(y = 14.dp)
-                            .clearAndSetSemantics {},
-                        style = LatentTypography.mono.copy(fontSize = 10.sp),
-                        color = LatentColors.Paper.copy(alpha = if (showCamera) 0.8f else 0.35f),
                     )
                 }
             }

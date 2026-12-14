@@ -1,0 +1,17 @@
+# Gradle / Android build output
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Compose compiler reports we generate locally
+app/compose-metrics/
+app/build/compose-reports/

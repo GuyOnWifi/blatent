@@ -1,0 +1,8 @@
+com.blatant.latent.baselineprofile-pngs-0 /home/guyonwifi/Coding-Projects/blatant/baselineprofile/build/generated/res/pngs/nonMinifiedRelease
+com.blatant.latent.baselineprofile-updated_navigation_xml-1 /home/guyonwifi/Coding-Projects/blatant/baselineprofile/build/generated/updated_navigation_xml/nonMinifiedRelease
+com.blatant.latent.baselineprofile-packageNonMinifiedReleaseResources-2 /home/guyonwifi/Coding-Projects/blatant/baselineprofile/build/intermediates/incremental/nonMinifiedRelease/packageNonMinifiedReleaseResources/merged.dir
+com.blatant.latent.baselineprofile-packageNonMinifiedReleaseResources-3 /home/guyonwifi/Coding-Projects/blatant/baselineprofile/build/intermediates/incremental/nonMinifiedRelease/packageNonMinifiedReleaseResources/stripped.dir
+com.blatant.latent.baselineprofile-nonMinifiedRelease-4 /home/guyonwifi/Coding-Projects/blatant/baselineprofile/build/intermediates/merged_res/nonMinifiedRelease/mergeNonMinifiedReleaseResources
+com.blatant.latent.baselineprofile-main-5 /home/guyonwifi/Coding-Projects/blatant/baselineprofile/src/main/res
+com.blatant.latent.baselineprofile-nonMinifiedRelease-6 /home/guyonwifi/Coding-Projects/blatant/baselineprofile/src/nonMinifiedRelease/res
+gradleHome-0 /home/guyonwifi/.gradle

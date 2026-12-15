@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        nav?.handleDeepLink(intent)
+        // Same path as a cold start: LatentRoot waits for the graph, then navigates.
+        com.blatant.latent.ui.DeepLinks.submit(intent.dataString)
     }
 }

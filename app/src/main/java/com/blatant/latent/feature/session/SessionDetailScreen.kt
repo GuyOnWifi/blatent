@@ -109,7 +109,7 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
     // Sharing goes through the editor, which builds a story for the session's
     // owner. On someone else's post there is nothing honest to share, so the
     // glyph is absent rather than opening an editor that fabricates a 00:00 story.
-    val myId = Supabase.client.auth.currentUserOrNull()?.id
+    val myId = if (Supabase.enabled) runCatching { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull() else null
     val item = found?.item
     // Ownership must not wait for the network. A row that exists on this phone is
     // yours, and that is a local database read — gating the ⋯ on `item` made the

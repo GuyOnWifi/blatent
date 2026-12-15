@@ -1,6 +1,7 @@
 package com.blatant.latent.feature.friends
 
 import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.data.remote.runCatchingCancellable
 import com.blatant.latent.data.remote.withNetworkTimeout
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
@@ -83,7 +84,7 @@ object FriendsRepository {
     val state: StateFlow<FriendsSnapshot> = _state.asStateFlow()
 
     private val myId: String?
-        get() = runCatching { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull()
+        get() = runCatchingCancellable { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull()
 
     /**
      * The last list we saw for someone else's page, kept in memory so going back
@@ -117,17 +118,17 @@ object FriendsRepository {
         refreshLock.withLock {
             if (owner != me) { _state.value = FriendsSnapshot(); owner = me }
             val old = _state.value
-            val friends = runCatching { rpcList("list_friends") }.getOrNull()
-            val incoming = runCatching { rpcList("list_friend_requests") }.getOrNull()
-            val sent = runCatching { rpcList("list_sent_requests") }.getOrNull()
+            val friends = runCatchingCancellable { rpcList("list_friends") }.getOrNull()
+            val incoming = runCatchingCancellable { rpcList("list_friend_requests") }.getOrNull()
+            val sent = runCatchingCancellable { rpcList("list_sent_requests") }.getOrNull()
             val baseFriends = friends ?: old.friends
             val ids = baseFriends.map { it.id }
             // Both calls are batched over the friend ids. If either fails we keep
             // the last values instead of flashing a row's streak/check away.
             val streaks = if (ids.isEmpty()) emptyMap() else
-                runCatching { fetchStreaks(ids) }.getOrNull()
+                runCatchingCancellable { fetchStreaks(ids) }.getOrNull()
             val logged = if (ids.isEmpty()) emptySet() else
-                runCatching { fetchLoggedToday(ids, baseFriends) }.getOrNull()
+                runCatchingCancellable { fetchLoggedToday(ids, baseFriends) }.getOrNull()
             val oldById = old.friends.associateBy { it.id }
             val enriched = baseFriends.map { p ->
                 val o = oldById[p.id]
@@ -193,7 +194,7 @@ object FriendsRepository {
         return rows.mapNotNull { row ->
             val uid = row.str("owner_id") ?: return@mapNotNull null
             val started = row.str("started_at")?.let {
-                runCatching { OffsetDateTime.parse(it).toInstant() }.getOrNull()
+                runCatchingCancellable { OffsetDateTime.parse(it).toInstant() }.getOrNull()
             } ?: return@mapNotNull null
             val zone = zoneOf(zones[uid] ?: row.str("time_zone"))
             if (started.atZone(zone).toLocalDate() == LocalDate.now(zone)) uid else null
@@ -201,7 +202,7 @@ object FriendsRepository {
     }
 
     private fun zoneOf(name: String?): ZoneId =
-        runCatching {
+        runCatchingCancellable {
             if (name.isNullOrBlank()) ZoneId.systemDefault() else ZoneId.of(name)
         }.getOrDefault(ZoneId.systemDefault())
 
@@ -276,7 +277,7 @@ object FriendsRepository {
 
     private suspend fun act(block: suspend () -> Unit): String? {
         if (!Supabase.enabled || myId == null) return "Sign in first."
-        val failure = runCatching { block() }.exceptionOrNull()
+        val failure = runCatchingCancellable { block() }.exceptionOrNull()
         refresh()
         return failure?.let(::describe)
     }

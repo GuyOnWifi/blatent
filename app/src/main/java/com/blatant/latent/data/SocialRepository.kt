@@ -1,5 +1,7 @@
 package com.blatant.latent.data
 
+import com.blatant.latent.data.remote.runCatchingCancellable
+
 import com.blatant.latent.analytics.Analytics
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.remote.KudosCounts
@@ -158,7 +160,7 @@ class SocialRepository(private val db: AppDatabase) {
      */
     suspend fun hideRemote(sessionId: String) {
         if (!Supabase.enabled || myId == null) return
-        runCatching {
+        runCatchingCancellable {
             Supabase.client.from("sessions").update({
                 set("visibility", "private")
                 set("feed_published_at", kotlinx.serialization.json.JsonNull)
@@ -176,7 +178,7 @@ class SocialRepository(private val db: AppDatabase) {
     private val localChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
 
     private val myId: String?
-        get() = runCatching { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull()
+        get() = runCatchingCancellable { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull()
 
     // ---------------------------------------------------------------- feed
 
@@ -233,7 +235,7 @@ class SocialRepository(private val db: AppDatabase) {
 
         suspend fun load(): FeedItemState {
             val remote = if (Supabase.enabled && myId != null) {
-                runCatching { withNetworkTimeout { fetchOne(sessionId) } }
+                runCatchingCancellable { withNetworkTimeout { fetchOne(sessionId) } }
             } else {
                 Result.success(null)
             }
@@ -267,7 +269,7 @@ class SocialRepository(private val db: AppDatabase) {
     private var cacheOwner: String? = null
 
     /** Null when the server didn't answer, so the feed can say that instead of "no sessions". */
-    private suspend fun fetchFeed(withMedia: Boolean = true): List<FeedItem>? = runCatching {
+    private suspend fun fetchFeed(withMedia: Boolean = true): List<FeedItem>? = runCatchingCancellable {
         val items = withNetworkTimeout {
             Supabase.client.from("sessions")
                 .select(Columns.raw(FEED_COLUMNS)) {
@@ -318,9 +320,9 @@ class SocialRepository(private val db: AppDatabase) {
             // Kudos counts/names only need the session ids, so they run in parallel
             // with the media lookup + signed URL mint instead of after them.
             val kudosJob = async {
-                runCatching { KudosCounts.fetch(pageIds) }.getOrNull()
+                runCatchingCancellable { KudosCounts.fetch(pageIds) }.getOrNull()
             }
-            val rows = runCatching {
+            val rows = runCatchingCancellable {
                 Supabase.client.from("media")
                     .select(Columns.raw("id, session_id, kind, storage_key, thumbnail_key, preview, position")) {
                         filter { isIn("session_id", pageIds) }
@@ -344,7 +346,7 @@ class SocialRepository(private val db: AppDatabase) {
             // Ask the backend for signed R2 URLs for every media row on screen (one
             // batched call per 50 ids). This is the only way clips load: the bucket is
             // private and the link is minted per media id, 15 minutes at a time.
-            val signed = runCatching {
+            val signed = runCatchingCancellable {
                 MediaUrls.signed(chosen.values.flatMap { (video, cover) -> listOfNotNull(video?.str("id"), cover?.str("id")) })
             }.getOrDefault(emptyMap())
             android.util.Log.i("FeedMedia", "rows=${rows.size} chosen=${chosen.size} signed=${signed.size}")
@@ -399,7 +401,7 @@ class SocialRepository(private val db: AppDatabase) {
     /** Your own row, only if it belongs to whoever is signed in (or is device-local). */
     private suspend fun localItem(sessionId: String): FeedItem? {
         val owner = Supabase.currentOwnerId()
-        val row = runCatching { db.sessionDao().byIdFor(sessionId, owner) }.getOrNull() ?: return null
+        val row = runCatchingCancellable { db.sessionDao().byIdFor(sessionId, owner) }.getOrNull() ?: return null
         return FeedItem(
             session = Session(
                 id = row.id,
@@ -417,7 +419,7 @@ class SocialRepository(private val db: AppDatabase) {
             ),
             // Your own post wears your real name when we have the profile cached;
             // "You / @you" was a placeholder leaking into the detail header.
-            author = runCatching {
+            author = runCatchingCancellable {
                 val rows = withContext(Dispatchers.IO) { db.profileDao().observeAll().first() }
                 rows.firstOrNull { it.id == "me" }
             }.getOrNull()?.let { me ->
@@ -503,7 +505,7 @@ class SocialRepository(private val db: AppDatabase) {
         val me = myId ?: return
         kudosLock(sessionId).withLock {
             val intent = sessionId in _myKudos.value
-            runCatching {
+            runCatchingCancellable {
                 if (intent) {
                     Supabase.client.from("kudos").insert(buildJsonObject {
                         put("session_id", sessionId)
@@ -518,7 +520,7 @@ class SocialRepository(private val db: AppDatabase) {
                     }
                 }
             }
-            val has = runCatching {
+            val has = runCatchingCancellable {
                 Supabase.client.from("kudos")
                     .select(Columns.raw("id")) {
                         filter {
@@ -564,7 +566,7 @@ class SocialRepository(private val db: AppDatabase) {
     }
 
     /** Null when the server didn't answer; an empty list is a real "no comments yet". */
-    private suspend fun fetchComments(sessionId: String): List<FeedComment>? = runCatching {
+    private suspend fun fetchComments(sessionId: String): List<FeedComment>? = runCatchingCancellable {
         withNetworkTimeout {
             Supabase.client.from("comments")
                 .select(Columns.raw("id, body, created_at, author_id, author:profiles!author_id(username, avatar_url)")) {
@@ -588,7 +590,7 @@ class SocialRepository(private val db: AppDatabase) {
     suspend fun addComment(sessionId: String, body: String): Boolean {
         if (!Supabase.enabled || body.isBlank()) return false
         val me = myId ?: return false
-        val ok = runCatching {
+        val ok = runCatchingCancellable {
             Supabase.client.from("comments").insert(buildJsonObject {
                 put("session_id", sessionId)
                 put("author_id", me)
@@ -629,7 +631,7 @@ class SocialRepository(private val db: AppDatabase) {
      * and kept warm by heartbeats. A row whose heartbeat went quiet is a phone
      * that died mid-session, so only fresh ones count.
      */
-    private suspend fun fetchLive(): List<LiveNowUser>? = runCatching {
+    private suspend fun fetchLive(): List<LiveNowUser>? = runCatchingCancellable {
         withNetworkTimeout {
             val now = System.currentTimeMillis() / 1000
             Supabase.client.from("presence")
@@ -655,20 +657,20 @@ class SocialRepository(private val db: AppDatabase) {
     /** Tells friends you're locked in. Call when a session starts. */
     suspend fun startPresence(sessionId: String) {
         if (myId == null) return
-        runCatching { Supabase.client.postgrest.rpc("start_presence", buildJsonObject { put("p_session_id", sessionId) }) }
+        runCatchingCancellable { Supabase.client.postgrest.rpc("start_presence", buildJsonObject { put("p_session_id", sessionId) }) }
         localChanges.tryEmit(Unit)
     }
 
     /** Keeps the live row fresh; call every ~30 seconds while recording. */
     suspend fun heartbeatPresence() {
         if (myId == null) return
-        runCatching { Supabase.client.postgrest.rpc("heartbeat_presence") }
+        runCatchingCancellable { Supabase.client.postgrest.rpc("heartbeat_presence") }
     }
 
     /** Takes you off the live strip. Call when a session ends or is thrown away. */
     suspend fun clearPresence() {
         if (myId == null) return
-        runCatching { Supabase.client.postgrest.rpc("clear_presence") }
+        runCatchingCancellable { Supabase.client.postgrest.rpc("clear_presence") }
         localChanges.tryEmit(Unit)
     }
 
@@ -709,7 +711,7 @@ class SocialRepository(private val db: AppDatabase) {
         }
     }
 
-    private suspend fun fetchBoard(weekStartSec: Long): GroupBoard? = runCatching {
+    private suspend fun fetchBoard(weekStartSec: Long): GroupBoard? = runCatchingCancellable {
         val me = myId
         val rows = withNetworkTimeout {
             Supabase.client.from("sessions")
@@ -770,7 +772,7 @@ class SocialRepository(private val db: AppDatabase) {
     /** null when it couldn't be fetched (offline, signed out, a server refusal, a timeout). */
     suspend fun groupMonth(month: java.time.YearMonth): GroupMonth? {
         if (myId == null) return null
-        return runCatching {
+        return runCatchingCancellable {
             withNetworkTimeout {
                 val zone = ZoneId.systemDefault()
                 val from = month.atDay(1).atStartOfDay(zone).toInstant()
@@ -812,7 +814,7 @@ class SocialRepository(private val db: AppDatabase) {
      */
     suspend fun nudge(handle: String): String? {
         if (myId == null) return "Sign in to nudge friends."
-        val failure = runCatching {
+        val failure = runCatchingCancellable {
             val id = Supabase.client.from("profiles")
                 .select(Columns.raw("id")) { filter { eq("username", handle) }; limit(1) }
                 .decodeList<JsonObject>().firstOrNull()?.str("id") ?: return "Couldn't find @$handle."
@@ -878,7 +880,7 @@ class SocialRepository(private val db: AppDatabase) {
         } finally {
             channel?.let { ch ->
                 withContext(NonCancellable) {
-                    runCatching { Supabase.client.realtime.removeChannel(ch) }
+                    runCatchingCancellable { Supabase.client.realtime.removeChannel(ch) }
                 }
             }
         }
@@ -950,7 +952,7 @@ private fun JsonObject.biggestTagLabel(): String? =
  */
 private fun previewPalette(preview: String?): List<Int> {
     if (preview.isNullOrBlank()) return emptyList()
-    val bytes = runCatching {
+    val bytes = runCatchingCancellable {
         android.util.Base64.decode(preview, android.util.Base64.DEFAULT)
     }.getOrNull() ?: return emptyList()
     if (bytes.size < 18) return emptyList()
@@ -976,7 +978,7 @@ private fun JsonObject.epochSec(key: String): Long? {
     p.longOrNull?.let { return if (it > 100_000_000_000L) it / 1000 else it }
     val s = p.contentOrNull ?: return null
     s.toDoubleOrNull()?.let { return it.toLong() }
-    return runCatching { OffsetDateTime.parse(s).toEpochSecond() }.getOrNull()
-        ?: runCatching { Instant.parse(s).epochSecond }.getOrNull()
-        ?: runCatching { OffsetDateTime.parse(s.replace(' ', 'T')).toEpochSecond() }.getOrNull()
+    return runCatchingCancellable { OffsetDateTime.parse(s).toEpochSecond() }.getOrNull()
+        ?: runCatchingCancellable { Instant.parse(s).epochSecond }.getOrNull()
+        ?: runCatchingCancellable { OffsetDateTime.parse(s.replace(' ', 'T')).toEpochSecond() }.getOrNull()
 }

@@ -146,7 +146,7 @@ fun HomeScreen(nav: NavHostController) {
                     onAction = {},
                 )
             }
-            else -> items(feed.items, key = { it.session.id }) { item: FeedItem ->
+            else -> items(feed.items, key = { it.session.id.ifBlank { it.session.id.hashCode().toString() + it.session.startedAtSec } }) { item: FeedItem ->
                 SessionCard(
                     item = item,
                     onOpen = { nav.navigate(Routes.session(item.session.id)) },

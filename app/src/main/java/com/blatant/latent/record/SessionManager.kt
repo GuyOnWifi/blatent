@@ -162,7 +162,8 @@ object SessionManager {
         it.copy(
             running = false,
             leftApp = true,
-            pauseReason = PauseReason.LEFT_APP,
+            // If you paused yourself, keep that reason; leaving only adds the grace clock.
+            pauseReason = it.pauseReason ?: PauseReason.LEFT_APP,
             // keep the first moment you left if you were already paused
             pausedAtSec = it.pausedAtSec ?: nowSec(),
         )

@@ -107,6 +107,10 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE ownerId = :owner AND dirty = 1 ORDER BY startedAtSec DESC")
     suspend fun dirtyRowsFor(owner: String): List<SessionRow>
 
+    /** Clear only the dirty flag — never overwrite newer edits with a stale push snapshot. */
+    @Query("UPDATE sessions SET dirty = 0 WHERE id = :id")
+    suspend fun markClean(id: String)
+
     @Query("SELECT COUNT(*) FROM sessions WHERE ownerId IS NULL")
     fun observeUnownedCount(): kotlinx.coroutines.flow.Flow<Int>
 

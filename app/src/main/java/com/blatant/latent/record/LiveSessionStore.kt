@@ -29,7 +29,7 @@ object LiveSessionStore {
         val c = context ?: return
         val editor = prefs(c).edit()
         if (session == null) {
-            editor.remove(KEY).apply()
+            editor.remove(KEY).commit()
             return
         }
         val fields = listOf(
@@ -46,7 +46,7 @@ object LiveSessionStore {
             session.pauseReason?.name ?: "",
             session.pausedAtSec?.toString() ?: "",
         )
-        editor.putString(KEY, fields.joinToString("|")).apply()
+        editor.putString(KEY, fields.joinToString("|")).commit()
     }
 
     fun clear(context: Context?) {

@@ -15,6 +15,7 @@ import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -112,18 +113,31 @@ class SessionRepository(private val db: AppDatabase) {
      * there is no key or nobody is signed in. Account-less rows are skipped on
      * purpose: the next person to sign in must not inherit them.
      */
+    private val pushMutex = kotlinx.coroutines.sync.Mutex()
+
     suspend fun pushDirty() {
         if (!Supabase.enabled) return
-        val me = Supabase.currentOwnerId() ?: return
-        if (me != pushOwner) {
-            // work_type ids are per account; never reuse another account's
-            workTypes.clear()
-            pushOwner = me
-        }
-        for (row in dao.dirtyRowsFor(me)) {
-            runCatching { push(me, row) }
-                .onSuccess { dao.upsert(row.copy(dirty = false)) }
-                .onFailure { Log.w("SessionRepository", "push ${row.id} failed", it) }
+        // One push at a time: finishAndSave, the launch catch-up and the editor's
+        // debounced save all call this, and overlapping pushes could each mark a
+        // stale snapshot clean and lose a newer caption/privacy edit.
+        pushMutex.withLock {
+            val me = Supabase.currentOwnerId() ?: return
+            if (me != pushOwner) {
+                // work_type ids are per account; never reuse another account's
+                workTypes.clear()
+                pushOwner = me
+            }
+            for (row in dao.dirtyRowsFor(me)) {
+                try {
+                    push(me, row)
+                    // Clear only the flag: never upsert the old snapshot over newer edits.
+                    dao.markClean(row.id)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w("SessionRepository", "push ${row.id} failed", e)
+                }
+            }
         }
     }
 
@@ -168,12 +182,12 @@ class SessionRepository(private val db: AppDatabase) {
             ?: table.insert(buildJsonObject {
                 put("owner_id", me)
                 put("label", label)
-            }) { select(Columns.raw("id")) }.decodeSingle<JsonObject>()["id"]!!.jsonPrimitive.content
+            }) { select(Columns.raw("id")) }.decodeSingle<JsonObject>()["id"]?.jsonPrimitive?.content ?: error("work_type id missing")
         workTypes[label] = id
         return id
     }
 
-    private val workTypes = HashMap<String, String>()
+    private val workTypes = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** Whose id [workTypes] was filled for, so it is never reused across accounts. */
     private var pushOwner: String? = null

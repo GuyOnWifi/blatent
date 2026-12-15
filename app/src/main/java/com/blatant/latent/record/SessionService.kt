@@ -107,10 +107,15 @@ class SessionService : Service() {
         while (scope.isActive) {
             delay((next - SystemClock.elapsedRealtime()).coerceAtLeast(0))
             val now = SystemClock.elapsedRealtime()
-            while (next <= now) {
+            // Catch up after doze/screen-off, but bounded: 8h asleep must not mean
+            // 28,800 ticks + 2,880 pref writes on the main thread in one frame.
+            var caughtUp = 0
+            while (next <= now && caughtUp < 600) {
                 SessionManager.tick()
                 next += 1000
+                caughtUp++
             }
+            if (next <= now) next = now + 1000
             val s = SessionManager.state.value ?: continue
             when {
                 // a timer that reached its goal finishes itself and opens the editor

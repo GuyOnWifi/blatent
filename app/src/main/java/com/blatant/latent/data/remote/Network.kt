@@ -11,3 +11,16 @@ internal suspend fun <T> withNetworkTimeout(
     ms: Long = 10_000L,
     block: suspend () -> T,
 ): T = withTimeout(ms) { block() }
+
+/**
+ * Like [runCatching], but rethrows coroutine cancellation instead of swallowing it.
+ * `runCatching` inside a Flow/LaunchedEffect turns cancellation into a failure
+ * result, so cancelled work keeps running and then writes stale state.
+ */
+inline fun <T> runCatchingCancellable(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+} catch (e: Throwable) {
+    Result.failure(e)
+}

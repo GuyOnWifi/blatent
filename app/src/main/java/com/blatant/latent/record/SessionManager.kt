@@ -68,11 +68,11 @@ data class ActiveSession(
     val capturing: Boolean
         get() = running && cameraOn && !(mode == SessionMode.POMODORO && phase == PomodoroPhase.BREAK)
 
-    /** "Focus · round 2" / "Break · round 2", or null outside pomodoro. */
+    /** "ROUND 2 · FOCUS" / "ROUND 2 · BREAK", or null outside pomodoro — iOS's style. */
     val phaseLabel: String?
         get() = if (mode != SessionMode.POMODORO) null else {
-            val name = if (phase == PomodoroPhase.FOCUS) "Focus" else "Break"
-            "$name · round $phaseRound"
+            val name = if (phase == PomodoroPhase.FOCUS) "FOCUS" else "BREAK"
+            "ROUND $phaseRound · $name"
         }
 }
 

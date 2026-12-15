@@ -352,7 +352,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             SessionClock(
                 text = formatClock(clockSeconds(session, mode, timerSec)),
                 caption = session?.phaseLabel
-                    ?: if (session == null && mode == SessionMode.POMODORO) "Focus · round 1" else null,
+                    ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null,
                 modifier = Modifier.padding(top = 0.dp),
             )
 

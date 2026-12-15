@@ -14,9 +14,20 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+
+      # ubuntu-latest ships the Android SDK + cmdline-tools. The setup-android
+      # action is not used: it tries to install the retired 'tools' package and
+      # crashes. Install only what the build needs (compileSdk 37.1).
+      - name: Install Android SDK platform
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/cmdline-tools/*/bin/sdkmanager | head -1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platforms;android-37.1" "build-tools;37.0.0" "platform-tools"
+
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest --console=plain
+
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4

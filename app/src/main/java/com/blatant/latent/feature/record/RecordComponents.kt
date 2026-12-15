@@ -1,5 +1,9 @@
 package com.blatant.latent.feature.record
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -334,7 +338,20 @@ internal fun PausedCard(
     onResume: () -> Unit,
     onFinish: () -> Unit,
     modifier: Modifier = Modifier,
+    /** When you left the app: the wall-clock second it paused, for the 15-minute countdown. */
+    leftAtSec: Long? = null,
 ) {
+    // iOS counts down the grace window live: "14:50 left to resume" over "before it
+    // automatically ends as a draft". Ticks locally; nothing else recomposes.
+    var left by remember(leftAtSec) { mutableStateOf(leftAtSec?.let { com.blatant.latent.record.LEFT_APP_GRACE_SEC - (System.currentTimeMillis() / 1000 - it) } ?: 0L) }
+    if (leftAtSec != null) {
+        LaunchedEffect(leftAtSec) {
+            while (true) {
+                left = (com.blatant.latent.record.LEFT_APP_GRACE_SEC - (System.currentTimeMillis() / 1000 - leftAtSec)).coerceAtLeast(0)
+                delay(1_000)
+            }
+        }
+    }
     Column(
         modifier
             .widthIn(max = 340.dp)
@@ -352,7 +369,22 @@ internal fun PausedCard(
             style = LatentTypography.sans,
             textAlign = TextAlign.Center,
         )
-        if (footnote != null) {
+        if (leftAtSec != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "%d:%02d left to resume".format(left / 60, left % 60),
+                color = LatentColors.Accent,
+                style = LatentTypography.sansSemibold.copy(fontSize = 15.sp),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "before it automatically ends as a draft",
+                color = LatentColors.Text2,
+                style = LatentTypography.sans.copy(fontSize = 14.sp),
+                textAlign = TextAlign.Center,
+            )
+        } else if (footnote != null) {
             Spacer(Modifier.height(4.dp))
             // Mono's default tracking pushes this one word past the card; tighten it, and if a
             // narrow screen still wraps, balance the lines instead of orphaning "away."

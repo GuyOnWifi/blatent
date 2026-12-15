@@ -514,9 +514,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 PausedCard(
                     title = if (s.pauseReason == PauseReason.LEFT_APP) "You left Latent" else "Paused",
                     clock = formatClock(s.displaySec),
-                    footnote = if (s.pauseReason == PauseReason.LEFT_APP) {
-                        "The clock stopped while you were away."
-                    } else null,
+                    footnote = null,
+                    leftAtSec = if (s.pauseReason == PauseReason.LEFT_APP) s.pausedAtSec else null,
                     onResume = { RecordController.resume(context) },
                     onFinish = { RecordController.finish(context) },
                     modifier = Modifier.padding(24.dp),

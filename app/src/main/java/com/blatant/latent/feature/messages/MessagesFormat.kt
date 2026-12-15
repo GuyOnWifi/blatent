@@ -59,11 +59,12 @@ internal fun chatTime(iso: String?): String {
     val zoned = instant.atZone(ZoneId.systemDefault())
     val today = LocalDate.now(zoned.zone)
     val date = zoned.toLocalDate()
+    // Lowercase am/pm, like the rest of the app (9:50 pm).
     return when {
         date == today -> DateTimeFormatter.ofPattern("h:mm a", Locale.US).format(zoned)
         date.year == today.year -> DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US).format(zoned)
         else -> DateTimeFormatter.ofPattern("MMM d yyyy, h:mm a", Locale.US).format(zoned)
-    }
+    }.lowercase(Locale.US)
 }
 
 internal fun messageText(msg: ChatMessage): String {

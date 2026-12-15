@@ -115,7 +115,10 @@ fun ChatScreen(conversationId: String, nav: NavHostController) {
                         it.senderId.isNotBlank() && it.senderId != myId
                     }?.id
                     if (firstLoad || (newestIncoming != null && newestIncoming != lastSeenIncoming)) {
-                        MessagesRepository.markSeen(conversationId)
+                        MessagesRepository.markSeen(
+                            conversationId,
+                            seenMessageId = list.lastOrNull()?.id ?: newestIncoming,
+                        )
                         lastSeenIncoming = newestIncoming
                     }
                     firstLoad = false

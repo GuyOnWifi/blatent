@@ -31,6 +31,8 @@ data class Conversation(
     val title: String,
     val handle: String? = null,
     val avatarUrl: String? = null,
+    /** Same as `other_id` for DMs; used to resolve a freshly created DM when needed. */
+    val otherId: String? = null,
     val lastBody: String? = null,
     val lastKind: String? = null,
     val lastSenderId: String? = null,
@@ -102,6 +104,14 @@ object MessagesRepository {
     private val lock = Mutex()
     private var owner: String? = null
 
+    /**
+     * Locally remembers the last message id we've seen per conversation so a
+     * list pull can't resurrect an unread dot for a message already opened
+     * (the shared backend's `conversation_seen` is not always reflected in
+     * `list_conversations.unread_count`).
+     */
+    private val seenMessageIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private val myId: String?
         get() = runCatchingCancellable { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull()
 
@@ -111,6 +121,7 @@ object MessagesRepository {
     fun clear() {
         _state.value = MessagesSnapshot()
         owner = null
+        seenMessageIds.clear()
     }
 
     suspend fun refresh() {
@@ -132,7 +143,13 @@ object MessagesRepository {
                 )
                 return@withLock
             }
-            val parsed = rows.mapNotNull { it.toConversation() }
+            val parsed = rows.mapNotNull { it.toConversation() }.map { conv ->
+                val seenId = seenMessageIds[conv.id]
+                if (conv.unreadCount > 0 &&
+                    seenId != null &&
+                    (seenId.isEmpty() || conv.lastMessageId == null || conv.lastMessageId == seenId)
+                ) conv.copy(unreadCount = 0) else conv
+            }
             // Group rows may carry only a group_id; fill in title/member count when
             // the list shape didn't include them. DMs never call this.
             val enriched = parsed.map { conv ->
@@ -213,10 +230,66 @@ object MessagesRepository {
         }
     }
 
+    /**
+     * Starts (or reuses) a direct chat with [recipientId] and sends the first
+     * message through `send_message`. Returns the conversation id to open.
+     */
+    suspend fun sendNew(recipientId: String, body: String): Result<String> {
+        if (!Supabase.enabled) return Result.failure(IllegalStateException("No backend configured."))
+        if (myId == null) return Result.failure(IllegalStateException("Sign in first."))
+        val text = body.trim()
+        if (text.isEmpty()) return Result.failure(IllegalArgumentException("Message is empty."))
+        return try {
+            val result = withNetworkTimeout {
+                Supabase.client.postgrest.rpc("send_message", buildJsonObject {
+                    put("p_recipient_id", recipientId)
+                    put("p_body", text)
+                    put("p_kind", "text")
+                    put("p_media_id", JsonNull)
+                })
+            }
+            val el = runCatchingCancellable { result.decodeAsOrNull<JsonElement>() }.getOrNull()
+            val row = when (el) {
+                is JsonObject -> el
+                is JsonArray -> el.firstOrNull() as? JsonObject
+                else -> null
+            }
+            val returnedId = row?.str("conversation_id")?.takeIf { it.isNotBlank() }
+            refresh()
+            val conversationId = returnedId
+                ?: _state.value.conversations.firstOrNull { it.otherId == recipientId }?.id
+            if (conversationId != null) Result.success(conversationId)
+            else Result.failure(IllegalStateException("Message sent, but no conversation came back."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     /** Marks a conversation read on the server and clears its local unread badge. */
-    suspend fun markSeen(conversationId: String): Result<Unit> {
+    suspend fun markSeen(conversationId: String, seenMessageId: String? = null): Result<Unit> {
         if (!Supabase.enabled || myId == null) return Result.failure(IllegalStateException("Sign in first."))
-        val result = runCatchingCancellable {
+        val current = _state.value
+        val conv = current.conversations.firstOrNull { it.id == conversationId }
+        val newest = seenMessageId ?: conv?.lastMessageId
+        if (!newest.isNullOrBlank()) {
+            seenMessageIds[conversationId] = newest
+        } else if (seenMessageId != null) {
+            seenMessageIds.putIfAbsent(conversationId, "")
+        }
+        // Clear immediately so the dot goes away as soon as the chat opens, even
+        // if the server call is slow or the list pull races it.
+        val updated = current.conversations.map {
+            if (it.id == conversationId && it.unreadCount > 0) it.copy(unreadCount = 0) else it
+        }
+        if (updated != current.conversations) {
+            _state.value = current.copy(
+                conversations = updated,
+                totalUnread = updated.sumOf { it.unreadCount },
+            )
+        }
+        return runCatchingCancellable {
             withNetworkTimeout {
                 Supabase.client.postgrest.rpc("conversation_seen", buildJsonObject {
                     put("p_conversation_id", conversationId)
@@ -224,19 +297,6 @@ object MessagesRepository {
             }
             Unit
         }
-        result.onSuccess {
-            val current = _state.value
-            val updated = current.conversations.map {
-                if (it.id == conversationId && it.unreadCount > 0) it.copy(unreadCount = 0) else it
-            }
-            if (updated != current.conversations) {
-                _state.value = current.copy(
-                    conversations = updated,
-                    totalUnread = updated.sumOf { it.unreadCount },
-                )
-            }
-        }
-        return result
     }
 
     /** Group title and member count for a group conversation; null for a DM. */
@@ -263,41 +323,77 @@ object MessagesRepository {
     private fun JsonElement.toGroupInfo(): GroupInfo? = when (this) {
         is JsonNull -> null
         is JsonObject -> {
-            val title = str("title") ?: str("name") ?: str("group_name") ?: str("display_name")
-            val members = arr("members") ?: arr("participants")
+            val nested = obj("group") ?: obj("conversation") ?: obj("data")
+            val title = str("title") ?: str("name") ?: str("group_title") ?: str("group_name")
+                ?: str("display_name") ?: str("display_title") ?: str("conversation_title")
+                ?: nested?.str("title") ?: nested?.str("name") ?: nested?.str("group_name")
+            val membersEl = memberList() ?: nested?.memberList()
             val count = int("member_count") ?: int("members_count") ?: int("participant_count")
-                ?: members?.size
-            if (title == null && count == null && members == null) {
-                // Maybe a single wrapped group: {group:{...}} or {conversation:{...}}
-                (get("group") as? JsonObject)?.toGroupInfo()
-                    ?: (get("conversation") as? JsonObject)?.toGroupInfo()
+                ?: int("num_members") ?: int("count")
+                ?: nested?.int("member_count") ?: nested?.int("members_count")
+                ?: nested?.int("participant_count") ?: nested?.int("num_members")
+                ?: countMembers(membersEl)
+            if (title == null && count == null && membersEl == null) {
+                if (nested != null && nested !== this) nested.toGroupInfo() else null
             } else GroupInfo(title = title, memberCount = count)
         }
         is JsonArray -> {
             // Could be the list of members, or a one-element list containing the group.
             val first = firstOrNull() as? JsonObject
             if (first != null &&
-                (first.str("title") != null || first.str("name") != null || first.str("member_count") != null)
+                (first.str("title") != null || first.str("name") != null ||
+                    first.str("group_name") != null || first.str("member_count") != null ||
+                    first.obj("group") != null || first.obj("conversation") != null)
             ) first.toGroupInfo() else GroupInfo(memberCount = size)
         }
         else -> null
     }
 
+    /** Members may arrive as an array, a map keyed by user id, or {members:[...]}. */
+    private fun countMembers(el: JsonElement?): Int? = when (el) {
+        is JsonArray -> el.size
+        is JsonObject -> {
+            val nested = el.arr("members") ?: el.arr("participants") ?: el.arr("users") ?: el.arr("items")
+            nested?.size ?: el.int("count") ?: el.int("member_count") ?: el.size
+        }
+        else -> null
+    }
+
+    private fun JsonObject.memberList(): JsonElement? =
+        get("members")?.takeIf { it !is JsonNull }
+            ?: get("participants")?.takeIf { it !is JsonNull }
+            ?: get("member_list")?.takeIf { it !is JsonNull }
+            ?: get("member_ids")?.takeIf { it !is JsonNull }
+            ?: get("user_ids")?.takeIf { it !is JsonNull }
+
     private fun JsonObject.toConversation(): Conversation? {
         val id = str("conversation_id") ?: str("id") ?: str("conversation") ?: return null
-        // Some list shapes nest the newest message under last_message.
+        val group = obj("group") ?: obj("conversation_group")
+        val other = obj("other") ?: obj("other_user")
+        // Some list shapes nest the newest message under last_message (or a 1-row array).
         val last = obj("last_message") ?: obj("last")
-        val otherId = str("other_id") ?: str("other_user_id")
+            ?: (arr("last_message")?.firstOrNull() as? JsonObject)
+        val otherId = str("other_id") ?: str("other_user_id") ?: str("recipient_id")
+            ?: other?.str("id") ?: other?.str("user_id")
         val otherUsername = str("other_username") ?: str("other_handle") ?: str("username")
+            ?: other?.str("username") ?: other?.str("handle")
         val otherDisplay = str("other_display_name") ?: str("other_name") ?: str("display_name")
+            ?: other?.str("display_name") ?: other?.str("name")
         val otherAvatar = str("other_avatar_url") ?: str("avatar_url")
-        val groupId = str("group_id")
-        val groupTitle = str("group_title") ?: str("group_name") ?: str("title") ?: str("name")
+            ?: other?.str("avatar_url")
+        val groupId = str("group_id") ?: group?.str("id") ?: group?.str("group_id")
+        val groupTitle = str("group_title") ?: str("group_name") ?: str("conversation_title")
+            ?: str("display_title") ?: str("title") ?: str("name")
+            ?: group?.str("title") ?: group?.str("name")
         val explicitGroup = bool("is_group") == true
-        val isGroup = explicitGroup || groupId != null || (otherId == null && otherUsername == null)
-        val members = arr("members") ?: arr("participants")
+        val membersEl = memberList() ?: group?.memberList()
+        val isGroup = explicitGroup || groupId != null ||
+            (otherId == null && otherUsername == null && (groupTitle != null || membersEl != null || other == null))
         val memberCount = int("member_count") ?: int("group_member_count") ?: int("members_count")
-            ?: int("participant_count") ?: members?.size
+            ?: int("participant_count") ?: int("num_members")
+            ?: group?.int("member_count") ?: group?.int("members_count")
+            ?: group?.int("participant_count") ?: group?.int("num_members")
+            ?: countMembers(membersEl)
         val body = str("last_body") ?: last?.str("body") ?: str("last_message_body")
         val kind = str("last_kind") ?: last?.str("kind") ?: str("last_message_kind")
         val senderId = str("last_sender_id") ?: last?.str("sender_id")
@@ -319,6 +415,7 @@ object MessagesRepository {
             title = title,
             handle = if (isGroup) null else otherUsername,
             avatarUrl = if (isGroup) null else otherAvatar,
+            otherId = if (isGroup) null else otherId,
             lastBody = body,
             lastKind = kind,
             lastSenderId = senderId,

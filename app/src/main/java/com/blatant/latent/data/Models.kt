@@ -1,5 +1,7 @@
 package com.blatant.latent.data
 
+import kotlinx.serialization.json.put
+
 /** Who may see a session. Chosen per session, never globally. */
 enum class Privacy(val wire: String) {
     Private("private"),
@@ -9,6 +11,46 @@ enum class Privacy(val wire: String) {
     companion object {
         fun fromWire(w: String?): Privacy =
             entries.firstOrNull { it.wire == w } ?: Private
+    }
+}
+
+/**
+ * The track attached to a post: the iOS app's `sessions.post_card.song`. [preview] is a
+ * public ~30 s audio URL; [startSec]/[lengthSec] are the window the poster picked.
+ */
+data class Song(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val preview: String? = null,
+    val artwork: String? = null,
+    val link: String? = null,
+    val startSec: Double = 0.0,
+    val lengthSec: Double = 15.0,
+) {
+    fun toJson(): kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.buildJsonObject {
+        put("id", id); put("title", title); put("artist", artist)
+        put("preview", preview); put("artwork", artwork); put("link", link)
+        put("start", startSec); put("length", lengthSec)
+    }
+
+    companion object {
+        fun fromJson(o: kotlinx.serialization.json.JsonObject?): Song? {
+            o ?: return null
+            fun str(k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content?.takeIf { it.isNotBlank() }
+            fun num(k: String) = str(k)?.toDoubleOrNull()
+            val title = str("title") ?: return null
+            return Song(
+                id = str("id").orEmpty(), title = title, artist = str("artist").orEmpty(),
+                preview = str("preview"), artwork = str("artwork"), link = str("link"),
+                startSec = num("start") ?: 0.0, lengthSec = (num("length") ?: 15.0).coerceAtLeast(1.0),
+            )
+        }
+
+        fun parse(json: String?): Song? = json?.let {
+            runCatching { fromJson(kotlinx.serialization.json.Json.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject) }.getOrNull()
+        }
     }
 }
 
@@ -28,6 +70,8 @@ data class Session(
     val kudosCount: Int = 0,
     val commentCount: Int = 0,
     val sharedAtSec: Long? = null,
+    /** Attached song, pushed as `post_card.song`. */
+    val song: Song? = null,
 )
 
 /** A person on Latent: your streak, your numbers, your grid. */
@@ -85,6 +129,5 @@ data class FeedItem(
      */
     val posterColors: List<Int> = emptyList(),
     /** The track attached to the post (`sessions.post_card.song`), when the author picked one. */
-    val songTitle: String? = null,
-    val songArtist: String? = null,
+    val song: Song? = null,
 )

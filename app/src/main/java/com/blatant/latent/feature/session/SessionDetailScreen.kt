@@ -330,6 +330,9 @@ private fun DetailCard(
             }
             if (playing && source != null) {
                 VideoSurface(source, Modifier.fillMaxSize())
+
+                // the poster's chosen 15 s window, looping alongside the clip
+                SongAudio(item.song)
             }
         },
     )

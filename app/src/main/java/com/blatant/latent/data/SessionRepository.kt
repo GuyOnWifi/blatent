@@ -6,6 +6,7 @@ import com.blatant.latent.data.remote.Supabase
 import android.util.Log
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -153,6 +154,7 @@ class SessionRepository(private val db: AppDatabase) {
                         thumbnailLocalPath = null, thumbnailRemoteUrl = null,
                         kudosCount = 0, commentCount = 0,
                         sharedAtSec = o.epochSec("feed_published_at"),
+                        songJson = (o["song"] as? JsonObject)?.toString(),
                         dirty = false,
                     ))
                     inserted++
@@ -232,22 +234,65 @@ class SessionRepository(private val db: AppDatabase) {
     private suspend fun push(me: String, row: SessionRow) {
         val workTypeId = row.tag?.takeIf { it.isNotBlank() }?.let { workTypeId(me, it) }
         val endSec = row.startedAtSec + row.durationSec
-        Supabase.client.from("sessions").upsert(buildJsonObject {
-            put("id", row.id)
-            put("owner_id", me)
-            put("work_type_id", workTypeId)
-            put("started_at", Instant.ofEpochSecond(row.startedAtSec).toString())
-            put("ended_at", Instant.ofEpochSecond(endSec).toString())
-            put("duration_secs", row.durationSec)
-            put("visibility", row.privacy.wire)
-            // The caption the iPhone shows under a session. Null when you never wrote one.
-            put("note", row.note?.takeIf { it.isNotBlank() })
-            put("capture_mode", if (row.videoLocalPath != null) "timelapse" else null)
-            put("time_zone", ZoneId.systemDefault().id)
-            // private work stays a draft; anything shared lands in friends' feeds
-            put("feed_published_at", if (row.privacy == Privacy.Private) null
-                else Instant.ofEpochSecond(row.sharedAtSec ?: endSec).toString())
-        })
+        val endIso = Instant.ofEpochSecond(endSec).toString()
+        val shared = row.privacy != Privacy.Private
+        val publishedIso = Instant.ofEpochSecond(row.sharedAtSec ?: endSec).toString()
+        // Native order (issue #5): save private first, attach post_card, then publish
+        // with set_session_audience_v3. If the RPCs refuse, fall back to the old upsert
+        // so a post is never lost.
+        val viaRpc = runCatching {
+            Supabase.client.postgrest.rpc("save_session_v5", buildJsonObject {
+                put("p_session_id", row.id)
+                put("p_started_at", Instant.ofEpochSecond(row.startedAtSec).toString())
+                put("p_ended_at", endIso)
+                put("p_duration_secs", row.durationSec)
+                put("p_note", row.note?.takeIf { it.isNotBlank() })
+                put("p_aim", null as String?)
+                put("p_work_type_id", workTypeId)
+                put("p_capture_mode", if (row.videoLocalPath != null) "timelapse" else null)
+                put("p_time_zone", ZoneId.systemDefault().id)
+                put("p_visibility", "private")
+                put("p_friend_ids", kotlinx.serialization.json.JsonArray(emptyList()))
+                put("p_audience_group_ids", kotlinx.serialization.json.JsonArray(emptyList()))
+                put("p_tag_shares", kotlinx.serialization.json.JsonArray(emptyList()))
+                put("p_feed_published_at", null as String?)
+            })
+            // post_card is a blob the native app also writes layout into; only touch it
+            // when we have a song so we never clobber an iOS-authored card.
+            Song.parse(row.songJson)?.let { song ->
+                Supabase.client.from("sessions").update(buildJsonObject {
+                    put("post_card", buildJsonObject { put("song", song.toJson()) })
+                }) { filter { eq("id", row.id); eq("owner_id", me) } }
+            }
+            if (shared) {
+                Supabase.client.postgrest.rpc("set_session_audience_v3", buildJsonObject {
+                    put("p_session_id", row.id)
+                    put("p_visibility", row.privacy.wire)
+                    put("p_friend_ids", kotlinx.serialization.json.JsonArray(emptyList()))
+                    put("p_audience_group_ids", kotlinx.serialization.json.JsonArray(emptyList()))
+                    put("p_feed_published_at", publishedIso)
+                    put("p_touch_feed_published_at", true)
+                })
+            }
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            Log.w("SessionRepository", "native save RPCs failed for ${row.id}, falling back", it)
+        }.isSuccess
+        if (!viaRpc) {
+            Supabase.client.from("sessions").upsert(buildJsonObject {
+                put("id", row.id)
+                put("owner_id", me)
+                put("work_type_id", workTypeId)
+                put("started_at", Instant.ofEpochSecond(row.startedAtSec).toString())
+                put("ended_at", endIso)
+                put("duration_secs", row.durationSec)
+                put("visibility", row.privacy.wire)
+                put("note", row.note?.takeIf { it.isNotBlank() })
+                put("capture_mode", if (row.videoLocalPath != null) "timelapse" else null)
+                put("time_zone", ZoneId.systemDefault().id)
+                put("feed_published_at", if (shared) publishedIso else null)
+            })
+        }
         Supabase.client.from("session_tags").delete { filter { eq("session_id", row.id) } }
         row.tag?.takeIf { it.isNotBlank() }?.let { label ->
             Supabase.client.from("session_tags").insert(buildJsonObject {
@@ -305,6 +350,7 @@ class SessionRepository(private val db: AppDatabase) {
         kudosCount = kudosCount,
         commentCount = commentCount,
         sharedAtSec = sharedAtSec,
+        song = Song.parse(songJson),
     )
 
     private fun Session.toRow(ownerId: String?, dirty: Boolean) = SessionRow(
@@ -313,6 +359,7 @@ class SessionRepository(private val db: AppDatabase) {
         startedAtSec = startedAtSec,
         durationSec = durationSec,
         tag = tag,
+        note = note,
         privacy = privacy,
         videoLocalPath = videoLocalPath,
         videoRemoteUrl = videoRemoteUrl,
@@ -321,6 +368,7 @@ class SessionRepository(private val db: AppDatabase) {
         kudosCount = kudosCount,
         commentCount = commentCount,
         sharedAtSec = sharedAtSec,
+        songJson = song?.toJson()?.toString(),
         dirty = dirty,
     )
 
@@ -329,7 +377,7 @@ class SessionRepository(private val db: AppDatabase) {
         private const val HISTORY_PAGE = 500L
         private const val HISTORY_COLUMNS =
             "id, owner_id, started_at, duration_secs, visibility, feed_published_at, note, " +
-                "work_type:work_types(label), session_tags(label, seconds, sort_order)"
+                "song:post_card->song, work_type:work_types(label), session_tags(label, seconds, sort_order)"
         /** Launch, sign-in and the profile all call syncOwnHistory; one at a time. */
         private val syncMutex = kotlinx.coroutines.sync.Mutex()
     }

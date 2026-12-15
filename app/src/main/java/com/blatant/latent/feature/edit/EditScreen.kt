@@ -360,6 +360,8 @@ private fun SessionDetails(
     var note by remember(sessionId) { mutableStateOf("") }
     var tag by remember(sessionId) { mutableStateOf<String?>(null) }
     var privacy by remember(sessionId) { mutableStateOf(Privacy.Private) }
+    var song by remember(sessionId) { mutableStateOf<com.blatant.latent.data.Song?>(null) }
+    var pickingSong by remember(sessionId) { mutableStateOf(false) }
     var ready by remember(sessionId) { mutableStateOf(false) }
 
     LaunchedEffect(initial) {
@@ -368,12 +370,13 @@ private fun SessionDetails(
             note = s.note.orEmpty()
             tag = s.tag
             privacy = s.privacy
+            song = s.song
             ready = true
         }
     }
 
     // Debounced write: typing must not enqueue a database write per keystroke.
-    LaunchedEffect(note, tag, privacy, ready) {
+    LaunchedEffect(note, tag, privacy, song, ready) {
         if (!ready) return@LaunchedEffect
         onDraft(note, tag, privacy)
         delay(400)
@@ -383,6 +386,7 @@ private fun SessionDetails(
                 note = note.trim().ifBlank { null },
                 tag = tag,
                 privacy = privacy,
+                song = song,
             ),
         )
         // Changing privacy or a caption marks the row dirty; nothing else would
@@ -432,6 +436,19 @@ private fun SessionDetails(
             }
         }
         Spacer(Modifier.height(8.dp))
+        Text(
+            song?.let { "♪ ${it.artist} · ${it.title}" } ?: "♪ Add a song",
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (song != null) LatentColors.Accent else LatentColors.Control)
+                .clickable { pickingSong = true }
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
+            color = if (song != null) LatentColors.OnAccent else LatentColors.Text2,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Privacy.entries.forEach { p ->
                 val label = when (p) {
@@ -451,5 +468,12 @@ private fun SessionDetails(
                 )
             }
         }
+    }
+    if (pickingSong) {
+        SongPickerSheet(
+            current = song,
+            onPick = { song = it; pickingSong = false },
+            onDismiss = { pickingSong = false },
+        )
     }
 }

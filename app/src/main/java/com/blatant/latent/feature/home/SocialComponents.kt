@@ -398,7 +398,7 @@ fun SessionCard(
                     )
                 }
                 // The track attached to this post, only when the author picked one.
-                val song = listOfNotNull(item.songArtist, item.songTitle).joinToString(" · ")
+                val song = listOfNotNull(item.song?.artist?.takeIf(String::isNotBlank), item.song?.title).joinToString(" · ")
                 if (song.isNotBlank()) {
                     Text(
                         "♪ $song",

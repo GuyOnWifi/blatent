@@ -3,6 +3,7 @@ package com.blatant.latent.data.remote
 import com.blatant.latent.BuildConfig
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
@@ -142,24 +143,93 @@ object MediaUploads {
                         .decodeList<JsonObject>()
                 }.getOrDefault(emptyList()).mapNotNull { it["storage_key"]?.jsonPrimitive?.contentOrNullSafe() }
                 if (storageKey !in existing) {
-                    Supabase.client.from("media").insert(buildJsonObject {
-                        put("session_id", sessionId)
-                        put("owner_id", owner)
-                        put("kind", "timelapse")
-                        put("storage_key", storageKey)
-                        put("thumbnail_key", thumbKey)
-                        put("duration_secs", durationSec)
-                        put("bytes", video.length())
-                        put("width", 1080)
-                        put("height", 1920)
-                        put("position", 0)
-                    })
+                    val (w, h) = videoSize(video)
+                    val dur = videoDurationSec(video) ?: durationSec.toDouble()
+                    val nativeId = runCatching {
+                        Supabase.client.postgrest.rpc("create_media", buildJsonObject {
+                            put("p_session_id", sessionId)
+                            put("p_kind", "timelapse")
+                            put("p_storage_key", storageKey)
+                            put("p_thumbnail_key", thumbKey)
+                            put("p_bytes", video.length())
+                            put("p_width", w)
+                            put("p_height", h)
+                            put("p_duration_secs", dur)
+                            put("p_position", null as Int?)
+                            put("p_focus_x", null as Double?)
+                            put("p_focus_y", null as Double?)
+                            put("p_focus_zoom", null as Double?)
+                        }).data.trim().trim('"').takeIf { it.length > 8 }
+                    }.onFailure { android.util.Log.w("MediaUploads", "create_media failed, inserting directly", it) }
+                        .getOrNull()
+                    if (nativeId == null) {
+                        Supabase.client.from("media").insert(buildJsonObject {
+                            put("session_id", sessionId)
+                            put("owner_id", owner)
+                            put("kind", "timelapse")
+                            put("storage_key", storageKey)
+                            put("thumbnail_key", thumbKey)
+                            put("duration_secs", durationSec)
+                            put("bytes", video.length())
+                            put("width", w)
+                            put("height", h)
+                            put("position", 0)
+                        })
+                    } else if (thumb != null && thumbKey != null) {
+                        // iOS then stores a 19-byte colour preview (header + 6 RGB) for blur-up.
+                        palettePreview(thumb)?.let { preview ->
+                            runCatching {
+                                Supabase.client.from("media").update(buildJsonObject { put("preview", preview) }) {
+                                    filter { eq("id", nativeId); eq("thumbnail_key", thumbKey) }
+                                }
+                            }
+                        }
+                    }
                 }
                 android.util.Log.i("MediaUploads", "uploaded clip for session $sessionId")
                 true
             }.onFailure { android.util.Log.w("MediaUploads", "upload failed for $sessionId", it) }.getOrDefault(false)
           }
         }
+
+    private fun videoSize(f: File): Pair<Int, Int> = runCatching {
+        val r = android.media.MediaMetadataRetriever()
+        try {
+            r.setDataSource(f.absolutePath)
+            var w = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toInt() ?: 0
+            var h = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toInt() ?: 0
+            val rot = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rot == 90 || rot == 270) { val t = w; w = h; h = t }
+            if (w > 0 && h > 0) w to h else 1080 to 1920
+        } finally { r.release() }
+    }.getOrDefault(1080 to 1920)
+
+    private fun videoDurationSec(f: File): Double? = runCatching {
+        val r = android.media.MediaMetadataRetriever()
+        try {
+            r.setDataSource(f.absolutePath)
+            r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()?.div(1000.0)
+        } finally { r.release() }
+    }.getOrNull()
+
+    /**
+     * `media.preview`: base64 of 1 header byte + 6 RGB triples (19 bytes) sampled from
+     * the poster as a 3x2 grid — the format the feed already decodes into poster colours.
+     */
+    private fun palettePreview(jpg: File): String? = runCatching {
+        val bmp = android.graphics.BitmapFactory.decodeFile(jpg.absolutePath) ?: return null
+        val small = android.graphics.Bitmap.createScaledBitmap(bmp, 3, 2, true)
+        val out = ByteArray(19)
+        out[0] = 0
+        var i = 1
+        for (y in 0 until 2) for (x in 0 until 3) {
+            val c = small.getPixel(x, y)
+            out[i++] = ((c shr 16) and 0xFF).toByte()
+            out[i++] = ((c shr 8) and 0xFF).toByte()
+            out[i++] = (c and 0xFF).toByte()
+        }
+        android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP)
+    }.getOrNull()
 
     /** Null for a missing key, a JSON null, or a non-scalar value. */
     private fun optString(o: kotlinx.serialization.json.JsonObject, key: String): String? =

@@ -61,6 +61,8 @@ data class SessionRow(
     val kudosCount: Int,
     val commentCount: Int,
     val sharedAtSec: Long?,
+    /** `post_card.song` as JSON (see [com.blatant.latent.data.Song]); null = no song. */
+    val songJson: String? = null,
     /** true while the cloud copy is missing or stale */
     val dirty: Boolean = true,
 )
@@ -133,6 +135,10 @@ interface SessionDao {
     suspend fun cloudOnlyFor(owner: String, limit: Int): List<SessionRow>
 
     /** Touches only the signed-URL columns, so a concurrent edit is never overwritten. */
+    /** Song edits only touch the song and mark the row for push. */
+    @Query("UPDATE sessions SET songJson = :song, dirty = 1 WHERE id = :id")
+    suspend fun setSong(id: String, song: String?)
+
     @Query("UPDATE sessions SET videoRemoteUrl = :video, thumbnailRemoteUrl = :thumb WHERE id = :id")
     suspend fun setRemoteUrls(id: String, video: String?, thumb: String?)
 }
@@ -164,7 +170,7 @@ interface ProfileDao {
 
 @Database(
     entities = [SessionRow::class, ProfileRow::class],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -206,9 +212,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v4 adds [SessionRow.songJson] for the attached song. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN songJson TEXT")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "latent.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

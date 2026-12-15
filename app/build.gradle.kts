@@ -157,6 +157,8 @@ dependencies {
 
     // Timelapse playback in session detail / editor
     implementation("androidx.media3:media3-exoplayer:1.11.1")
+    // PlayerView: RESIZE_MODE_ZOOM crops a 9:16 clip into the card instead of stretching it.
+    implementation("androidx.media3:media3-ui:1.11.1")
 
     // Dispatchers.Main + lifecycle-aware scopes. 1.11.0 is also the version the
     // Compose/lifecycle artifacts resolve to; declaring it keeps one copy.

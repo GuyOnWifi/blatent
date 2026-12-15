@@ -59,6 +59,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTagPalette
 import com.blatant.latent.core.LatentTypography
@@ -433,8 +435,21 @@ fun SessionCard(
         ) {
             val thumb: Any? = s.thumbnailRemoteUrl ?: localThumb
             if (thumb != null) {
+                // Stable cache key: the signed URL's query changes every 10 minutes,
+                // so keying on the URL made Coil re-download every poster on every
+                // refresh. Same clip → same key → disk cache hit, instant poster.
+                val cacheKey = "thumb-" + s.id
+                val ctx = coil3.compose.LocalPlatformContext.current
+                val req = remember(thumb, cacheKey) {
+                    ImageRequest.Builder(ctx)
+                        .data(thumb)
+                        .memoryCacheKey(cacheKey)
+                        .diskCacheKey(cacheKey)
+                        .crossfade(true)
+                        .build()
+                }
                 AsyncImage(
-                    model = thumb,
+                    model = req,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

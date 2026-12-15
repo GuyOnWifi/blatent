@@ -330,12 +330,23 @@ private fun DetailCard(
     )
 }
 
-/** A bare ExoPlayer on a TextureView, looping. Released when it leaves the screen. */
+/**
+ * Player for the clip. A raw TextureView stretched a 9:16 clip into the 4:5 card;
+ * PlayerView with RESIZE_MODE_ZOOM fills the card by cropping, never distorting —
+ * the way the iPhone shows a session.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun VideoSurface(uri: Uri, modifier: Modifier) {
     val context = LocalContext.current
     val player = remember(uri) {
-        ExoPlayer.Builder(context).build().apply {
+        // Start sooner: wait for a quarter second of buffer instead of the
+        // default full second before the first frame.
+        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            // min, max, buffer-for-playback, buffer-after-rebuffer (ms)
+            .setBufferDurationsMs(1_000, 15_000, 250, 250)
+            .build()
+        ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
             setMediaItem(MediaItem.fromUri(uri))
             repeatMode = Player.REPEAT_MODE_ALL
             playWhenReady = true
@@ -344,7 +355,14 @@ private fun VideoSurface(uri: Uri, modifier: Modifier) {
     }
     DisposableEffect(player) { onDispose { player.release() } }
     AndroidView(
-        factory = { ctx -> TextureView(ctx).also(player::setVideoTextureView) },
+        factory = { ctx ->
+            androidx.media3.ui.PlayerView(ctx).apply {
+                useController = false
+                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                this.player = player
+            }
+        },
+        update = { it.player = player },
         modifier = modifier,
     )
 }

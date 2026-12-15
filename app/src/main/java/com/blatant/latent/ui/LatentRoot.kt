@@ -277,7 +277,7 @@ private fun LatentBottomBar(nav: NavHostController, overCamera: Boolean = false)
         // fresh Home entry as the root of the stack.
         val homeOnStack = nav.currentBackStack.value.any { it.destination.route == Routes.HOME }
         if (target == Routes.HOME) {
-            if (!nav.popBackStack(Routes.HOME, inclusive = false)) {
+            if (!nav.popBackStack(Routes.HOME, inclusive = false, saveState = true)) {
                 nav.navigate(Routes.HOME) {
                     popUpTo(nav.graph.id) { inclusive = true }
                     launchSingleTop = true

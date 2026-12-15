@@ -308,7 +308,8 @@ private fun DetailCard(
 
     SessionCard(
         item = item,
-        onOpen = if (source != null && !playing) ({ playing = true }) else null,
+        // Tap toggles: start the clip, tap again to stop back to the poster.
+        onOpen = if (source != null) ({ playing = !playing }) else null,
         onComments = onComments,
         fullBleed = true,
         posterOverlay = {

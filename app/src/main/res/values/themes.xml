@@ -1,10 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Ink window so there is no white flash before Compose draws. -->
+    <!--
+        Ink window so there is no white flash before Compose draws. Dark-only app,
+        so every system bar attribute is pinned to the dark state (light icons):
+        windowLightStatusBar / windowLightNavigationBar are API 23 / 27 and are
+        ignored by older platforms; the splash/game-window attributes are API 31.
+    -->
     <style name="Theme.Latent" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/ink</item>
         <item name="android:colorBackground">@color/ink</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:windowSplashScreenBackground">@color/ink</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
     </style>
 </resources>

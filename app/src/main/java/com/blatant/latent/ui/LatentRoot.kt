@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -57,7 +58,6 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.feature.auth.AuthSheetHost
 import com.blatant.latent.feature.edit.EditScreen
@@ -70,6 +70,7 @@ import com.blatant.latent.feature.record.RecordScreen
 import com.blatant.latent.feature.session.SessionDetailScreen
 import com.blatant.latent.feature.settings.SettingsScreen
 import com.blatant.latent.feature.welcome.OnboardingScreen
+import androidx.activity.compose.BackHandler
 import androidx.navigation.navDeepLink
 
 object Routes {
@@ -95,8 +96,7 @@ object Routes {
 }
 
 @Composable
-fun LatentRoot() {
-    val nav = rememberNavController()
+fun LatentRoot(nav: NavHostController) {
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
     AuthSheetHost()
@@ -147,6 +147,14 @@ fun LatentRoot() {
 
     val showBar = route == null ||
         route == Routes.HOME || route == Routes.RECORD || route == Routes.PROFILE
+
+    // System back on a pushed page with an empty stack underneath: go Home rather
+    // than closing the app over the page. (Root tabs keep the normal exit.)
+    val rootRoute = route == null || route == Routes.HOME || route == Routes.RECORD ||
+        route == Routes.PROFILE || route == Routes.WELCOME
+    BackHandler(enabled = route != null && !rootRoute && nav.previousBackStackEntry == null) {
+        nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
+    }
 
     Scaffold(
         containerColor = LatentColors.Ink,
@@ -273,10 +281,14 @@ private fun LatentBottomBar(nav: NavHostController, overCamera: Boolean = false)
             .background(if (overCamera) Color.Transparent else LatentColors.Ink)
             .navigationBarsPadding()
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
+        // Stay a phone-sized pill; on tablets and unfolded foldables it centers
+        // instead of stretching edge to edge.
         Row(
             Modifier
                 .fillMaxWidth()
+                .widthIn(max = 420.dp)
                 .height(60.dp)
                 .clip(RoundedCornerShape(30.dp))
                 .background(LatentColors.Surface)

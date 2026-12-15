@@ -43,6 +43,7 @@ class SessionService : Service() {
     private var ticker: Job? = null
     private var inForeground = false
     private var finishing = false
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val appLifecycle = object : DefaultLifecycleObserver {
         override fun onStop(owner: LifecycleOwner) {
@@ -146,12 +147,33 @@ class SessionService : Service() {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
             inForeground = true
         }
+        acquireWakeLock()
+    }
+
+    /**
+     * Keep the CPU up with the screen off so tickLoop stays on the honest clock
+     * (and the 15-minute "you left" grace still fires) instead of resuming late
+     * after Doze. Released in shutDown/onDestroy; the system releases it if we die.
+     */
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "latent:session").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
     }
 
     private fun shutDown() {
         if (finishing) return // let the save finish; we'll come back here after
         ticker?.cancel()
         ticker = null
+        releaseWakeLock()
         if (inForeground) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             inForeground = false
@@ -168,6 +190,7 @@ class SessionService : Service() {
     override fun onDestroy() {
         ProcessLifecycleOwner.get().lifecycle.removeObserver(appLifecycle)
         ticker?.cancel()
+        releaseWakeLock()
         scope.cancel()
         super.onDestroy()
     }

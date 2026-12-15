@@ -62,6 +62,8 @@
     <string name="invite_friend_n_of">Invite friend %1$d of %2$d</string>
     <string name="invite_n_of_sent">%1$d of %2$d sent</string>
     <string name="invite_n_of_friends">%1$d of %2$d friends</string>
+    <!-- Android-only: the canonical iPhone copy has no "all used" line. -->
+    <string name="invite_all_sent">All %1$d invites sent</string>
 
     <!-- Record -->
     <string name="record_flip_front">Front</string>

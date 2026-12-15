@@ -1,14 +1,20 @@
 package com.blatant.latent
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.remember
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.rememberNavController
 import com.blatant.latent.core.LatentTheme
 import com.blatant.latent.ui.LatentRoot
 
 class MainActivity : ComponentActivity() {
+    private var nav: NavHostController? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Ink canvas everywhere: light status/nav icons regardless of system theme.
         enableEdgeToEdge(
@@ -16,18 +22,21 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
-        com.blatant.latent.ui.DeepLinks.submit(intent?.dataString)
         setContent {
             LatentTheme {
-                LatentRoot()
+                val controller = rememberNavController()
+                // Captured once for onNewIntent; the same instance the NavHost uses.
+                remember(controller) { nav = controller }
+                LatentRoot(controller)
             }
         }
     }
 
-    /** A notification tap while we're already running: the graph never sees it. */
-    override fun onNewIntent(intent: android.content.Intent) {
+    // singleTop: a link that arrives while the app is alive lands on this instance
+    // instead of stacking a second MainActivity with its own NavHost.
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        com.blatant.latent.ui.DeepLinks.submit(intent.dataString)
+        nav?.handleDeepLink(intent)
     }
 }

@@ -292,29 +292,56 @@ class SocialRepository(private val db: AppDatabase) {
         if (items.isEmpty()) return items
         val rows = runCatching {
             Supabase.client.from("media")
-                .select(Columns.raw("session_id, kind, storage_key, thumbnail_key, preview")) { limit(500) }
+                .select(Columns.raw("id, session_id, kind, storage_key, thumbnail_key, preview, position")) { limit(500) }
                 .decodeList<JsonObject>()
         }.getOrDefault(emptyList())
+        // A session can hold a timelapse plus image slides ordered by `position`.
+        // The clip is the timelapse row; the cover is the first image, or the
+        // timelapse's own poster when there is no image. Picking row 0 blindly
+        // dropped the video for any session whose first row was an image.
+        val bySession = rows.groupBy { it.str("session_id").orEmpty() }
+        val chosen = items.associate { item ->
+            val media = bySession[item.session.id].orEmpty()
+            val video = media.filter { it.str("kind") == "timelapse" }
+                .minByOrNull { it.long("position") ?: Long.MAX_VALUE }
+            val cover = media.filter { it.str("kind") == "image" }
+                .minByOrNull { it.long("position") ?: Long.MAX_VALUE }
+            item.session.id to (video to cover)
+        }
+        // Ask the backend for signed R2 URLs for every media row on screen (one
+        // batched call). This is the only way clips load: the bucket is private and
+        // the link is minted per media id, 15 minutes at a time.
+        val signed = runCatching {
+            MediaUrls.signed(chosen.values.flatMap { (video, cover) -> listOfNotNull(video?.str("id"), cover?.str("id")) })
+        }.getOrDefault(emptyMap())
+        // Fallback for objects uploaded somewhere else by older builds (a
+        // "remote" pointer key) — resolved from the key itself, no probing needed.
         val urls = coroutineScope {
-            rows.flatMap { listOfNotNull(it.str("storage_key"), it.str("thumbnail_key")) }
-                .distinct()
-                .map { key -> async { key to MediaUrls.resolve(key) } }
-                .awaitAll()
-                .toMap()
+            chosen.values.flatMap { (video, cover) ->
+                listOfNotNull(video, cover).flatMap { row ->
+                    listOfNotNull(row.str("storage_key"), row.str("thumbnail_key"))
+                }.filter { MediaUrls.remoteTarget(it) != null }
+            }.distinct().map { key -> async { key to MediaUrls.resolve(key) } }.awaitAll().toMap()
         }
         // One bounded query for who gave kudos on the cards on screen. This is what
         // the feed used to embed per card; on its own it costs ~70 ms.
         val names = runCatching { kudosNames(items.map { it.session.id }) }
             .getOrDefault(emptyMap())
         return items.map { item ->
-            val row = rows.firstOrNull { it.str("session_id") == item.session.id } ?: return@map item
-            val videoKey = if (row.str("kind") == "timelapse") row.str("storage_key") else null
+            val (video, cover) = chosen[item.session.id] ?: return@map item
+            if (video == null && cover == null) return@map item
+            val videoSigned = video?.str("id")?.let { signed[it] }
+            val coverSigned = cover?.str("id")?.let { signed[it] }
+            val posterKey = cover?.str("thumbnail_key") ?: video?.str("thumbnail_key")
             item.copy(
                 session = item.session.copy(
-                    videoRemoteUrl = videoKey?.let { urls[it] },
-                    thumbnailRemoteUrl = row.str("thumbnail_key")?.let { urls[it] },
+                    videoRemoteUrl = videoSigned?.playback ?: video?.str("storage_key")?.let { urls[it] },
+                    thumbnailRemoteUrl = coverSigned?.thumbnail
+                        ?: videoSigned?.thumbnail
+                        ?: posterKey?.let { urls[it] }
+                        ?: cover?.str("storage_key")?.let { urls[it] },
                 ),
-                posterColors = previewPalette(row.str("preview")),
+                posterColors = previewPalette((cover ?: video)?.str("preview")),
                 // first names, the way the card says "Kudos from Shlok and 7 others"
                 // (a non-friend's profile is hidden by RLS, so they're simply not named)
                 kudosUsers = names[item.session.id].orEmpty(),

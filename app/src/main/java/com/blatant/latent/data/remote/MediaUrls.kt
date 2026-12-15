@@ -1,13 +1,26 @@
 package com.blatant.latent.data.remote
 
+import com.blatant.latent.BuildConfig
+import io.github.jan.supabase.auth.auth
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Session clips and their posters live in an object store whose bucket name the
@@ -15,46 +28,116 @@ import java.util.concurrent.atomic.AtomicLong
  * found it (Supabase storage hides it, Firebase's public path 404s). So we ask
  * the plausible homes in order — Firebase Storage first, then Supabase storage
  * buckets, public then authenticated — and keep the first that answers 200.
+ * The winner is memoised per key, so the chain runs once per object per launch.
  *
- * Two things keep this off the critical path. The winner is memoised per key, and
- * once a whole chain misses we stop asking for a while: a feed of twenty clips
- * with an unreachable store would otherwise cost three hundred failing requests
- * on every refresh. One miss = one chain per [COOLDOWN_MS], which is what makes
- * the gradient poster fall back instantly instead of after a stutter.
+ * A key of the shape `<owner_uuid>/remote/<base64url>` is a pointer we wrote
+ * ourselves: the media table's CHECK only accepts keys under the owner's folder,
+ * so an absolute URL can't sit there directly. Those decode straight to the URL
+ * the clip was actually uploaded to (see [MediaUploads]) and skip the probes.
  */
 object MediaUrls {
 
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .callTimeout(15, TimeUnit.SECONDS)
+        .build()
     private val cache = ConcurrentHashMap<String, String?>()
     private val locks = ConcurrentHashMap<String, Mutex>()
-
-    /** Epoch ms before which we won't probe again after a full-chain miss. */
-    private val quietUntil = AtomicLong(0)
-
-    private const val COOLDOWN_MS = 10 * 60 * 1000L
 
     /** Bucket names worth trying, most-likely first. */
     private val buckets = listOf(
         "clips", "videos", "media", "timelapses", "user-media", "session-clips", "avatars",
     )
 
+    private const val REMOTE_SEGMENT = "remote"
+
+    /** The storage_key for a clip we uploaded elsewhere, shaped to pass the media CHECK. */
+    fun remoteKey(ownerId: String, url: String): String {
+        val b64 = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(url.toByteArray(Charsets.UTF_8))
+        return "$ownerId/$REMOTE_SEGMENT/$b64"
+    }
+
+    /** The absolute URL a [remoteKey] points at, or null for a normal storage key. */
+    fun remoteTarget(key: String): String? {
+        val parts = key.split('/')
+        if (parts.size != 3 || parts[1] != REMOTE_SEGMENT) return null
+        val raw = parts[2]
+        val padded = raw + "=".repeat((4 - raw.length % 4) % 4)
+        val url = runCatching {
+            String(Base64.getUrlDecoder().decode(padded), Charsets.UTF_8)
+        }.getOrNull() ?: return null
+        return url.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+    }
+
+    /** Signed URLs for one media row: the clip (or image) and its poster. */
+    data class Signed(val playback: String?, val thumbnail: String?)
+
+    private val signedCache = ConcurrentHashMap<String, Pair<Long, Signed>>()
+    private const val SIGNED_TTL_MS = 10 * 60 * 1000L  // links live 15 min; refresh at 10
+
+    /**
+     * Asks the backend's `media-playback-url` edge function for signed R2 URLs.
+     *
+     * This is the real source of every clip: the browser-facing storage is Cloudflare
+     * R2 (bucket `latent-media`, private), and the edge function mints 15-minute
+     * presigned GETs for the media ids the feed already carries. The old
+     * bucket-guessing chain could never have found it — the bucket is private and
+     * the URL only exists after this signed call.
+     */
+    suspend fun signed(mediaIds: Collection<String>): Map<String, Signed> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val out = HashMap<String, Signed>()
+        val missing = ArrayList<String>()
+        for (id in mediaIds.distinct().filter { it.isNotBlank() }) {
+            val hit = signedCache[id]
+            if (hit != null && now - hit.first < SIGNED_TTL_MS) out[id] = hit.second else missing += id
+        }
+        if (missing.isEmpty()) return@withContext out
+        val token = runCatching { Supabase.client.auth.currentSessionOrNull()?.accessToken }.getOrNull()
+            ?: return@withContext out
+        val body = buildString {
+            append("{\"media_ids\":[")
+            append(missing.joinToString(",") { "\"" + it.replace("\"", "") + "\"" })
+            append("]}")
+        }.toRequestBody("application/json".toMediaType())
+        val request = Request.Builder()
+            .url(BuildConfig.SUPABASE_URL.trimEnd('/') + "/functions/v1/media-playback-url")
+            .header("apikey", BuildConfig.SUPABASE_ANON_KEY)
+            .header("Authorization", "Bearer " + token)
+            .post(body)
+            .build()
+        val parsed = runCatching {
+            client.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val text = resp.body?.string().orEmpty()
+                val items = Json.parseToJsonElement(text).jsonObject["items"] as? JsonArray
+                    ?: return@use null
+                items.mapNotNull { el ->
+                    val o = el.jsonObject
+                    val id = (o["media_id"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+                    id to Signed(
+                        playback = (o["playback_url"] as? JsonPrimitive)?.contentOrNull,
+                        thumbnail = (o["thumbnail_url"] as? JsonPrimitive)?.contentOrNull,
+                    )
+                }
+            }
+        }.getOrNull().orEmpty()
+        val stamp = System.currentTimeMillis()
+        for ((id, urls) in parsed) {
+            signedCache[id] = stamp to urls
+            out[id] = urls
+        }
+        out
+    }
+
     /** The URL that serves [key], or null while no home answers. */
     suspend fun resolve(key: String?): String? {
         key ?: return null
         cache[key]?.let { return it }
-        if (System.currentTimeMillis() < quietUntil.get()) return null
         val mutex = locks.getOrPut(key) { Mutex() }
         return mutex.withLock {
             cache[key]?.let { return@withLock it }
-            if (System.currentTimeMillis() < quietUntil.get()) return@withLock null
-            val found = withContext(Dispatchers.IO) { firstOk(key) }
-            if (found == null) {
-                // Nothing answered: stop probing, but try again later in case the
-                // store comes back or a future build learns the bucket name.
-                quietUntil.set(System.currentTimeMillis() + COOLDOWN_MS)
-            } else {
-                quietUntil.set(0)
-            }
+            val found = remoteTarget(key) ?: withContext(Dispatchers.IO) { firstOk(key) }
             cache[key] = found
             found
         }

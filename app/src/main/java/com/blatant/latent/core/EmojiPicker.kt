@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -185,9 +186,12 @@ fun EmojiPickerDialog(onPick: (String?) -> Unit, onDismiss: () -> Unit) {
                     modifier = Modifier.padding(vertical = 24.dp),
                 )
             } else {
+                // Cap the grid to the viewport too: a fixed 340dp spills off a
+                // landscape phone or a half-opened foldable and clips the picker.
+                val viewportCap = (LocalConfiguration.current.screenHeightDp * 0.45f).toInt()
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(44.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 340.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = minOf(340, viewportCap).dp),
                 ) {
                     items(shown, key = { it.emoji }) { e ->
                         Box(

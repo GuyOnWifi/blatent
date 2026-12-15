@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +36,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTagPalette
 import com.blatant.latent.core.LatentTypography
@@ -94,13 +98,29 @@ fun SessionTile(session: Session, onClick: () -> Unit) {
     }
 }
 
-/** Saved thumbnail first, then a frame pulled from the video, then nothing (the gradient shows). */
+/** Saved thumbnail first, then the remote poster, then a frame pulled from the video, then nothing (the gradient shows). */
 @Composable
 private fun Poster(session: Session, modifier: Modifier) {
-    val thumb: Any? = session.thumbnailLocalPath?.let(::File)?.takeIf { it.exists() }
-        ?: session.thumbnailRemoteUrl
-    if (thumb != null) {
-        AsyncImage(thumb, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
+    val local: Any? = session.thumbnailLocalPath?.let(::File)?.takeIf { it.exists() }
+    val remote = session.thumbnailRemoteUrl
+    if (local != null) {
+        AsyncImage(local, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
+        return
+    }
+    if (remote != null) {
+        // Stable cache key: signed URLs rotate every 10 minutes, so keying on
+        // the URL would re-download every poster. Same clip → same key → cache hit.
+        val cacheKey = "thumb-" + session.id
+        val ctx = LocalPlatformContext.current
+        val req = remember(remote, cacheKey) {
+            ImageRequest.Builder(ctx)
+                .data(remote)
+                .memoryCacheKey(cacheKey)
+                .diskCacheKey(cacheKey)
+                .crossfade(true)
+                .build()
+        }
+        AsyncImage(req, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
         return
     }
     val context = LocalContext.current

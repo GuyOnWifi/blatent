@@ -3,12 +3,16 @@ package com.blatant.latent.feature.profile
 import com.blatant.latent.data.FriendProfile
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
+import com.blatant.latent.data.remote.MediaUrls
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.data.remote.withNetworkTimeout
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -71,7 +75,7 @@ internal object ProfileRemote {
 
     /** What a friend chose to share: everything except Private, newest first. */
     suspend fun sharedSessions(userId: String): List<Session> = withNetworkTimeout {
-        Supabase.client.from("sessions")
+        val sessions = Supabase.client.from("sessions")
             .select(Columns.raw("id, started_at, duration_secs, visibility, feed_published_at, work_type:work_types(label), kudos(count), comments(count)")) {
                 filter {
                     eq("owner_id", userId)
@@ -82,6 +86,64 @@ internal object ProfileRemote {
             }
             .decodeList<JsonObject>()
             .mapNotNull { it.toSession() }
+        withMedia(sessions)
+    }
+
+    /**
+     * Attaches signed poster/clip URLs from each session's `media` row, using the
+     * same rules as the feed: the timelapse row is the clip, the first image is
+     * the cover (falling back to the timelapse's own poster). Without this the
+     * profile grid only had gradient placeholders for remote sessions.
+     */
+    private suspend fun withMedia(sessions: List<Session>): List<Session> {
+        if (sessions.isEmpty()) return sessions
+        val ids = sessions.map { it.id }
+        val rows = runCatching {
+            ids.distinct().chunked(100).flatMap { batch ->
+                Supabase.client.from("media")
+                    .select(Columns.raw("id, session_id, kind, storage_key, thumbnail_key, position")) {
+                        filter { isIn("session_id", batch) }
+                        limit(500)
+                    }
+                    .decodeList<JsonObject>()
+            }
+        }.onFailure { android.util.Log.w("ProfileMedia", "media query failed", it) }.getOrDefault(emptyList())
+        val bySession = rows.groupBy { it.str("session_id").orEmpty() }
+        val chosen = sessions.associate { s ->
+            val media = bySession[s.id].orEmpty()
+            val video = media.filter { it.str("kind") == "timelapse" }
+                .minByOrNull { it.long("position") ?: Long.MAX_VALUE }
+            val cover = media.filter { it.str("kind") == "image" }
+                .minByOrNull { it.long("position") ?: Long.MAX_VALUE }
+            s.id to (video to cover)
+        }
+        val signed = runCatching {
+            MediaUrls.signed(chosen.values.flatMap { (video, cover) ->
+                listOfNotNull(video?.str("id"), cover?.str("id"))
+            })
+        }.getOrDefault(emptyMap())
+        val urls = coroutineScope {
+            chosen.values.flatMap { (video, cover) ->
+                listOfNotNull(video, cover).flatMap { row ->
+                    listOfNotNull(row.str("storage_key"), row.str("thumbnail_key"))
+                }
+            }.filter { MediaUrls.remoteTarget(it) != null }.distinct()
+                .map { key -> async { key to MediaUrls.resolve(key) } }.awaitAll().toMap()
+        }
+        return sessions.map { s ->
+            val (video, cover) = chosen[s.id] ?: (null to null)
+            if (video == null && cover == null) return@map s
+            val videoSigned = video?.str("id")?.let { signed[it] }
+            val coverSigned = cover?.str("id")?.let { signed[it] }
+            val posterKey = cover?.str("thumbnail_key") ?: video?.str("thumbnail_key")
+            s.copy(
+                videoRemoteUrl = videoSigned?.playback ?: video?.str("storage_key")?.let { urls[it] },
+                thumbnailRemoteUrl = coverSigned?.thumbnail
+                    ?: videoSigned?.thumbnail
+                    ?: posterKey?.let { urls[it] }
+                    ?: cover?.str("storage_key")?.let { urls[it] },
+            )
+        }
     }
 
     suspend fun updateMe(id: String, displayName: String, handle: String, bio: String) {

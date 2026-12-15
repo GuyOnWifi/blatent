@@ -290,11 +290,19 @@ class SocialRepository(private val db: AppDatabase) {
      */
     private suspend fun withMedia(items: List<FeedItem>): List<FeedItem> {
         if (items.isEmpty()) return items
+        // Filter by the sessions on screen. An unfiltered media?limit=500 times out
+        // on the backend (statement timeout 57014) and the swallowed failure left the
+        // feed with no media rows at all — hence no signed URLs and gradient posters.
+        // With session_id=in.(…) it answers in ~70 ms.
+        val pageIds = items.map { it.session.id }
         val rows = runCatching {
             Supabase.client.from("media")
-                .select(Columns.raw("id, session_id, kind, storage_key, thumbnail_key, preview, position")) { limit(500) }
+                .select(Columns.raw("id, session_id, kind, storage_key, thumbnail_key, preview, position")) {
+                    filter { isIn("session_id", pageIds) }
+                    limit(500)
+                }
                 .decodeList<JsonObject>()
-        }.getOrDefault(emptyList())
+        }.onFailure { android.util.Log.w("FeedMedia", "media query failed", it) }.getOrDefault(emptyList())
         // A session can hold a timelapse plus image slides ordered by `position`.
         // The clip is the timelapse row; the cover is the first image, or the
         // timelapse's own poster when there is no image. Picking row 0 blindly
@@ -314,6 +322,7 @@ class SocialRepository(private val db: AppDatabase) {
         val signed = runCatching {
             MediaUrls.signed(chosen.values.flatMap { (video, cover) -> listOfNotNull(video?.str("id"), cover?.str("id")) })
         }.getOrDefault(emptyMap())
+        android.util.Log.i("FeedMedia", "rows=${rows.size} chosen=${chosen.size} signed=${signed.size}")
         // Fallback for objects uploaded somewhere else by older builds (a
         // "remote" pointer key) — resolved from the key itself, no probing needed.
         val urls = coroutineScope {

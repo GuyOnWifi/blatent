@@ -94,34 +94,43 @@ object MediaUrls {
         }
         if (missing.isEmpty()) return@withContext out
         val token = runCatching { Supabase.client.auth.currentSessionOrNull()?.accessToken }.getOrNull()
-            ?: return@withContext out
-        val body = buildString {
-            append("{\"media_ids\":[")
-            append(missing.joinToString(",") { "\"" + it.replace("\"", "") + "\"" })
-            append("]}")
-        }.toRequestBody("application/json".toMediaType())
-        val request = Request.Builder()
-            .url(BuildConfig.SUPABASE_URL.trimEnd('/') + "/functions/v1/media-playback-url")
-            .header("apikey", BuildConfig.SUPABASE_ANON_KEY)
-            .header("Authorization", "Bearer " + token)
-            .post(body)
-            .build()
-        val parsed = runCatching {
-            client.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val text = resp.body?.string().orEmpty()
-                val items = Json.parseToJsonElement(text).jsonObject["items"] as? JsonArray
-                    ?: return@use null
-                items.mapNotNull { el ->
-                    val o = el.jsonObject
-                    val id = (o["media_id"] as? JsonPrimitive)?.content ?: return@mapNotNull null
-                    id to Signed(
-                        playback = (o["playback_url"] as? JsonPrimitive)?.contentOrNull,
-                        thumbnail = (o["thumbnail_url"] as? JsonPrimitive)?.contentOrNull,
-                    )
+        if (token == null) {
+            android.util.Log.w("MediaUrls", "signed(): no access token")
+            return@withContext out
+        }
+        // The function rejects more than 50 media ids per call ("media_ids exceeds 50"),
+        // so a full feed of 51+ rows is batched. A 400 on the whole set would have
+        // dropped every poster on screen.
+        val parsed = ArrayList<Pair<String, Signed>>()
+        for (batch in missing.chunked(50)) {
+            val body = buildString {
+                append("{\"media_ids\":[")
+                append(batch.joinToString(",") { "\"" + it.replace("\"", "") + "\"" })
+                append("]}")
+            }.toRequestBody("application/json".toMediaType())
+            val request = Request.Builder()
+                .url(BuildConfig.SUPABASE_URL.trimEnd('/') + "/functions/v1/media-playback-url")
+                .header("apikey", BuildConfig.SUPABASE_ANON_KEY)
+                .header("Authorization", "Bearer " + token)
+                .post(body)
+                .build()
+            runCatching {
+                client.newCall(request).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    android.util.Log.i("MediaUrls", "signed(): HTTP ${resp.code} for ${batch.size} ids: ${text.take(120)}")
+                    if (!resp.isSuccessful) return@use
+                    val items = Json.parseToJsonElement(text).jsonObject["items"] as? JsonArray ?: return@use
+                    items.forEach { el ->
+                        val o = el.jsonObject
+                        val id = (o["media_id"] as? JsonPrimitive)?.content ?: return@forEach
+                        parsed += id to Signed(
+                            playback = (o["playback_url"] as? JsonPrimitive)?.contentOrNull,
+                            thumbnail = (o["thumbnail_url"] as? JsonPrimitive)?.contentOrNull,
+                        )
+                    }
                 }
-            }
-        }.getOrNull().orEmpty()
+            }.onFailure { android.util.Log.w("MediaUrls", "signed() batch failed", it) }
+        }
         val stamp = System.currentTimeMillis()
         for ((id, urls) in parsed) {
             signedCache[id] = stamp to urls

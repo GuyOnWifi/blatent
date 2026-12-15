@@ -51,6 +51,8 @@ class LatentApp : Application() {
                     delay(SYNC_DELAY_MS)
                     val repo = SessionRepository(AppDatabase.instance)
                     repo.pushDirty()
+                    // Cloud -> device: bring back sessions this install never had.
+                    repo.syncOwnHistory()
                     // Backfill: upload any locally recorded clip the cloud doesn't
                     // have a media row for yet. One batched media query skips
                     // everything already registered, instead of one query per

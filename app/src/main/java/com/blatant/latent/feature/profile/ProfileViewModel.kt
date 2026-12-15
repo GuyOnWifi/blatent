@@ -67,7 +67,14 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             // used to leave the header blank until a cold start, because this ran
             // exactly once, at construction.
             viewModelScope.launch {
-                Supabase.userId.collect { if (it != null) refreshMe() }
+                Supabase.userId.collect {
+                    if (it != null) {
+                        refreshMe()
+                        // sign-in / opening your profile: pull your cloud history
+                        // (also re-signs poster links, which expire in 15 min)
+                        runCatching { sessionRepo.syncOwnHistory() }
+                    }
+                }
             }
         }
     }

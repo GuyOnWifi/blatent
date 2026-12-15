@@ -123,6 +123,18 @@ interface SessionDao {
 
     @Query("DELETE FROM sessions WHERE id = :id")
     suspend fun delete(id: String)
+
+    /** Which of [ids] already have a row, whoever owns it. */
+    @Query("SELECT id FROM sessions WHERE id IN (:ids)")
+    suspend fun existingIds(ids: List<String>): List<String>
+
+    /** Cloud-only rows: the signed-in account's sessions with no media on this device. */
+    @Query("SELECT * FROM sessions WHERE ownerId = :owner AND videoLocalPath IS NULL AND thumbnailLocalPath IS NULL ORDER BY startedAtSec DESC LIMIT :limit")
+    suspend fun cloudOnlyFor(owner: String, limit: Int): List<SessionRow>
+
+    /** Touches only the signed-URL columns, so a concurrent edit is never overwritten. */
+    @Query("UPDATE sessions SET videoRemoteUrl = :video, thumbnailRemoteUrl = :thumb WHERE id = :id")
+    suspend fun setRemoteUrls(id: String, video: String?, thumb: String?)
 }
 
 @Entity(tableName = "profiles")

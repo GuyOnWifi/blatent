@@ -109,6 +109,94 @@ class SessionRepository(private val db: AppDatabase) {
     }
 
     /**
+     * Cloud -> device history. Fetches the signed-in account's own sessions
+     * (private and unpublished included) and inserts the ones this device has
+     * no row for. Existing rows are never touched, so local media paths and
+     * unsynced edits survive. New rows get signed poster URLs, and rows that
+     * only exist in the cloud are re-signed on every call because the links
+     * expire after 15 minutes. Returns how many rows were inserted.
+     */
+    suspend fun syncOwnHistory(): Int {
+        if (!Supabase.enabled) return 0
+        val me = Supabase.currentOwnerId() ?: return 0
+        return syncMutex.withLock {
+            var inserted = 0
+            var from = 0L
+            while (true) {
+                val page = Supabase.client.from("sessions")
+                    .select(Columns.raw(HISTORY_COLUMNS)) {
+                        filter { eq("owner_id", me) }
+                        order("started_at", io.github.jan.supabase.postgrest.query.Order.DESCENDING)
+                        order("id", io.github.jan.supabase.postgrest.query.Order.DESCENDING)
+                        range(from, from + HISTORY_PAGE - 1)
+                    }.decodeList<JsonObject>()
+                if (page.isEmpty()) break
+                val have = page.map { it.string("id").orEmpty() }.chunked(500)
+                    .flatMap { dao.existingIds(it) }.toSet()
+                for (o in page) {
+                    val id = o.string("id") ?: continue
+                    if (id in have) continue
+                    val started = o.epochSec("started_at") ?: continue
+                    val tag = o.arrayOf("session_tags")
+                        .mapNotNull { t -> t.string("label")?.takeIf(String::isNotBlank)?.let { it to (t.long("seconds") ?: 0L) } }
+                        .sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first })
+                        .firstOrNull()?.first
+                        ?: ((o["work_type"] as? JsonObject)
+                            ?: (o["work_type"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull() as? JsonObject)
+                            ?.string("label")
+                    dao.upsert(SessionRow(
+                        id = id, ownerId = me, startedAtSec = started,
+                        durationSec = o.long("duration_secs") ?: 0L,
+                        tag = tag, note = o.string("note"),
+                        privacy = Privacy.fromWire(o.string("visibility")),
+                        videoLocalPath = null, videoRemoteUrl = null,
+                        thumbnailLocalPath = null, thumbnailRemoteUrl = null,
+                        kudosCount = 0, commentCount = 0,
+                        sharedAtSec = o.epochSec("feed_published_at"),
+                        dirty = false,
+                    ))
+                    inserted++
+                }
+                if (page.size < HISTORY_PAGE) break
+                from += HISTORY_PAGE
+            }
+            runCatching { signCloudOnly(me) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it
+                    Log.w("SessionRepository", "poster signing failed", it) }
+            inserted
+        }
+    }
+
+    /** Fills (and refreshes) the signed poster/clip URLs of rows that have no local media. */
+    private suspend fun signCloudOnly(me: String) {
+        val rows = dao.cloudOnlyFor(me, 300)
+        for (batch in rows.chunked(100)) {
+            val media = Supabase.client.from("media")
+                .select(Columns.raw("id, session_id, kind, position")) {
+                    filter { isIn("session_id", batch.map { it.id }) }
+                    limit(500)
+                }.decodeList<JsonObject>()
+            val bySession = media.groupBy { it.string("session_id").orEmpty() }
+            fun JsonObject.pos() = long("position") ?: Long.MAX_VALUE
+            val chosen = batch.associate { r ->
+                val m = bySession[r.id].orEmpty()
+                r.id to (m.filter { it.string("kind") == "timelapse" }.minByOrNull { it.pos() }
+                    to m.filter { it.string("kind") == "image" }.minByOrNull { it.pos() })
+            }
+            val signed = com.blatant.latent.data.remote.MediaUrls.signed(
+                chosen.values.flatMap { (v, c) -> listOfNotNull(v?.string("id"), c?.string("id")) })
+            for (r in batch) {
+                val (v, c) = chosen[r.id] ?: continue
+                val vs = v?.string("id")?.let { signed[it] }
+                val cs = c?.string("id")?.let { signed[it] }
+                val thumb = cs?.thumbnail ?: vs?.thumbnail
+                if (vs?.playback == null && thumb == null) continue
+                dao.setRemoteUrls(r.id, vs?.playback, thumb)
+            }
+        }
+    }
+
+    /**
      * Push every dirty row that belongs to the signed-in account. No-op when
      * there is no key or nobody is signed in. Account-less rows are skipped on
      * purpose: the next person to sign in must not inherit them.
@@ -238,5 +326,28 @@ class SessionRepository(private val db: AppDatabase) {
 
     companion object {
         const val DELETED_KEEP_DAYS = 30L
+        private const val HISTORY_PAGE = 500L
+        private const val HISTORY_COLUMNS =
+            "id, owner_id, started_at, duration_secs, visibility, feed_published_at, note, " +
+                "work_type:work_types(label), session_tags(label, seconds, sort_order)"
+        /** Launch, sign-in and the profile all call syncOwnHistory; one at a time. */
+        private val syncMutex = kotlinx.coroutines.sync.Mutex()
     }
+}
+
+private fun JsonObject.string(key: String): String? =
+    (this[key] as? kotlinx.serialization.json.JsonPrimitive)
+        ?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content
+
+private fun JsonObject.long(key: String): Long? = string(key)?.let { it.toLongOrNull() ?: it.toDoubleOrNull()?.toLong() }
+
+private fun JsonObject.arrayOf(key: String): List<JsonObject> =
+    (this[key] as? kotlinx.serialization.json.JsonArray)?.filterIsInstance<JsonObject>() ?: emptyList()
+
+/** ISO-8601 (or epoch) timestamp to epoch seconds. */
+private fun JsonObject.epochSec(key: String): Long? {
+    val s = string(key) ?: return null
+    s.toLongOrNull()?.let { return if (it > 100_000_000_000L) it / 1000 else it }
+    return runCatching { java.time.OffsetDateTime.parse(s.replace(' ', 'T')).toEpochSecond() }.getOrNull()
+        ?: runCatching { Instant.parse(s).epochSecond }.getOrNull()
 }

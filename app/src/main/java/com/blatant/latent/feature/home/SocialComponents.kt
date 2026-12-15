@@ -159,6 +159,7 @@ fun LiveNowCard(
     modifier: Modifier = Modifier,
     loaded: Boolean = true,
     failed: Boolean = false,
+    onProfile: ((String) -> Unit)? = null,
 ) {
     val fetchedAt = remember(users) { System.currentTimeMillis() / 1000 }
     // Deliberately not unwrapped here: reading `.value` in this scope would
@@ -210,7 +211,10 @@ fun LiveNowCard(
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 users.take(4).forEach { u ->
-                    LiveFriend(u, now = now, fetchedAt = fetchedAt)
+                    LiveFriend(
+                        u, now = now, fetchedAt = fetchedAt,
+                        onClick = onProfile?.takeIf { u.handle.isNotBlank() }?.let { f -> { f(u.handle) } },
+                    )
                 }
             }
         }
@@ -229,8 +233,13 @@ private fun studyingNow(users: List<LiveNowUser>): String {
 }
 
 @Composable
-private fun LiveFriend(user: LiveNowUser, now: State<Long>, fetchedAt: Long) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun LiveFriend(user: LiveNowUser, now: State<Long>, fetchedAt: Long, onClick: (() -> Unit)? = null) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+    ) {
         Box {
             Avatar(
                 user.avatarUrl,
@@ -317,6 +326,7 @@ fun SessionCard(
     onOpen: (() -> Unit)?,
     onComments: () -> Unit,
     modifier: Modifier = Modifier,
+    onProfile: ((String) -> Unit)? = null,
     fullBleed: Boolean = false,
     posterOverlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
@@ -357,6 +367,15 @@ fun SessionCard(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val openProfile = onProfile?.takeIf { item.author.handle.isNotBlank() }
+                ?.let { f -> { f(item.author.handle) } }
+            Row(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .then(if (openProfile != null) Modifier.clickable(onClick = openProfile) else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             Avatar(item.author.avatarUrl, item.author.displayName.ifBlank { item.author.handle }, 34.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -377,6 +396,7 @@ fun SessionCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
             }
             // The three dots are real on your own post (delete), and absent on someone
             // else's: we have no report/block endpoint, and a glyph that does nothing

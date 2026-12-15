@@ -181,6 +181,7 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                         item = box.item,
                         comments = comments?.items.orEmpty(),
                         onComments = { scope.launch { listState.animateScrollToItem(1) } },
+                        onProfile = { h -> nav.navigate(Routes.friend(h)) },
                     )
                 }
             }
@@ -300,6 +301,7 @@ private fun DetailCard(
     item: FeedItem,
     comments: List<FeedComment>,
     onComments: () -> Unit,
+    onProfile: (String) -> Unit,
 ) {
     val s = item.session
     val source: Uri? = s.videoLocalPath?.let { File(it) }?.takeIf { it.exists() }?.let(Uri::fromFile)
@@ -311,6 +313,7 @@ private fun DetailCard(
         // Tap toggles: start the clip, tap again to stop back to the poster.
         onOpen = if (source != null) ({ playing = !playing }) else null,
         onComments = onComments,
+        onProfile = onProfile,
         fullBleed = true,
         posterOverlay = {
             // iOS floats the newest comments over the clip as speech bubbles, so the

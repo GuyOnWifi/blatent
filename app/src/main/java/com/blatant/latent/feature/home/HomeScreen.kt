@@ -113,6 +113,7 @@ fun HomeScreen(nav: NavHostController) {
                 emptyText = if (signedIn == true) Copy.NOBODY_RECORDING else Copy.SIGN_IN_FOR_LIVE,
                 loaded = liveNow.loaded,
                 failed = liveNow.failed,
+                onProfile = { h -> nav.navigate(Routes.friend(h)) },
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
             Spacer(Modifier.height(20.dp))
@@ -153,6 +154,7 @@ fun HomeScreen(nav: NavHostController) {
                     item = item,
                     onOpen = { nav.navigate(Routes.session(item.session.id)) },
                     onComments = { nav.navigate(Routes.session(item.session.id)) },
+                    onProfile = { h -> nav.navigate(Routes.friend(h)) },
                     modifier = Modifier.padding(bottom = 18.dp),
                 )
             }

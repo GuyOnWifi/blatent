@@ -9,6 +9,16 @@ Press record and it films a battery- and storage-friendly timelapse of you doing
 your work. Leave the app and the recording pauses. Switch apps and the clock
 stops. Tag the session, and it becomes a number. The number becomes a streak.
 
+## Download
+
+Grab the latest signed APK straight from GitHub — built automatically by
+[Actions](.github/workflows/apk.yml) on every push to `master`:
+
+**[⬇ Latent-latest.apk](https://github.com/GuyOnWifi/blatent/releases/download/latest/Latent-latest.apk)**
+
+Or pick a tagged build from [Releases](https://github.com/GuyOnWifi/blatent/releases).
+Android 8+; allow "install unknown apps" for your browser/file manager when prompted.
+
 ## What's here
 
 | Feature | Where |

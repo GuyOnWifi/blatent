@@ -83,6 +83,13 @@ fun EditScreen(nav: NavHostController, sessionId: String) {
     var exported by remember { mutableStateOf<Pair<StorySpec, ExportResult>?>(null) }
     var exportProgress by remember { mutableStateOf<Float?>(null) }
     var loaded by remember { mutableStateOf(false) }
+    // Latest caption/tag/privacy as typed in SessionDetails, so ✓ can flush them
+    // immediately instead of trusting the 400 ms debounce (whose save may not have
+    // landed when the user taps Done right after changing privacy).
+    var draftReady by remember { mutableStateOf(false) }
+    var draftNote by remember { mutableStateOf("") }
+    var draftTag by remember { mutableStateOf<String?>(null) }
+    var draftPrivacy by remember { mutableStateOf(Privacy.Private) }
 
     LaunchedEffect(sessionId) {
         val db = AppDatabase.instance
@@ -177,7 +184,18 @@ fun EditScreen(nav: NavHostController, sessionId: String) {
                 // sheet, which looked like nothing was uploaded at all.
                 scope.launch {
                     val repo = SessionRepository(AppDatabase.instance)
-                    val saved = repo.get(sessionId)
+                    val fresh = repo.get(sessionId)
+                    // Flush any pending edits now so the toast and the upload reflect
+                    // what is on screen, not what the debounce last wrote.
+                    val saved = if (fresh != null && draftReady) {
+                        val updated = fresh.copy(
+                            note = draftNote.trim().ifBlank { null },
+                            tag = draftTag,
+                            privacy = draftPrivacy,
+                        )
+                        if (updated != fresh) repo.save(updated)
+                        updated
+                    } else fresh
                     if (saved != null) {
                         runCatching { repo.pushDirty() }
                         android.widget.Toast.makeText(
@@ -226,6 +244,7 @@ fun EditScreen(nav: NavHostController, sessionId: String) {
             sessionId = sessionId,
             initial = session,
             onSaved = { updated -> session = updated },
+            onDraft = { n, t, p -> draftNote = n; draftTag = t; draftPrivacy = p; draftReady = true },
         )
 
         EditorSheet(
@@ -331,6 +350,7 @@ private fun SessionDetails(
     sessionId: String,
     initial: Session?,
     onSaved: (Session) -> Unit,
+    onDraft: (String, String?, Privacy) -> Unit = { _, _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     val repo = remember { SessionRepository(AppDatabase.instance) }
@@ -355,6 +375,7 @@ private fun SessionDetails(
     // Debounced write: typing must not enqueue a database write per keystroke.
     LaunchedEffect(note, tag, privacy, ready) {
         if (!ready) return@LaunchedEffect
+        onDraft(note, tag, privacy)
         delay(400)
         val current = repo.get(sessionId) ?: return@LaunchedEffect
         repo.save(

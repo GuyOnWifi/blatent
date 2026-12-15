@@ -430,7 +430,7 @@ private fun RaceChart(board: GroupBoard, modifier: Modifier) {
             }
 
             val labels = weekLabels.mapIndexed { i, layout ->
-                val x = (i * stepX - layout.size.width / 2f).coerceIn(0f, widthPx - layout.size.width)
+                val x = (i * stepX - layout.size.width / 2f).coerceIn(0f, (widthPx - layout.size.width).coerceAtLeast(0f))
                 layout to Offset(x, heightPx - layout.size.height)
             }
 

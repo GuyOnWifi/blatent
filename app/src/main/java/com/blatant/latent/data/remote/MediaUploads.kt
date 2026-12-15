@@ -5,9 +5,12 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Columns
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -69,6 +72,8 @@ object MediaUploads {
      * [skipAlreadyCheck] is for the launch backfill, which already batch-checked
      * [uploadedSessionIds] for every session it is about to hand over.
      */
+    private val uploadLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+
     suspend fun upload(
         sessionId: String,
         videoPath: String?,
@@ -77,6 +82,7 @@ object MediaUploads {
         skipAlreadyCheck: Boolean = false,
     ): Boolean =
         withContext(Dispatchers.IO) {
+          uploadLocks.getOrPut(sessionId) { kotlinx.coroutines.sync.Mutex() }.withLock {
             runCatching {
                 val session = Supabase.client.auth.currentSessionOrNull() ?: return@withContext false
                 val owner = Supabase.client.auth.currentUserOrNull()?.id ?: return@withContext false
@@ -109,10 +115,12 @@ object MediaUploads {
                     if (!r.isSuccessful) return@withContext false
                     Json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
                 }
-                val uploadUrl = grant["upload_url"]?.jsonPrimitive?.content ?: return@withContext false
-                val thumbUrl = grant["thumbnail_upload_url"]?.jsonPrimitive?.content
-                val storageKey = grant["storage_key"]?.jsonPrimitive?.content ?: return@withContext false
-                val thumbKey = grant["thumbnail_key"]?.jsonPrimitive?.content
+                // JSON null is a JsonPrimitive whose .content is the string "null" —
+                // treat it as absent, and never hand "null" to Request.Builder.url().
+                val uploadUrl = optString(grant, "upload_url")?.takeIf { it.startsWith("https://") } ?: return@withContext false
+                val thumbUrl = optString(grant, "thumbnail_upload_url")?.takeIf { it.startsWith("https://") }
+                val storageKey = optString(grant, "storage_key") ?: return@withContext false
+                val thumbKey = optString(grant, "thumbnail_key")
 
                 val putVideo = Request.Builder().url(uploadUrl)
                     .put(video.asRequestBody("video/mp4".toMediaType())).build()
@@ -150,7 +158,15 @@ object MediaUploads {
                 android.util.Log.i("MediaUploads", "uploaded clip for session $sessionId")
                 true
             }.onFailure { android.util.Log.w("MediaUploads", "upload failed for $sessionId", it) }.getOrDefault(false)
+          }
         }
+
+    /** Null for a missing key, a JSON null, or a non-scalar value. */
+    private fun optString(o: kotlinx.serialization.json.JsonObject, key: String): String? =
+        (o[key] as? kotlinx.serialization.json.JsonPrimitive)
+            ?.takeIf { it !is kotlinx.serialization.json.JsonNull }
+            ?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
 
     private fun kotlinx.serialization.json.JsonPrimitive.contentOrNullSafe(): String? =
         runCatching { content }.getOrNull()?.takeIf { it != "null" }

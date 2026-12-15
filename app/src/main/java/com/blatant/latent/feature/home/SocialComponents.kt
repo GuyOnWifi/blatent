@@ -408,6 +408,7 @@ fun SessionCard(
                                 scope.launch {
                                     SessionRepository(AppDatabase.instance)
                                         .moveToRecentlyDeleted(listOf(s.id))
+                                    SocialRepository.shared.hideRemote(s.id)
                                     // The feed reads its own rows, so poke it after the write.
                                     SocialRepository.shared.poke()
                                 }

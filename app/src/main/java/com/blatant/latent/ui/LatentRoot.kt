@@ -271,6 +271,25 @@ private fun LatentBottomBar(nav: NavHostController, overCamera: Boolean = false)
 
     fun go(target: String) {
         if (route == target) return
+        // A deep link (latent://record) can build a back stack without HOME on it.
+        // popUpTo(HOME) + restoreState then leaves you stuck on the current tab:
+        // tapping Home is a no-op. Pop to HOME when it exists, otherwise rebuild a
+        // fresh Home entry as the root of the stack.
+        val homeOnStack = nav.currentBackStack.value.any { it.destination.route == Routes.HOME }
+        if (target == Routes.HOME) {
+            if (!nav.popBackStack(Routes.HOME, inclusive = false)) {
+                nav.navigate(Routes.HOME) {
+                    popUpTo(nav.graph.id) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+            return
+        }
+        if (!homeOnStack) {
+            nav.navigate(Routes.HOME) {
+                popUpTo(nav.graph.id) { inclusive = true }
+            }
+        }
         nav.navigate(target) {
             popUpTo(Routes.HOME) { saveState = true }
             launchSingleTop = true

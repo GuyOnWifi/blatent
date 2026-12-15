@@ -127,6 +127,7 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
     val delete: (() -> Unit)? = if (mine) ({
         scope.launch {
             SessionRepository(AppDatabase.instance).moveToRecentlyDeleted(listOf(sessionId))
+            SocialRepository.shared.hideRemote(sessionId)
             SocialRepository.shared.poke()
             nav.popBackStack()
         }

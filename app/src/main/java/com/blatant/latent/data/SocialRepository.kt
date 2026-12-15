@@ -151,6 +151,22 @@ class SocialRepository(private val db: AppDatabase) {
     fun isMine(item: FeedItem): Boolean =
         item.author.id == "me" || (myId != null && item.author.id == myId)
 
+    /**
+     * Takes a post off the shared backend too, not just off this phone: private
+     * visibility plus no publish time means it disappears from feeds for everyone.
+     * "Delete post" used to only hide it locally, leaving it live on the server.
+     */
+    suspend fun hideRemote(sessionId: String) {
+        if (!Supabase.enabled || myId == null) return
+        runCatching {
+            Supabase.client.from("sessions").update({
+                set("visibility", "private")
+                set("feed_published_at", kotlinx.serialization.json.JsonNull)
+            }) { filter { eq("id", sessionId) } }
+        }
+        poke()
+    }
+
     /** Pokes every open flow to refetch, after we write something ourselves. */
     fun poke() {
         localChanges.tryEmit(Unit)
@@ -165,12 +181,8 @@ class SocialRepository(private val db: AppDatabase) {
     // ---------------------------------------------------------------- feed
 
     /** Friends' shared sessions, newest first. Refetches on realtime changes. */
-    fun feed(): Flow<FeedState> {
-        val callT = android.os.SystemClock.elapsedRealtime()
-        return whenSignedIn(FeedState(loaded = true)) {
+    fun feed(): Flow<FeedState> = whenSignedIn(FeedState(loaded = true)) {
         flow {
-            val flowT = android.os.SystemClock.elapsedRealtime()
-            android.util.Log.i("StartupProf", "feed flow start +${flowT - callT}ms")
             // Paint the last answer immediately, then refresh underneath it. Without
             // this every launch (and every return to Home) stared at "Loading your
             // friends…" until PostgREST answered.
@@ -180,19 +192,15 @@ class SocialRepository(private val db: AppDatabase) {
             // probes (up to 15 round trips per uncached key) resolve afterwards and
             // patch the URLs in a second emit, so the feed never blocks on them.
             var last: List<FeedItem> = cached?.items ?: emptyList()
-            val tf = android.os.SystemClock.elapsedRealtime()
             val first = fetchFeed(withMedia = false)
-            android.util.Log.i("StartupProf", "fetchFeed(noMedia) ${android.os.SystemClock.elapsedRealtime() - tf}ms items=${first?.size}")
             if (first == null) {
-                emit(FeedState(loaded = true, failed = true))
+                // Keep what we had on screen when a refresh fails; only claim an
+                // empty failure when there is nothing cached.
+                emit(FeedState(last, loaded = true, failed = true))
             } else {
                 last = first
                 emit(FeedState(last, loaded = true).also { cachedFeed = it })
-                val tw = android.os.SystemClock.elapsedRealtime()
-                val withM = withMedia(last)
-                android.util.Log.i("StartupProf", "withMedia total ${android.os.SystemClock.elapsedRealtime() - tw}ms; first paint at +${android.os.SystemClock.elapsedRealtime() - callT}ms")
-                emit(FeedState(withM, loaded = true).also { cachedFeed = it })
-                android.util.Log.i("StartupProf", "fully enriched at +${android.os.SystemClock.elapsedRealtime() - callT}ms")
+                emit(FeedState(withMedia(last), loaded = true).also { cachedFeed = it })
             }
             changes("feed", listOf("sessions", "kudos", "comments")).collect {
                 val next = fetchFeed(withMedia = false)
@@ -204,7 +212,6 @@ class SocialRepository(private val db: AppDatabase) {
                     emit(FeedState(withMedia(last), loaded = true).also { cachedFeed = it })
                 }
             }
-        }
         }
     }
 
@@ -310,11 +317,9 @@ class SocialRepository(private val db: AppDatabase) {
         return coroutineScope {
             // Kudos counts/names only need the session ids, so they run in parallel
             // with the media lookup + signed URL mint instead of after them.
-            val tKudos = android.os.SystemClock.elapsedRealtime()
             val kudosJob = async {
                 runCatching { KudosCounts.fetch(pageIds) }.getOrNull()
             }
-            val tMedia = android.os.SystemClock.elapsedRealtime()
             val rows = runCatching {
                 Supabase.client.from("media")
                     .select(Columns.raw("id, session_id, kind, storage_key, thumbnail_key, preview, position")) {
@@ -323,7 +328,6 @@ class SocialRepository(private val db: AppDatabase) {
                     }
                     .decodeList<JsonObject>()
             }.onFailure { android.util.Log.w("FeedMedia", "media query failed", it) }.getOrDefault(emptyList())
-            android.util.Log.i("StartupProf", "media query ${android.os.SystemClock.elapsedRealtime() - tMedia}ms rows=${rows.size}")
             // A session can hold a timelapse plus image slides ordered by `position`.
             // The clip is the timelapse row; the cover is the first image, or the
             // timelapse's own poster when there is no image. Picking row 0 blindly
@@ -340,11 +344,9 @@ class SocialRepository(private val db: AppDatabase) {
             // Ask the backend for signed R2 URLs for every media row on screen (one
             // batched call per 50 ids). This is the only way clips load: the bucket is
             // private and the link is minted per media id, 15 minutes at a time.
-            val tSigned = android.os.SystemClock.elapsedRealtime()
             val signed = runCatching {
                 MediaUrls.signed(chosen.values.flatMap { (video, cover) -> listOfNotNull(video?.str("id"), cover?.str("id")) })
             }.getOrDefault(emptyMap())
-            android.util.Log.i("StartupProf", "signed ${android.os.SystemClock.elapsedRealtime() - tSigned}ms got=${signed.size}")
             android.util.Log.i("FeedMedia", "rows=${rows.size} chosen=${chosen.size} signed=${signed.size}")
             // Fallback for objects uploaded somewhere else by older builds (a
             // "remote" pointer key) — resolved from the key itself, no probing needed.
@@ -355,9 +357,7 @@ class SocialRepository(private val db: AppDatabase) {
                     }.filter { MediaUrls.remoteTarget(it) != null }
                 }.distinct().map { key -> async { key to MediaUrls.resolve(key) } }.awaitAll().toMap()
             }
-            val tAwait = android.os.SystemClock.elapsedRealtime()
             val kudos = kudosJob.await()
-            android.util.Log.i("StartupProf", "kudos total ${android.os.SystemClock.elapsedRealtime() - tKudos}ms waitAfterMedia=${android.os.SystemClock.elapsedRealtime() - tAwait}ms sessions=${kudos?.counts?.size}")
             if (kudos != null && myId != null) {
                 _myKudos.update { mine -> mine - pageIds.toSet() + kudos.mine }
             }

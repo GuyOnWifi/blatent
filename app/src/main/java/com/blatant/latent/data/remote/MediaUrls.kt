@@ -84,7 +84,6 @@ object MediaUrls {
      * the URL only exists after this signed call.
      */
     suspend fun signed(mediaIds: Collection<String>): Map<String, Signed> = withContext(Dispatchers.IO) {
-        val tStart = System.currentTimeMillis()
         val now = System.currentTimeMillis()
         val out = HashMap<String, Signed>()
         val missing = ArrayList<String>()
@@ -92,7 +91,6 @@ object MediaUrls {
             val hit = signedCache[id]
             if (hit != null && now - hit.first < SIGNED_TTL_MS) out[id] = hit.second else missing += id
         }
-        android.util.Log.i("StartupProf", "signed(): total=${mediaIds.size} missing=${missing.size} cacheHits=${out.size} resolve=${System.currentTimeMillis()-tStart}ms")
         if (missing.isEmpty()) return@withContext out
         val token = runCatching { Supabase.client.auth.currentSessionOrNull()?.accessToken }.getOrNull()
         if (token == null) {
@@ -139,7 +137,6 @@ object MediaUrls {
             }.awaitAll().flatten()
         }
         val stamp = System.currentTimeMillis()
-        android.util.Log.i("StartupProf", "signed(): network total=${stamp-tStart}ms parsed=${parsed.size}")
         for ((id, urls) in parsed) {
             signedCache[id] = stamp to urls
             out[id] = urls
@@ -150,12 +147,13 @@ object MediaUrls {
     /** The URL that serves [key], or null while no home answers. */
     suspend fun resolve(key: String?): String? {
         key ?: return null
-        cache[key]?.let { return it }
+        // ConcurrentHashMap forbids null values; "" is the "checked, nothing found" sentinel.
+        cache[key]?.let { return it.ifEmpty { null } }
         val mutex = locks.getOrPut(key) { Mutex() }
         return mutex.withLock {
-            cache[key]?.let { return@withLock it }
+            cache[key]?.let { return@withLock it.ifEmpty { null } }
             val found = remoteTarget(key) ?: withContext(Dispatchers.IO) { firstOk(key) }
-            cache[key] = found
+            cache[key] = found ?: ""
             found
         }
     }

@@ -111,6 +111,10 @@ dependencies {
     // set) are deliberately absent.
     debugImplementation("androidx.compose.ui:ui-tooling")
 
+    // Unit tests for the pure logic (stats, clock, prompts, media keys).
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.mockito:mockito-core:5.14.2")
+
     implementation("androidx.activity:activity-compose:1.13.0")
     // FileProvider (share sheet), ContextCompat (camera permission), toBitmap.
     // Declared even though activity-compose already drags it in: we call it directly.

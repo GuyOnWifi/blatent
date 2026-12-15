@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.Tune
 import kotlin.math.roundToInt
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.WavingHand
@@ -76,6 +77,7 @@ import com.blatant.latent.core.LatentColors
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.formatDuration
+import com.blatant.latent.data.Privacy
 import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.friends.FriendsRepository
 import com.blatant.latent.feature.friends.Standing
@@ -84,6 +86,9 @@ import kotlinx.coroutines.launch
 import java.time.YearMonth
 
 private enum class ProfileView { Chart, Grid }
+
+/** Grid visibility filter, matching iOS's "All ⌄ / Public ⌄" dropdown. */
+private enum class VisibilityFilter(val label: String) { All("All"), Public("Public") }
 
 private val PagePad = 20.dp
 
@@ -104,6 +109,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
 
     var view by rememberSaveable { mutableStateOf(ProfileView.Chart) }
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var visibility by rememberSaveable { mutableStateOf(VisibilityFilter.All) }
     var month by rememberSaveable { mutableStateOf(YearMonth.now()) }
     var editing by remember { mutableStateOf(false) }
 
@@ -121,8 +127,16 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             java.time.Instant.ofEpochSecond(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
         }
     }
+    val gridSessions = remember(filtered, visibility) {
+        when (visibility) {
+            VisibilityFilter.All -> filtered
+            // "Public" means visible to others; Private is the only hidden setting.
+            VisibilityFilter.Public -> filtered.filter { it.privacy != Privacy.Private }
+        }
+    }
     val streak = remember(ui.sessions) { stats.streakWeeks(ui.sessions) }
     val heat = remember(filtered, month) { stats.heatmapFor(filtered, month) }
+    val weekChart = remember(filtered) { buildWeekChart(filtered) }
 
     // Still fetching the first answer: the page must not paint @handle, zeros and
     // an empty calendar as if that were the person's whole record.
@@ -193,6 +207,21 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                 )
             }
         }
+        if (ui.isMe && showPage) {
+            full("own-actions") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = PagePad).padding(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ActionButton(Modifier.weight(1f), onClick = { editing = true }) {
+                        Text("Edit profile", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
+                    }
+                    ActionButton(Modifier.weight(1f), onClick = { nav.navigate(Routes.FRIENDS) }) {
+                        Text("Add friends", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
+                    }
+                }
+            }
+        }
         if (showPage) {
             full("toggle") { ViewToggle(view) { view = it } }
         }
@@ -218,19 +247,27 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
         }
 
         if (showPage) {
-            when (view) {
-                ProfileView.Chart -> {
-                    val nothingYet = !ui.isMe && !ui.loading && ui.sessions.isEmpty() && ui.emptyReason == null
-                    if (nothingYet) {
-                        full("chart-empty") { EmptyNote("@${ui.handle} hasn't shared a session yet.") }
-                    } else {
-                        full("tags") { TagChips(tags, tagFilter) { tagFilter = it } }
+            val nothingYet = !ui.isMe && !ui.loading && ui.sessions.isEmpty() && ui.emptyReason == null
+            if (nothingYet) {
+                full("chart-empty") { EmptyNote("@${ui.handle} hasn't shared a session yet.") }
+            } else {
+                full("tags") { TagChips(tags, tagFilter) { tagFilter = it } }
+                when (view) {
+                    ProfileView.Chart -> {
                         full("numbers") {
                             NumbersRow(
                                 sessions = filtered.size,
                                 totalSec = stats.totalOf(filtered),
                                 dailyAvgSec = stats.dailyAverage(filtered),
                             )
+                        }
+                        weekChart?.let { chart ->
+                            full("week") {
+                                ThisWeekCard(
+                                    chart,
+                                    Modifier.padding(horizontal = PagePad).padding(top = 16.dp),
+                                )
+                            }
                         }
                         full("calendar") {
                             // iOS floats the month-over-month change over the heatmap:
@@ -300,20 +337,30 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                             }
                         }
                     }
-                }
-                ProfileView.Grid -> {
-                    if (filtered.isEmpty()) {
-                        full("grid-empty") {
-                            EmptyNote(
-                                if (ui.isMe) {
-                                    if (ui.sessions.isEmpty()) "No sessions yet. Record one and it lands here."
-                                    else "No sessions with this tag."
-                                } else "@${ui.handle} hasn't shared a session yet."
+                    ProfileView.Grid -> {
+                        full("grid-header") {
+                            GridHeader(
+                                count = gridSessions.size,
+                                filter = visibility,
+                                onChange = { visibility = it },
                             )
                         }
-                    }
-                    items(filtered, key = { it.id }) { s ->
-                        SessionTile(s) { nav.navigate(Routes.session(s.id)) }
+                        if (gridSessions.isEmpty()) {
+                            full("grid-empty") {
+                                EmptyNote(
+                                    if (ui.isMe) {
+                                        when {
+                                            ui.sessions.isEmpty() -> "No sessions yet. Record one and it lands here."
+                                            filtered.isEmpty() -> "No sessions with this tag."
+                                            else -> "No public sessions with this filter."
+                                        }
+                                    } else "@${ui.handle} hasn't shared a session yet."
+                                )
+                            }
+                        }
+                        items(gridSessions, key = { it.id }) { s ->
+                            SessionTile(s) { nav.navigate(Routes.session(s.id)) }
+                        }
                     }
                 }
             }
@@ -681,6 +728,52 @@ private fun Chip(label: String, active: Boolean, onClick: () -> Unit) {
         color = if (active) LatentColors.Ink else LatentColors.Paper,
         maxLines = 1,
     )
+}
+
+/** Grid view's "N in this view" line and All / Public visibility dropdown. */
+@Composable
+private fun GridHeader(count: Int, filter: VisibilityFilter, onChange: (VisibilityFilter) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = PagePad).padding(top = 12.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "$count in this view",
+            Modifier.weight(1f),
+            style = LatentTypography.sans.copy(fontSize = 14.sp),
+            color = LatentColors.Text2,
+        )
+        Box {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(LatentColors.Control)
+                    .border(1.dp, LatentColors.Border, RoundedCornerShape(50))
+                    .clickable(role = Role.Button) { open = true }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Tune, null, Modifier.size(14.dp), tint = LatentColors.Text2)
+                Spacer(Modifier.width(6.dp))
+                Text(filter.label, style = LatentTypography.sansSemibold.copy(fontSize = 13.sp), color = LatentColors.Paper)
+                Spacer(Modifier.width(2.dp))
+                Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = LatentColors.Text2)
+            }
+            DropdownMenu(
+                expanded = open,
+                onDismissRequest = { open = false },
+                containerColor = LatentColors.Control,
+            ) {
+                VisibilityFilter.entries.forEach { option ->
+                    MenuRow(if (option == filter) "${option.label} ✓" else option.label) {
+                        open = false
+                        onChange(option)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -84,4 +84,7 @@ data class FeedItem(
      * its tag. Kept as ARGB ints so the data layer stays free of Compose types.
      */
     val posterColors: List<Int> = emptyList(),
+    /** The track attached to the post (`sessions.post_card.song`), when the author picked one. */
+    val songTitle: String? = null,
+    val songArtist: String? = null,
 )

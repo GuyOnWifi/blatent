@@ -463,6 +463,8 @@ class SocialRepository(private val db: AppDatabase) {
             // Filled by [withMedia] from a separate bounded query; the first paint
             // shows the counts and adds the names a moment later.
             kudosUsers = emptyList(),
+            songTitle = row.obj("song")?.str("title")?.takeIf(String::isNotBlank),
+            songArtist = row.obj("song")?.str("artist")?.takeIf(String::isNotBlank),
         )
     }
 
@@ -894,6 +896,8 @@ class SocialRepository(private val db: AppDatabase) {
         /** Embeds the author, tag, kudos-givers and counts alongside each session. */
         private const val FEED_COLUMNS =
             "id, owner_id, started_at, duration_secs, visibility, feed_published_at, note, " +
+                // Only the song out of the (large) post_card blob: title/artist/link/artwork.
+                "song:post_card->song, " +
                 "owner:profiles!owner_id(id, username, display_name, avatar_url, bio), " +
                 "work_type:work_types(label), " +
                 "session_tags(label, seconds, sort_order), " +

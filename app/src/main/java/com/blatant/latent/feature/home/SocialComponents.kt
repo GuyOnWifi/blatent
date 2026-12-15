@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -396,6 +397,17 @@ fun SessionCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                // The track attached to this post, only when the author picked one.
+                val song = listOfNotNull(item.songArtist, item.songTitle).joinToString(" · ")
+                if (song.isNotBlank()) {
+                    Text(
+                        "♪ $song",
+                        style = LatentTypography.sans.copy(fontSize = 13.sp),
+                        color = LatentColors.Accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             }
             // The three dots are real on your own post (delete), and absent on someone
@@ -446,6 +458,7 @@ fun SessionCard(
                 .fillMaxWidth()
                 .aspectRatio(4f / 5f)
                 .background(posterBrush)
+                .clipToBounds()
                 .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
         ) {
             val thumb: Any? = s.thumbnailRemoteUrl ?: localThumb

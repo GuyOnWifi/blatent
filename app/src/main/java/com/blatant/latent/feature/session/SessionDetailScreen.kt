@@ -307,11 +307,17 @@ private fun DetailCard(
     val source: Uri? = s.videoLocalPath?.let { File(it) }?.takeIf { it.exists() }?.let(Uri::fromFile)
         ?: s.videoRemoteUrl?.let(Uri::parse)
     var playing by remember(s.id) { mutableStateOf(false) }
+    // Autoplay once a source exists (the signed URL can arrive after the first
+    // paint); a tap to stop is remembered so we don't restart it behind the user.
+    var stoppedByUser by remember(s.id) { mutableStateOf(false) }
+    LaunchedEffect(s.id, source != null) {
+        if (source != null && !stoppedByUser) playing = true
+    }
 
     SessionCard(
         item = item,
         // Tap toggles: start the clip, tap again to stop back to the poster.
-        onOpen = if (source != null) ({ playing = !playing }) else null,
+        onOpen = if (source != null) ({ playing = !playing; stoppedByUser = !playing }) else null,
         onComments = onComments,
         onProfile = onProfile,
         fullBleed = true,

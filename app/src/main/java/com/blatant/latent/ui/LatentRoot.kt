@@ -66,6 +66,8 @@ import com.blatant.latent.feature.friends.FriendsOfScreen
 import com.blatant.latent.feature.friends.FriendsScreen
 import com.blatant.latent.feature.group.StudyGroupScreen
 import com.blatant.latent.feature.home.HomeScreen
+import com.blatant.latent.feature.messages.ChatScreen
+import com.blatant.latent.feature.messages.MessagesScreen
 import com.blatant.latent.feature.profile.ProfileScreen
 import com.blatant.latent.feature.record.RecordScreen
 import com.blatant.latent.feature.session.SessionDetailScreen
@@ -87,11 +89,14 @@ object Routes {
     const val FRIENDS = "friends"
     const val FRIENDS_OF = "friends_of/{handle}"
     const val ACTIVITY = "activity"
+    const val MESSAGES = "messages"
+    const val CHAT = "chat/{conversationId}"
 
     fun session(id: String) = "session/$id"
     fun friend(handle: String) = "friend/$handle"
     fun edit(id: String) = "edit/$id"
     fun friendsOf(handle: String) = "friends_of/$handle"
+    fun chat(conversationId: String) = "chat/$conversationId"
 
     /** The three bottom-bar destinations: replaced, never pushed. */
     val TAB_ROUTES = setOf(HOME, RECORD, PROFILE)
@@ -223,6 +228,10 @@ fun LatentRoot(nav: NavHostController) {
                 }
                 composable(Routes.GROUP) { StudyGroupScreen(nav) }
                 composable(Routes.FRIENDS) { FriendsScreen(nav) }
+                composable(Routes.MESSAGES) { MessagesScreen(nav) }
+                composable(Routes.CHAT) { entry ->
+                    ChatScreen(entry.arguments?.getString("conversationId").orEmpty(), nav)
+                }
                 composable(Routes.ACTIVITY) { ActivityScreen(nav) }
                 composable(Routes.FRIENDS_OF) { entry ->
                     FriendsOfScreen(entry.arguments?.getString("handle").orEmpty(), nav)

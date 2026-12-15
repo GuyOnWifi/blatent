@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.blatant.latent.feature.friends.FriendsRepository
+import com.blatant.latent.feature.messages.MessagesRepository
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -78,14 +79,15 @@ fun HomeScreen(nav: NavHostController) {
     val feed by remember { repo.feed() }.collectAsStateWithLifecycle(initialValue = FeedState())
     val liveNow by remember { repo.liveNow() }.collectAsStateWithLifecycle(initialValue = LiveNowState())
     val signedIn = rememberSignedIn()
-    // The Friends button wears a count when someone has asked to be your friend.
-    val friends by FriendsRepository.state.collectAsStateWithLifecycle()
+    // The paper-plane wears an unread dot when a message is waiting.
+    val messagesState by MessagesRepository.state.collectAsStateWithLifecycle()
     // The bell wears an unread dot when Activity has something new to read.
     val activity by ActivityRepository.state.collectAsStateWithLifecycle()
     LaunchedEffect(signedIn) {
         while (signedIn == true) {
             FriendsRepository.refresh()
             ActivityRepository.refresh()
+            MessagesRepository.refresh()
             delay(30_000)
         }
     }
@@ -98,9 +100,9 @@ fun HomeScreen(nav: NavHostController) {
         item(key = "header") {
             HomeHeader(
                 onGroups = { nav.navigate(Routes.GROUP) },
-                requests = if (signedIn == true) friends.incoming.size else 0,
-                showFriends = signedIn == true,
-                onFriends = { nav.navigate(Routes.FRIENDS) },
+                messagesUnread = if (signedIn == true) messagesState.totalUnread else 0,
+                showMessages = signedIn == true,
+                onMessages = { nav.navigate(Routes.MESSAGES) },
                 activityUnread = if (signedIn == true) activity.unread else 0,
                 onActivity = { nav.navigate(Routes.ACTIVITY) },
             )
@@ -194,9 +196,9 @@ private fun PromptCard(prompt: NudgePrompt, onLockIn: () -> Unit) {
 @Composable
 private fun HomeHeader(
     onGroups: () -> Unit,
-    requests: Int,
-    showFriends: Boolean,
-    onFriends: () -> Unit,
+    messagesUnread: Int,
+    showMessages: Boolean,
+    onMessages: () -> Unit,
     activityUnread: Int,
     onActivity: () -> Unit,
 ) {
@@ -245,19 +247,19 @@ private fun HomeHeader(
                         )
                     }
                 }
-                if (showFriends) {
+                if (showMessages) {
                     Box(
                         Modifier
                             .size(38.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onFriends)
+                            .clickable(onClick = onMessages)
                             .semantics {
-                                contentDescription = if (requests > 0) "Friends, $requests requests" else "Friends"
+                                contentDescription = if (messagesUnread > 0) "Messages, $messagesUnread unread" else "Messages"
                             },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.size(19.dp), tint = LatentColors.Paper)
-                        if (requests > 0) {
+                        if (messagesUnread > 0) {
                             Box(
                                 Modifier
                                     .align(Alignment.TopEnd)

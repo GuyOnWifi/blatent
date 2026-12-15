@@ -379,6 +379,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     contentDescription = "Focus settings",
                     onClick = { showSettingsSheet = true },
                     size = 22,
+                    sparkle = true,
                 )
             }
             SessionClock(

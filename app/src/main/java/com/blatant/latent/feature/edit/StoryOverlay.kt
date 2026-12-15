@@ -124,7 +124,7 @@ class StoryOverlayPainter(context: Context) {
             TimerStyle.Clock -> {
                 val now = Instant.ofEpochSecond(spec.startedAtSec + elapsed).atZone(ZoneId.systemDefault())
                 val main = clockFmt.format(now)
-                val ampm = ampmFmt.format(now)
+                val ampm = ampmFmt.format(now).lowercase(Locale.US)
                 text.typeface = sans
                 text.textSize = w * 0.10f
                 val mainW = text.measureText(main)
@@ -187,7 +187,10 @@ class StoryOverlayPainter(context: Context) {
             text.typeface = mono
             text.textSize = w * 0.03f
             text.letterSpacing = 0.1f
-            canvas.drawText(dateFmt.format(at).uppercase(Locale.US), cx, y, text)
+            canvas.drawText(
+                dateFmt.format(at).uppercase(Locale.US).replace(" AM", " am").replace(" PM", " pm"),
+                cx, y, text,
+            )
             text.letterSpacing = 0f
             y += w * 0.085f
         }

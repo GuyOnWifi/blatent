@@ -165,18 +165,26 @@ fun StudyGroupScreen(nav: NavHostController) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item(key = "title") {
-                Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        tint = LatentColors.Text2,
-                        modifier = Modifier
+                Box(Modifier.fillMaxWidth().height(44.dp)) {
+                    // House back button: 44dp Control circle, top-left, like the
+                    // profile and history screens.
+                    Box(
+                        Modifier
                             .align(Alignment.CenterStart)
+                            .size(44.dp)
                             .clip(CircleShape)
-                            .clickable(role = Role.Button) { nav.popBackStack() }
-                            // 24dp glyph + 10dp on each side = a 44dp target
-                            .padding(10.dp),
-                    )
+                            .background(LatentColors.Control)
+                            .border(1.dp, LatentColors.Border, CircleShape)
+                            .clickable(role = Role.Button) { nav.popBackStack() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = LatentColors.Paper,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                     Text(
                         "Study Group",
                         style = LatentTypography.serif,
@@ -231,11 +239,32 @@ fun StudyGroupScreen(nav: NavHostController) {
                                     color = LatentColors.Text3,
                                 )
                             }
+                            val together = week.standings.sumOf { it.totalSec }
+                            Column(Modifier.padding(horizontal = 18.dp)) {
+                                Text(
+                                    "This Week",
+                                    style = LatentTypography.mono.copy(fontSize = 11.sp),
+                                    color = LatentColors.Text3,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "${formatHm(together)} together",
+                                    style = LatentTypography.serif.copy(fontSize = 22.sp, lineHeight = 26.sp),
+                                    color = LatentColors.Paper,
+                                )
+                            }
+                            Spacer(Modifier.height(14.dp))
                             RaceChart(
                                 week,
                                 Modifier.fillMaxWidth().height(220.dp).padding(horizontal = 18.dp),
                             )
                             Spacer(Modifier.height(18.dp))
+                            Text(
+                                "LEADERBOARD",
+                                style = LatentTypography.mono.copy(fontSize = 11.sp),
+                                color = LatentColors.Text3,
+                                modifier = Modifier.padding(horizontal = 18.dp).padding(bottom = 6.dp),
+                            )
                             val leader = week.standings.first().totalSec.coerceAtLeast(1)
                             week.standings.forEachIndexed { i, s ->
                                 LeaderRow(
@@ -243,6 +272,7 @@ fun StudyGroupScreen(nav: NavHostController) {
                                     standing = s,
                                     shareOfLeader = s.totalSec.toFloat() / leader,
                                     isMe = s.handle == week.meHandle,
+                                    loggedToday = hasLoggedToday(week, s.handle),
                                     onNudge = {
                                         // only claim "Nudged" once the server agrees; it can refuse
                                         scope.launch {
@@ -337,6 +367,17 @@ private fun BoardEmpty(body: String, action: String? = null, onAction: () -> Uni
             )
         }
     }
+}
+
+/** True when this member's cumulative line moved today, i.e. they logged time today. */
+private fun hasLoggedToday(board: GroupBoard, handle: String): Boolean {
+    val series = board.daily[handle] ?: return false
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val start = java.time.Instant.ofEpochSecond(board.weekStartSec).atZone(zone).toLocalDate()
+    val todayIdx = (today.toEpochDay() - start.toEpochDay()).toInt().coerceIn(0, 6)
+    val before = if (todayIdx == 0) 0L else series[todayIdx - 1]
+    return series[todayIdx] > before
 }
 
 /** One series' cached paint: the path, its colour and stroke width in px. */
@@ -489,6 +530,7 @@ private fun LeaderRow(
     standing: GroupStanding,
     shareOfLeader: Float,
     isMe: Boolean,
+    loggedToday: Boolean,
     onNudge: () -> Unit,
 ) {
     Row(
@@ -513,7 +555,7 @@ private fun LeaderRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (!isMe && standing.lockedInNow != true) {
+                if (!isMe && !loggedToday) {
                     Spacer(Modifier.width(10.dp))
                     Text(
                         "Nudge",

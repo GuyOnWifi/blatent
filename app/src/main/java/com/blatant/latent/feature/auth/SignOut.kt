@@ -17,6 +17,7 @@ suspend fun signOutAndClear() {
     if (Supabase.enabled) runCatching { Supabase.client.auth.signOut() }
     FriendsRepository.clear()
     runCatching { com.blatant.latent.feature.activity.ActivityRepository.clear() }
+    runCatching { com.blatant.latent.feature.messages.MessagesRepository.clear() }
     runCatching { SocialRepository.shared.clearLocal() }
     runCatching {
         AppDatabase.instance.profileDao().upsert(

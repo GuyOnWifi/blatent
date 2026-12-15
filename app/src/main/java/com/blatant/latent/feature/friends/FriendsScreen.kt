@@ -297,9 +297,9 @@ fun FriendsScreen(nav: NavHostController) {
             ) {
                 HeaderTile(
                     label = "Messages",
-                    background = Color(0xFF34C759),
-                    content = { Icon(Icons.Rounded.ChatBubble, null, Modifier.size(26.dp), tint = Color.White) },
-                ) { note = "Messages are coming soon." }
+                    background = LatentColors.Control,
+                    content = { Icon(Icons.Rounded.ChatBubble, null, Modifier.size(26.dp), tint = LatentColors.Paper) },
+                ) { nav.navigate(Routes.MESSAGES) }
                 HeaderTile(
                     label = "Share",
                     background = LatentColors.Control,
@@ -520,6 +520,17 @@ private fun Requested(p: Person?, onCancel: (String) -> Unit) {
     }
 }
 
+/** Warm initial-disc colors for friends without a photo (iOS uses amber/pink). */
+private val AvatarWarm = listOf(
+    Color(0xFFD9A45B),
+    Color(0xFFC4677E),
+    Color(0xFFC9704A),
+    Color(0xFFB58A6A),
+)
+
+private fun avatarFallbackColor(seed: String): Color =
+    AvatarWarm[((seed.hashCode() % AvatarWarm.size) + AvatarWarm.size) % AvatarWarm.size]
+
 @Composable
 internal fun PersonRow(
     p: Person,
@@ -535,11 +546,18 @@ internal fun PersonRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(44.dp).clip(CircleShape).background(LatentColors.Control),
+            Modifier.size(44.dp).clip(CircleShape).background(avatarFallbackColor(p.handle)),
             contentAlignment = Alignment.Center,
         ) {
-            if (p.avatarUrl != null) AsyncImage(p.avatarUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else Icon(Icons.Rounded.Person, null, Modifier.size(22.dp), tint = LatentColors.Text3)
+            if (p.avatarUrl != null) {
+                AsyncImage(p.avatarUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                Text(
+                    p.displayName.ifBlank { p.handle }.trim().firstOrNull()?.uppercase() ?: "?",
+                    style = LatentTypography.sansSemibold.copy(fontSize = 18.sp),
+                    color = LatentColors.Paper,
+                )
+            }
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {

@@ -287,11 +287,11 @@ fun liveClock(sec: Long): String =
 
 private val clockFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 
-/** "9:50 PM – 3:02 AM": when the stretch of work actually happened. */
+/** "9:50 pm – 3:02 am": when the stretch of work actually happened. */
 fun timeRange(startSec: Long, durationSec: Long): String {
     val zone = ZoneId.systemDefault()
-    val a = Instant.ofEpochSecond(startSec).atZone(zone).format(clockFmt)
-    val b = Instant.ofEpochSecond(startSec + durationSec).atZone(zone).format(clockFmt)
+    val a = Instant.ofEpochSecond(startSec).atZone(zone).format(clockFmt).lowercase(Locale.US)
+    val b = Instant.ofEpochSecond(startSec + durationSec).atZone(zone).format(clockFmt).lowercase(Locale.US)
     return "$a – $b"
 }
 

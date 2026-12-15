@@ -474,7 +474,7 @@ private fun TimersTab(spec: StorySpec, onSpec: (StorySpec) -> Unit) {
                 TimerStyle.Stopwatch -> Text("1:24:00", style = face, color = LatentColors.Paper)
                 TimerStyle.Clock -> Row(verticalAlignment = Alignment.Bottom) {
                     Text("10:06:00", style = face, color = LatentColors.Paper)
-                    Text(" PM", style = LatentTypography.sans.copy(fontSize = 9.sp), color = LatentColors.Paper,
+                    Text(" pm", style = LatentTypography.sans.copy(fontSize = 9.sp), color = LatentColors.Paper,
                         modifier = Modifier.padding(bottom = 4.dp))
                 }
                 TimerStyle.Ring -> Box(contentAlignment = Alignment.Center) {
@@ -507,7 +507,7 @@ private fun StickersTab(spec: StorySpec, onSpec: (StorySpec) -> Unit) {
                     color = c, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp),
                 )
                 Sticker.Duration -> Text("2h 51m", style = LatentTypography.serif.copy(fontSize = 20.sp), color = c)
-                Sticker.Date -> Text("SEP 15 · 8:42 PM", style = LatentTypography.mono.copy(fontSize = 9.sp), color = c)
+                Sticker.Date -> Text("SEP 15 · 8:42 pm", style = LatentTypography.mono.copy(fontSize = 9.sp), color = c)
                 Sticker.Wordmark -> Text("Latent.", style = LatentTypography.serif.copy(fontSize = 20.sp), color = c)
                 Sticker.Streak -> Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("🔥", fontSize = 16.sp)

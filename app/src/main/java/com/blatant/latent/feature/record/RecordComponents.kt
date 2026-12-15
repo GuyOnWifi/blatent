@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,6 +52,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -103,6 +105,7 @@ internal fun OverlayIcon(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     size: Int = 24,
+    sparkle: Boolean = false,
 ) {
     Box(
         modifier
@@ -111,12 +114,38 @@ internal fun OverlayIcon(
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            icon,
-            contentDescription = contentDescription,
-            tint = LatentColors.Paper.copy(alpha = if (enabled) 1f else 0.35f),
-            modifier = Modifier.size(size.dp),
-        )
+        val tint = LatentColors.Paper.copy(alpha = if (enabled) 1f else 0.35f)
+        Box(Modifier.size(size.dp)) {
+            Icon(
+                icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (sparkle) {
+                // iOS pairs the crescent moon with a small four-point star.
+                Canvas(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 4.dp, y = (-3).dp)
+                        .size(8.dp),
+                ) {
+                    val w = this.size.width
+                    val h = this.size.height
+                    val cx = w / 2f
+                    val cy = h / 2f
+                    val star = Path().apply {
+                        moveTo(cx, 0f)
+                        quadraticTo(cx, cy, w, cy)
+                        quadraticTo(cx, cy, cx, h)
+                        quadraticTo(cx, cy, 0f, cy)
+                        quadraticTo(cx, cy, cx, 0f)
+                        close()
+                    }
+                    drawPath(star, tint)
+                }
+            }
+        }
     }
 }
 

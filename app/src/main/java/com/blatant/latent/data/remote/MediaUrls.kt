@@ -12,12 +12,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -37,9 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object MediaUrls {
 
-    private val client = OkHttpClient.Builder()
-        .callTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val client get() = ApiHttp.client
     private val cache = ConcurrentHashMap<String, String?>()
     private val locks = ConcurrentHashMap<String, Mutex>()
 
@@ -85,6 +84,7 @@ object MediaUrls {
      * the URL only exists after this signed call.
      */
     suspend fun signed(mediaIds: Collection<String>): Map<String, Signed> = withContext(Dispatchers.IO) {
+        val tStart = System.currentTimeMillis()
         val now = System.currentTimeMillis()
         val out = HashMap<String, Signed>()
         val missing = ArrayList<String>()
@@ -92,6 +92,7 @@ object MediaUrls {
             val hit = signedCache[id]
             if (hit != null && now - hit.first < SIGNED_TTL_MS) out[id] = hit.second else missing += id
         }
+        android.util.Log.i("StartupProf", "signed(): total=${mediaIds.size} missing=${missing.size} cacheHits=${out.size} resolve=${System.currentTimeMillis()-tStart}ms")
         if (missing.isEmpty()) return@withContext out
         val token = runCatching { Supabase.client.auth.currentSessionOrNull()?.accessToken }.getOrNull()
         if (token == null) {
@@ -101,37 +102,44 @@ object MediaUrls {
         // The function rejects more than 50 media ids per call ("media_ids exceeds 50"),
         // so a full feed of 51+ rows is batched. A 400 on the whole set would have
         // dropped every poster on screen.
-        val parsed = ArrayList<Pair<String, Signed>>()
-        for (batch in missing.chunked(50)) {
-            val body = buildString {
-                append("{\"media_ids\":[")
-                append(batch.joinToString(",") { "\"" + it.replace("\"", "") + "\"" })
-                append("]}")
-            }.toRequestBody("application/json".toMediaType())
-            val request = Request.Builder()
-                .url(BuildConfig.SUPABASE_URL.trimEnd('/') + "/functions/v1/media-playback-url")
-                .header("apikey", BuildConfig.SUPABASE_ANON_KEY)
-                .header("Authorization", "Bearer " + token)
-                .post(body)
-                .build()
-            runCatching {
-                client.newCall(request).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
-                    android.util.Log.i("MediaUrls", "signed(): HTTP ${resp.code} for ${batch.size} ids: ${text.take(120)}")
-                    if (!resp.isSuccessful) return@use
-                    val items = Json.parseToJsonElement(text).jsonObject["items"] as? JsonArray ?: return@use
-                    items.forEach { el ->
-                        val o = el.jsonObject
-                        val id = (o["media_id"] as? JsonPrimitive)?.content ?: return@forEach
-                        parsed += id to Signed(
-                            playback = (o["playback_url"] as? JsonPrimitive)?.contentOrNull,
-                            thumbnail = (o["thumbnail_url"] as? JsonPrimitive)?.contentOrNull,
-                        )
-                    }
+        val parsed = coroutineScope {
+            missing.chunked(50).map { batch ->
+                async(Dispatchers.IO) {
+                    val body = buildString {
+                        append("{\"media_ids\":[")
+                        append(batch.joinToString(",") { "\"" + it.replace("\"", "") + "\"" })
+                        append("]}")
+                    }.toRequestBody("application/json".toMediaType())
+                    val request = Request.Builder()
+                        .url(BuildConfig.SUPABASE_URL.trimEnd('/') + "/functions/v1/media-playback-url")
+                        .header("apikey", BuildConfig.SUPABASE_ANON_KEY)
+                        .header("Authorization", "Bearer " + token)
+                        .post(body)
+                        .build()
+                    runCatching {
+                        client.newCall(request).execute().use { resp ->
+                            val text = resp.body?.string().orEmpty()
+                            android.util.Log.i("MediaUrls", "signed(): HTTP ${resp.code} for ${batch.size} ids")
+                            if (!resp.isSuccessful) return@use emptyList<Pair<String, Signed>>()
+                            val items = Json.parseToJsonElement(text).jsonObject["items"] as? JsonArray
+                                ?: return@use emptyList()
+                            items.mapNotNull { el ->
+                                val o = el.jsonObject
+                                val id = (o["media_id"] as? JsonPrimitive)?.content
+                                    ?: return@mapNotNull null
+                                id to Signed(
+                                    playback = (o["playback_url"] as? JsonPrimitive)?.contentOrNull,
+                                    thumbnail = (o["thumbnail_url"] as? JsonPrimitive)?.contentOrNull,
+                                )
+                            }
+                        }
+                    }.onFailure { android.util.Log.w("MediaUrls", "signed() batch failed", it) }
+                        .getOrDefault(emptyList())
                 }
-            }.onFailure { android.util.Log.w("MediaUrls", "signed() batch failed", it) }
+            }.awaitAll().flatten()
         }
         val stamp = System.currentTimeMillis()
+        android.util.Log.i("StartupProf", "signed(): network total=${stamp-tStart}ms parsed=${parsed.size}")
         for ((id, urls) in parsed) {
             signedCache[id] = stamp to urls
             out[id] = urls

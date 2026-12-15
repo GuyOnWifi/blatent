@@ -236,35 +236,41 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
 
 @Composable
 private fun TopBar(onBack: () -> Unit, onShare: (() -> Unit)?, onDelete: (() -> Unit)?) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).height(44.dp),
     ) {
-        CircleButton(onBack) {
+        CircleButton(onBack, Modifier.align(Alignment.CenterStart)) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = LatentColors.Paper)
         }
-        Spacer(Modifier.weight(1f))
-        if (onShare != null) {
-            CircleButton(onShare) {
-                Icon(Icons.Rounded.IosShare, contentDescription = "Share", tint = LatentColors.Paper)
-            }
-        }
-        if (onDelete != null) {
-            var menu by remember { mutableStateOf(false) }
-            Spacer(Modifier.width(8.dp))
-            Box {
-                CircleButton({ menu = true }) {
-                    Icon(Icons.Rounded.MoreHoriz, contentDescription = "More", tint = LatentColors.Paper)
+        Text(
+            "History.",
+            style = LatentTypography.serif.copy(fontSize = 32.sp, lineHeight = 36.sp),
+            color = LatentColors.Paper,
+            modifier = Modifier.align(Alignment.Center),
+        )
+        Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
+            if (onShare != null) {
+                CircleButton(onShare) {
+                    Icon(Icons.Rounded.IosShare, contentDescription = "Share", tint = LatentColors.Paper)
                 }
-                DropdownMenu(
-                    expanded = menu,
-                    onDismissRequest = { menu = false },
-                    containerColor = LatentColors.Control,
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Delete post", style = LatentTypography.sans, color = LatentColors.Recording) },
-                        onClick = { menu = false; onDelete() },
-                    )
+            }
+            if (onDelete != null) {
+                var menu by remember { mutableStateOf(false) }
+                if (onShare != null) Spacer(Modifier.width(8.dp))
+                Box {
+                    CircleButton({ menu = true }) {
+                        Icon(Icons.Rounded.MoreHoriz, contentDescription = "More", tint = LatentColors.Paper)
+                    }
+                    DropdownMenu(
+                        expanded = menu,
+                        onDismissRequest = { menu = false },
+                        containerColor = LatentColors.Control,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Delete post", style = LatentTypography.sans, color = LatentColors.Recording) },
+                            onClick = { menu = false; onDelete() },
+                        )
+                    }
                 }
             }
         }
@@ -272,9 +278,9 @@ private fun TopBar(onBack: () -> Unit, onShare: (() -> Unit)?, onDelete: (() -> 
 }
 
 @Composable
-private fun CircleButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun CircleButton(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Box(
-        Modifier
+        modifier
             .size(44.dp)
             .clip(CircleShape)
             .background(LatentColors.Surface)
@@ -313,18 +319,6 @@ private fun DetailCard(
             }
             if (playing && source != null) {
                 VideoSurface(source, Modifier.fillMaxSize())
-            } else if (source != null && comments.isEmpty()) {
-                Icon(
-                    Icons.Rounded.PlayArrow,
-                    contentDescription = "Play",
-                    tint = LatentColors.Paper,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.35f))
-                        .padding(10.dp),
-                )
             }
         },
     )
@@ -370,7 +364,7 @@ private fun VideoSurface(uri: Uri, modifier: Modifier) {
 @Composable
 private fun CommentRow(c: FeedComment) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-        Avatar(c.authorAvatarUrl, c.authorHandle, 34.dp)
+        Avatar(c.authorAvatarUrl, c.authorHandle.ifBlank { "Someone" }, 34.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -518,14 +512,21 @@ private fun BoxScope.CommentBubbles(comments: List<FeedComment>) {
         comments.forEachIndexed { i, c ->
             Row(
                 Modifier
-                    .padding(start = if (i == 0) 0.dp else 28.dp)
+                    .padding(start = if (i == 0) 12.dp else 28.dp)
                     .clip(RoundedCornerShape(22.dp))
                     .background(LatentColors.Surface.copy(alpha = 0.94f))
                     .border(1.dp, LatentColors.Border, RoundedCornerShape(22.dp))
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Avatar(c.authorAvatarUrl, c.authorHandle, 40.dp)
+                Box(
+                    Modifier
+                        .size(46.dp)
+                        .border(1.5.dp, LatentColors.Accent.copy(alpha = 0.85f), CircleShape)
+                        .padding(3.dp),
+                ) {
+                    Avatar(c.authorAvatarUrl, c.authorHandle.ifBlank { "Someone" }, 40.dp)
+                }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(

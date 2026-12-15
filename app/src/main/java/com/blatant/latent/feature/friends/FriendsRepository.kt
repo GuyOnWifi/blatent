@@ -12,12 +12,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
 
 /** Someone on Latent, plus the friendship row that links them to you (when there is one). */
 data class Person(
@@ -26,6 +32,12 @@ data class Person(
     val displayName: String,
     val avatarUrl: String?,
     val friendshipId: String? = null,
+    /** IANA zone from list_friends, used to judge "logged today" in their day. */
+    val timeZone: String? = null,
+    /** Weekly streak as the backend displays it (`streak_states.state.displayed`). */
+    val streakWeeks: Int? = null,
+    /** True when they have a session today in their own time zone. */
+    val loggedToday: Boolean? = null,
 )
 
 /** Where you stand with someone, in the words the buttons use. */
@@ -108,9 +120,25 @@ object FriendsRepository {
             val friends = runCatching { rpcList("list_friends") }.getOrNull()
             val incoming = runCatching { rpcList("list_friend_requests") }.getOrNull()
             val sent = runCatching { rpcList("list_sent_requests") }.getOrNull()
+            val baseFriends = friends ?: old.friends
+            val ids = baseFriends.map { it.id }
+            // Both calls are batched over the friend ids. If either fails we keep
+            // the last values instead of flashing a row's streak/check away.
+            val streaks = if (ids.isEmpty()) emptyMap() else
+                runCatching { fetchStreaks(ids) }.getOrNull()
+            val logged = if (ids.isEmpty()) emptySet() else
+                runCatching { fetchLoggedToday(ids, baseFriends) }.getOrNull()
+            val oldById = old.friends.associateBy { it.id }
+            val enriched = baseFriends.map { p ->
+                val o = oldById[p.id]
+                p.copy(
+                    streakWeeks = streaks?.get(p.id) ?: o?.streakWeeks,
+                    loggedToday = logged?.let { p.id in it } ?: o?.loggedToday,
+                )
+            }
             val loaded = old.loaded || friends != null || incoming != null || sent != null
             _state.value = FriendsSnapshot(
-                friends = friends ?: old.friends,
+                friends = enriched,
                 incoming = incoming ?: old.incoming,
                 sent = sent ?: old.sent,
                 loaded = loaded,
@@ -119,6 +147,63 @@ object FriendsRepository {
             )
         }
     }
+
+    /**
+     * rpc streak_states(p_user_ids) → one row per person:
+     * {user_id, authoritative, state:{displayed, current, ...}}. `displayed` is
+     * the same number the iPhone puts next to the flame ("7 week streak").
+     */
+    private suspend fun fetchStreaks(ids: List<String>): Map<String, Int> =
+        withNetworkTimeout {
+            Supabase.client.postgrest.rpc("streak_states", buildJsonObject {
+                put("p_user_ids", JsonArray(ids.map { JsonPrimitive(it) }))
+            }).decodeList<JsonObject>().mapNotNull { row ->
+                val id = row.str("user_id") ?: return@mapNotNull null
+                val state = row["state"] as? JsonObject ?: return@mapNotNull null
+                val n = (state["displayed"] as? JsonPrimitive)?.intOrNull
+                    ?: (state["current"] as? JsonPrimitive)?.intOrNull
+                    ?: return@mapNotNull null
+                id to n
+            }.toMap()
+        }
+
+    /**
+     * Who studied today: one batched read over the friends' visible sessions.
+     * `streak_states` has no "logged today" flag, so this asks the sessions table
+     * directly and compares each session's local date to the friend's own day.
+     */
+    private suspend fun fetchLoggedToday(ids: List<String>, friends: List<Person>): Set<String> {
+        val zones = friends.associate { it.id to it.timeZone }
+        val earliest = zones.values.map { zoneOf(it) }.distinct()
+            .plus(ZoneId.systemDefault())
+            .minOfOrNull { zone ->
+                LocalDate.now(zone).minusDays(1).atStartOfDay(zone).toInstant()
+            }
+        val rows = withNetworkTimeout {
+            Supabase.client.from("sessions")
+                .select(Columns.raw("owner_id, started_at, time_zone")) {
+                    filter {
+                        isIn("owner_id", ids)
+                        if (earliest != null) gte("started_at", earliest.toString())
+                    }
+                    limit(1000)
+                }
+                .decodeList<JsonObject>()
+        }
+        return rows.mapNotNull { row ->
+            val uid = row.str("owner_id") ?: return@mapNotNull null
+            val started = row.str("started_at")?.let {
+                runCatching { OffsetDateTime.parse(it).toInstant() }.getOrNull()
+            } ?: return@mapNotNull null
+            val zone = zoneOf(zones[uid] ?: row.str("time_zone"))
+            if (started.atZone(zone).toLocalDate() == LocalDate.now(zone)) uid else null
+        }.toSet()
+    }
+
+    private fun zoneOf(name: String?): ZoneId =
+        runCatching {
+            if (name.isNullOrBlank()) ZoneId.systemDefault() else ZoneId.of(name)
+        }.getOrDefault(ZoneId.systemDefault())
 
     /**
      * Someone else's friend list — for tapping the Friends stat on a profile
@@ -223,9 +308,10 @@ object FriendsRepository {
             displayName = str("display_name") ?: handle,
             avatarUrl = str("avatar_url"),
             friendshipId = str("friendship_id"),
+            timeZone = str("time_zone"),
         )
     }
 
     private fun JsonObject.str(key: String): String? =
-        ((get(key) as? JsonElement)?.takeIf { it !is JsonNull } as? JsonPrimitive)?.content
+        ((get(key) as? JsonElement)?.takeIf { it !is JsonNull } as? JsonPrimitive)?.contentOrNull
 }

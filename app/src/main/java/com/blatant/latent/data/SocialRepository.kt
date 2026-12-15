@@ -2,6 +2,7 @@ package com.blatant.latent.data
 
 import com.blatant.latent.analytics.Analytics
 import com.blatant.latent.data.local.AppDatabase
+import com.blatant.latent.data.remote.KudosCounts
 import com.blatant.latent.data.remote.MediaUrls
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.data.remote.withNetworkTimeout
@@ -164,8 +165,12 @@ class SocialRepository(private val db: AppDatabase) {
     // ---------------------------------------------------------------- feed
 
     /** Friends' shared sessions, newest first. Refetches on realtime changes. */
-    fun feed(): Flow<FeedState> = whenSignedIn(FeedState(loaded = true)) {
+    fun feed(): Flow<FeedState> {
+        val callT = android.os.SystemClock.elapsedRealtime()
+        return whenSignedIn(FeedState(loaded = true)) {
         flow {
+            val flowT = android.os.SystemClock.elapsedRealtime()
+            android.util.Log.i("StartupProf", "feed flow start +${flowT - callT}ms")
             // Paint the last answer immediately, then refresh underneath it. Without
             // this every launch (and every return to Home) stared at "Loading your
             // friends…" until PostgREST answered.
@@ -175,13 +180,19 @@ class SocialRepository(private val db: AppDatabase) {
             // probes (up to 15 round trips per uncached key) resolve afterwards and
             // patch the URLs in a second emit, so the feed never blocks on them.
             var last: List<FeedItem> = cached?.items ?: emptyList()
+            val tf = android.os.SystemClock.elapsedRealtime()
             val first = fetchFeed(withMedia = false)
+            android.util.Log.i("StartupProf", "fetchFeed(noMedia) ${android.os.SystemClock.elapsedRealtime() - tf}ms items=${first?.size}")
             if (first == null) {
                 emit(FeedState(loaded = true, failed = true))
             } else {
                 last = first
                 emit(FeedState(last, loaded = true).also { cachedFeed = it })
-                emit(FeedState(withMedia(last), loaded = true).also { cachedFeed = it })
+                val tw = android.os.SystemClock.elapsedRealtime()
+                val withM = withMedia(last)
+                android.util.Log.i("StartupProf", "withMedia total ${android.os.SystemClock.elapsedRealtime() - tw}ms; first paint at +${android.os.SystemClock.elapsedRealtime() - callT}ms")
+                emit(FeedState(withM, loaded = true).also { cachedFeed = it })
+                android.util.Log.i("StartupProf", "fully enriched at +${android.os.SystemClock.elapsedRealtime() - callT}ms")
             }
             changes("feed", listOf("sessions", "kudos", "comments")).collect {
                 val next = fetchFeed(withMedia = false)
@@ -193,6 +204,7 @@ class SocialRepository(private val db: AppDatabase) {
                     emit(FeedState(withMedia(last), loaded = true).also { cachedFeed = it })
                 }
             }
+        }
         }
     }
 
@@ -295,98 +307,93 @@ class SocialRepository(private val db: AppDatabase) {
         // feed with no media rows at all — hence no signed URLs and gradient posters.
         // With session_id=in.(…) it answers in ~70 ms.
         val pageIds = items.map { it.session.id }
-        val rows = runCatching {
-            Supabase.client.from("media")
-                .select(Columns.raw("id, session_id, kind, storage_key, thumbnail_key, preview, position")) {
-                    filter { isIn("session_id", pageIds) }
-                    limit(500)
+        return coroutineScope {
+            // Kudos counts/names only need the session ids, so they run in parallel
+            // with the media lookup + signed URL mint instead of after them.
+            val tKudos = android.os.SystemClock.elapsedRealtime()
+            val kudosJob = async {
+                runCatching { KudosCounts.fetch(pageIds) }.getOrNull()
+            }
+            val tMedia = android.os.SystemClock.elapsedRealtime()
+            val rows = runCatching {
+                Supabase.client.from("media")
+                    .select(Columns.raw("id, session_id, kind, storage_key, thumbnail_key, preview, position")) {
+                        filter { isIn("session_id", pageIds) }
+                        limit(500)
+                    }
+                    .decodeList<JsonObject>()
+            }.onFailure { android.util.Log.w("FeedMedia", "media query failed", it) }.getOrDefault(emptyList())
+            android.util.Log.i("StartupProf", "media query ${android.os.SystemClock.elapsedRealtime() - tMedia}ms rows=${rows.size}")
+            // A session can hold a timelapse plus image slides ordered by `position`.
+            // The clip is the timelapse row; the cover is the first image, or the
+            // timelapse's own poster when there is no image. Picking row 0 blindly
+            // dropped the video for any session whose first row was an image.
+            val bySession = rows.groupBy { it.str("session_id").orEmpty() }
+            val chosen = items.associate { item ->
+                val media = bySession[item.session.id].orEmpty()
+                val video = media.filter { it.str("kind") == "timelapse" }
+                    .minByOrNull { it.long("position") ?: Long.MAX_VALUE }
+                val cover = media.filter { it.str("kind") == "image" }
+                    .minByOrNull { it.long("position") ?: Long.MAX_VALUE }
+                item.session.id to (video to cover)
+            }
+            // Ask the backend for signed R2 URLs for every media row on screen (one
+            // batched call per 50 ids). This is the only way clips load: the bucket is
+            // private and the link is minted per media id, 15 minutes at a time.
+            val tSigned = android.os.SystemClock.elapsedRealtime()
+            val signed = runCatching {
+                MediaUrls.signed(chosen.values.flatMap { (video, cover) -> listOfNotNull(video?.str("id"), cover?.str("id")) })
+            }.getOrDefault(emptyMap())
+            android.util.Log.i("StartupProf", "signed ${android.os.SystemClock.elapsedRealtime() - tSigned}ms got=${signed.size}")
+            android.util.Log.i("FeedMedia", "rows=${rows.size} chosen=${chosen.size} signed=${signed.size}")
+            // Fallback for objects uploaded somewhere else by older builds (a
+            // "remote" pointer key) — resolved from the key itself, no probing needed.
+            val urls = coroutineScope {
+                chosen.values.flatMap { (video, cover) ->
+                    listOfNotNull(video, cover).flatMap { row ->
+                        listOfNotNull(row.str("storage_key"), row.str("thumbnail_key"))
+                    }.filter { MediaUrls.remoteTarget(it) != null }
+                }.distinct().map { key -> async { key to MediaUrls.resolve(key) } }.awaitAll().toMap()
+            }
+            val tAwait = android.os.SystemClock.elapsedRealtime()
+            val kudos = kudosJob.await()
+            android.util.Log.i("StartupProf", "kudos total ${android.os.SystemClock.elapsedRealtime() - tKudos}ms waitAfterMedia=${android.os.SystemClock.elapsedRealtime() - tAwait}ms sessions=${kudos?.counts?.size}")
+            if (kudos != null && myId != null) {
+                _myKudos.update { mine -> mine - pageIds.toSet() + kudos.mine }
+            }
+            items.map { item ->
+                val (video, cover) = chosen[item.session.id] ?: (null to null)
+                var out = item
+                if (video != null || cover != null) {
+                    val videoSigned = video?.str("id")?.let { signed[it] }
+                    val coverSigned = cover?.str("id")?.let { signed[it] }
+                    val posterKey = cover?.str("thumbnail_key") ?: video?.str("thumbnail_key")
+                    out = item.copy(
+                        session = item.session.copy(
+                            videoRemoteUrl = videoSigned?.playback ?: video?.str("storage_key")?.let { urls[it] },
+                            thumbnailRemoteUrl = coverSigned?.thumbnail
+                                ?: videoSigned?.thumbnail
+                                ?: posterKey?.let { urls[it] }
+                                ?: cover?.str("storage_key")?.let { urls[it] },
+                        ),
+                        posterColors = previewPalette((cover ?: video)?.str("preview")),
+                    )
                 }
-                .decodeList<JsonObject>()
-        }.onFailure { android.util.Log.w("FeedMedia", "media query failed", it) }.getOrDefault(emptyList())
-        // A session can hold a timelapse plus image slides ordered by `position`.
-        // The clip is the timelapse row; the cover is the first image, or the
-        // timelapse's own poster when there is no image. Picking row 0 blindly
-        // dropped the video for any session whose first row was an image.
-        val bySession = rows.groupBy { it.str("session_id").orEmpty() }
-        val chosen = items.associate { item ->
-            val media = bySession[item.session.id].orEmpty()
-            val video = media.filter { it.str("kind") == "timelapse" }
-                .minByOrNull { it.long("position") ?: Long.MAX_VALUE }
-            val cover = media.filter { it.str("kind") == "image" }
-                .minByOrNull { it.long("position") ?: Long.MAX_VALUE }
-            item.session.id to (video to cover)
-        }
-        // Ask the backend for signed R2 URLs for every media row on screen (one
-        // batched call). This is the only way clips load: the bucket is private and
-        // the link is minted per media id, 15 minutes at a time.
-        val signed = runCatching {
-            MediaUrls.signed(chosen.values.flatMap { (video, cover) -> listOfNotNull(video?.str("id"), cover?.str("id")) })
-        }.getOrDefault(emptyMap())
-        android.util.Log.i("FeedMedia", "rows=${rows.size} chosen=${chosen.size} signed=${signed.size}")
-        // Fallback for objects uploaded somewhere else by older builds (a
-        // "remote" pointer key) — resolved from the key itself, no probing needed.
-        val urls = coroutineScope {
-            chosen.values.flatMap { (video, cover) ->
-                listOfNotNull(video, cover).flatMap { row ->
-                    listOfNotNull(row.str("storage_key"), row.str("thumbnail_key"))
-                }.filter { MediaUrls.remoteTarget(it) != null }
-            }.distinct().map { key -> async { key to MediaUrls.resolve(key) } }.awaitAll().toMap()
-        }
-        // One bounded query for who gave kudos on the cards on screen. This is what
-        // the feed used to embed per card; on its own it costs ~70 ms.
-        val names = runCatching { kudosNames(items.map { it.session.id }) }
-            .getOrDefault(emptyMap())
-        return items.map { item ->
-            val (video, cover) = chosen[item.session.id] ?: return@map item
-            if (video == null && cover == null) return@map item
-            val videoSigned = video?.str("id")?.let { signed[it] }
-            val coverSigned = cover?.str("id")?.let { signed[it] }
-            val posterKey = cover?.str("thumbnail_key") ?: video?.str("thumbnail_key")
-            item.copy(
-                session = item.session.copy(
-                    videoRemoteUrl = videoSigned?.playback ?: video?.str("storage_key")?.let { urls[it] },
-                    thumbnailRemoteUrl = coverSigned?.thumbnail
-                        ?: videoSigned?.thumbnail
-                        ?: posterKey?.let { urls[it] }
-                        ?: cover?.str("storage_key")?.let { urls[it] },
-                ),
-                posterColors = previewPalette((cover ?: video)?.str("preview")),
-                // first names, the way the card says "Kudos from Shlok and 7 others"
-                // (a non-friend's profile is hidden by RLS, so they're simply not named)
-                kudosUsers = names[item.session.id].orEmpty(),
-            )
-        }
-    }
-
-    /**
-     * The first few kudos-givers per session, in one request, plus which of them
-     * were you (that also refreshes [myKudos]). Bounded to a few hundred rows so a
-     * viral post can't turn the home feed into a megabyte.
-     */
-    private suspend fun kudosNames(sessionIds: List<String>): Map<String, List<String>> {
-        if (sessionIds.isEmpty() || !Supabase.enabled) return emptyMap()
-        val rows = Supabase.client.from("kudos")
-            .select(Columns.raw("session_id, actor_id, actor:profiles!actor_id(username, display_name)")) {
-                filter { isIn("session_id", sessionIds) }
-                order("created_at", Order.DESCENDING)
-                limit(300)
-            }
-            .decodeList<JsonObject>()
-        val me = myId
-        if (me != null) {
-            _myKudos.update { mine ->
-                mine - sessionIds.toSet() + rows.filter { it.str("actor_id") == me }.mapNotNull { it.str("session_id") }
-            }
-        }
-        return rows.groupBy { it.str("session_id").orEmpty() }
-            .mapValues { (_, list) ->
-                list.mapNotNull { k ->
-                    val u = k.obj("actor")
-                    u?.str("display_name")?.substringBefore(' ')?.takeIf(String::isNotBlank)
-                        ?: u?.str("username")
+                val info = kudos
+                if (info != null) {
+                    val count = info.counts[item.session.id]
+                    if (count != null || info.names[item.session.id] != null) {
+                        out = out.copy(
+                            session = if (count != null) out.session.copy(kudosCount = count) else out.session,
+                            // first names, the way the card says "Kudos from Shlok and 7 others"
+                            // (a non-friend's profile is hidden by RLS, so they're simply not named)
+                            kudosUsers = info.names[item.session.id].orEmpty(),
+                        )
+                    }
                 }
+                out
             }
-            .filterKeys { it.isNotBlank() }
+        }
     }
 
     /** Your own row, only if it belongs to whoever is signed in (or is device-local). */
@@ -426,13 +433,7 @@ class SocialRepository(private val db: AppDatabase) {
     }
 
     private fun toFeedItem(row: JsonObject): FeedItem {
-        val me = myId
-        val kudos = row.arr("kudos")
         val sessionId = row.str("id") ?: ""
-        if (me != null) {
-            val mine = kudos.any { it.str("actor_id") == me }
-            _myKudos.update { if (mine) it + sessionId else it - sessionId }
-        }
         return FeedItem(
             session = Session(
                 id = sessionId,
@@ -449,10 +450,10 @@ class SocialRepository(private val db: AppDatabase) {
                 // can't reach, so remote media stays null until that is wired
                 videoRemoteUrl = null,
                 thumbnailRemoteUrl = null,
-                // `kudos_total` is a server-side aggregate: the plain embed only
-                // returns PostgREST's row cap (1000), so a viral post would show
-                // "1000" forever. Fall back to the list length when it's absent.
-                kudosCount = row.count("kudos_total") ?: kudos.size,
+                // Filled in by [withMedia] from the bounded per-session kudos query.
+                // Embedding `kudos(count)` here made PostgREST scan 35k+ kudos rows
+                // and took ~1.5 s before the feed could even paint.
+                kudosCount = 0,
                 commentCount = row.count("comments") ?: 0,
                 sharedAtSec = row.epochSec("feed_published_at"),
             ),
@@ -894,10 +895,9 @@ class SocialRepository(private val db: AppDatabase) {
                 "owner:profiles!owner_id(id, username, display_name, avatar_url, bio), " +
                 "work_type:work_types(label), " +
                 "session_tags(label, seconds, sort_order), " +
-                // The kudos COUNT, not the list. Embedding every giver's profile made
-                // this query return 1.7 MB and take 4.1 s; the aggregate is 32 KB
-                // and 1.2 s. Names come from one bounded query in [withMedia].
-                "kudos_total:kudos(count), " +
+                // No `kudos(count)` aggregate here: on a busy feed it scans 35k+ rows
+                // and adds ~1.4 s to this query. Counts and first few names come from
+                // bounded parallel per-session queries in [withMedia].
                 "comments(count)"
 
         /** One shared instance, so kudos taps are seen by every screen. */

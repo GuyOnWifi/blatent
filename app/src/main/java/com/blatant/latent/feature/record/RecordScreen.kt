@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.HourglassBottom
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -125,6 +126,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val autoDim by Prefs.autoDim.collectAsStateWithLifecycle(initialValue = true)
     val speed by Prefs.speed.collectAsStateWithLifecycle(initialValue = 1f)
     val blockedApps by Prefs.blockedApps.collectAsStateWithLifecycle(initialValue = emptySet())
+    val zoom by CameraRecorder.zoom.collectAsStateWithLifecycle()
 
     var mode by rememberSaveable { mutableStateOf(SessionMode.STOPWATCH) }
     var timerSec by rememberSaveable { mutableLongStateOf(25L * 60) }
@@ -136,14 +138,18 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     // ---- permissions -------------------------------------------------------
     var camGranted by remember { mutableStateOf(CameraRecorder.hasPermission(context)) }
     var startAfterPermission by rememberSaveable { mutableStateOf(false) }
+    var enableCameraAfterPermission by rememberSaveable { mutableStateOf(false) }
     var askedOnEntry by rememberSaveable { mutableStateOf(false) }
+
+    // During a session this is the per-session state; before one, the pref.
+    val cameraOn = session?.cameraOn ?: cameraOnPref
 
     fun startSession() {
         RecordController.start(
             context = context,
             mode = mode,
             targetSec = if (mode == SessionMode.TIMER) timerSec else null,
-            cameraOn = cameraOnPref,
+            cameraOn = cameraOn,
         )
     }
 
@@ -156,6 +162,12 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             startAfterPermission = false
             // denied the camera? you still get the honest clock, just without the film
             startSession()
+        }
+        if (enableCameraAfterPermission) {
+            enableCameraAfterPermission = false
+            if (SessionManager.state.value != null && CameraRecorder.hasPermission(context)) {
+                RecordController.setCameraOn(context, true)
+            }
         }
     }
 
@@ -188,14 +200,36 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     camGranted = granted
                     CameraRecorder.onPermissionChanged()
                 }
+                if (granted && enableCameraAfterPermission && SessionManager.state.value != null) {
+                    enableCameraAfterPermission = false
+                    RecordController.setCameraOn(context, true)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    fun toggleCamera() {
+        val next = !cameraOn
+        if (session != null) {
+            if (next && !camGranted) {
+                enableCameraAfterPermission = true
+                requestCamera()
+            } else {
+                RecordController.setCameraOn(context, next)
+            }
+        } else {
+            scope.launch { Prefs.setCameraOn(next) }
+            if (next && !camGranted) {
+                enableCameraAfterPermission = true
+                requestCamera()
+            }
+        }
+    }
+
     fun missingPermissions(): List<String> = buildList {
-        if (cameraOnPref && !CameraRecorder.hasPermission(context)) add(Manifest.permission.CAMERA)
+        if (cameraOn && !CameraRecorder.hasPermission(context)) add(Manifest.permission.CAMERA)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -219,7 +253,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
 
     val recording = session != null
     val running = session?.running == true
-    val showCamera = (session?.cameraOn ?: cameraOnPref) && camGranted
+    val showCamera = cameraOn && camGranted
 
     // ---- keep awake, and dim when idle ------------------------------------
     // The timestamp lives in a plain holder, NOT in composition state: writing it
@@ -237,10 +271,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
 
     fun wake() {
         lastTouch.set(System.currentTimeMillis())
-        if (dimmed) {
-            dimmed = false
-            dimCountdown = null
-        }
+        dimmed = false
+        dimCountdown = null
         wakeTick++
     }
 
@@ -284,7 +316,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(LatentColors.Ink)
+            .background(if (showCamera) LatentColors.Ink else Color.Black)
             .pointerInput(Unit) {
                 // watch every touch without stealing it, to reset the dim timer
                 awaitPointerEventScope {
@@ -292,7 +324,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.type == PointerEventType.Press) {
                             lastTouch.set(System.currentTimeMillis())
-                            if (dimmed) wake()
+                            if (dimmed || dimCountdown != null) wake()
                         }
                     }
                 }
@@ -404,6 +436,13 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     modifier = Modifier.padding(bottom = 14.dp),
                 )
             }
+            AnimatedVisibility(
+                visible = running && !showCamera,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                CameraOffPill(modifier = Modifier.padding(bottom = 14.dp))
+            }
             if (showCamera) {
                 SpeedPill(
                     speed = speed,
@@ -413,6 +452,13 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                         speedOpen = false
                         scope.launch { Prefs.setSpeed(s) }
                     },
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+                ZoomPill(
+                    ratio = zoom.ratio,
+                    minRatio = zoom.minRatio,
+                    maxRatio = zoom.maxRatio,
+                    onPick = { CameraRecorder.setZoom(it) },
                     modifier = Modifier.padding(bottom = 14.dp),
                 )
             }
@@ -461,7 +507,15 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 val front by CameraRecorder.front.collectAsStateWithLifecycle()
                 val lensLabel = stringResource(if (front) R.string.record_flip_front else R.string.record_flip_back)
                 // iOS has no "Front"/"Back" caption here — just the flip glyph.
-                Box(contentAlignment = Alignment.Center) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    OverlayIcon(
+                        icon = if (cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                        contentDescription = if (cameraOn) "Turn camera off" else "Turn camera on",
+                        onClick = ::toggleCamera,
+                    )
                     OverlayIcon(
                         icon = Icons.Rounded.Cameraswitch,
                         // name the action and the current state once; the caption

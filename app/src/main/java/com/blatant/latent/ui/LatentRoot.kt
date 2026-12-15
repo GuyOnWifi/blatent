@@ -59,6 +59,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.feature.activity.ActivityScreen
 import com.blatant.latent.feature.auth.AuthSheetHost
 import com.blatant.latent.feature.edit.EditScreen
 import com.blatant.latent.feature.friends.FriendsOfScreen
@@ -85,6 +86,7 @@ object Routes {
     const val WELCOME = "welcome"
     const val FRIENDS = "friends"
     const val FRIENDS_OF = "friends_of/{handle}"
+    const val ACTIVITY = "activity"
 
     fun session(id: String) = "session/$id"
     fun friend(handle: String) = "friend/$handle"
@@ -221,6 +223,7 @@ fun LatentRoot(nav: NavHostController) {
                 }
                 composable(Routes.GROUP) { StudyGroupScreen(nav) }
                 composable(Routes.FRIENDS) { FriendsScreen(nav) }
+                composable(Routes.ACTIVITY) { ActivityScreen(nav) }
                 composable(Routes.FRIENDS_OF) { entry ->
                     FriendsOfScreen(entry.arguments?.getString("handle").orEmpty(), nav)
                 }

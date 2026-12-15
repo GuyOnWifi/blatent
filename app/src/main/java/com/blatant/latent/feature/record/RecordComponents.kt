@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -247,6 +249,90 @@ internal fun SpeedPill(
                 }
             }
         }
+    }
+}
+
+internal val ZoomChoices = listOf(0.5f, 1f, 2f, 5f)
+
+internal fun zoomLabel(ratio: Float): String = when (ratio) {
+    0.5f -> "0.5"
+    1f -> "1.0×"
+    2f -> "2"
+    5f -> "5"
+    else -> if (ratio == ratio.toInt().toFloat()) ratio.toInt().toString() else "%.1f×".format(ratio)
+}
+
+/**
+ * The floating zoom pill: 0.5 1.0× 2 5, with the current rung highlighted.
+ * Choices the lens cannot reach snap to the nearest ratio it supports.
+ */
+@Composable
+internal fun ZoomPill(
+    ratio: Float,
+    minRatio: Float,
+    maxRatio: Float,
+    onPick: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val selected = when {
+        ZoomChoices.any { kotlin.math.abs(it - ratio) < 0.01f } ->
+            ZoomChoices.first { kotlin.math.abs(it - ratio) < 0.01f }
+        else -> ZoomChoices.minByOrNull { choice ->
+            kotlin.math.abs(choice.coerceIn(minRatio, maxRatio) - ratio)
+        } ?: 1f
+    }
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(LatentColors.Ink.copy(alpha = 0.72f))
+            .border(1.dp, LatentColors.Border, CircleShape)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ZoomChoices.forEach { choice ->
+            val isSelected = choice == selected
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(if (isSelected) LatentColors.Paper.copy(alpha = 0.16f) else Color.Transparent)
+                    .clickable(role = Role.Button) { onPick(choice) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    zoomLabel(choice),
+                    color = if (isSelected) LatentColors.Accent else LatentColors.Paper,
+                    style = LatentTypography.mono.copy(fontSize = 12.sp),
+                )
+            }
+        }
+    }
+}
+
+/** Camera-off mode: "You can turn off your phone during the session". */
+@Composable
+internal fun CameraOffPill(modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(LatentColors.Control.copy(alpha = 0.88f))
+            .border(1.dp, LatentColors.Border, CircleShape)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Rounded.Lock,
+            contentDescription = null,
+            tint = LatentColors.Paper.copy(alpha = 0.9f),
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "You can turn off your phone during the session",
+            color = LatentColors.Paper,
+            style = LatentTypography.sans.copy(fontSize = 13.sp, lineHeight = 17.sp),
+        )
     }
 }
 

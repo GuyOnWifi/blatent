@@ -163,7 +163,7 @@ internal fun ModeSheet(
             ModeRow(
                 icon = Icons.Rounded.Timer,
                 title = "Pomodoro",
-                caption = "25 minutes of focus, 5 to breathe, round after round. Breaks don't count as work.",
+                caption = "Focus 25 minutes, break 5, round after round. Breaks don't count as work.",
                 selected = picked == SessionMode.POMODORO,
                 onClick = { picked = SessionMode.POMODORO },
             )

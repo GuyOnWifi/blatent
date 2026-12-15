@@ -7,13 +7,19 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -22,6 +28,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.Observer
 import com.blatant.latent.data.Prefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,11 +42,22 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import kotlin.math.max
 
 /** What a finished recording left on disk. Either may be missing. */
 data class RecordedMedia(val videoPath: String?, val thumbnailPath: String?)
+
+/** The lens's supported zoom range and where we currently are. */
+data class ZoomInfo(
+    val ratio: Float = 1f,
+    val minRatio: Float = 1f,
+    val maxRatio: Float = 1f,
+) {
+    /** Nearest zoom this lens can actually do. */
+    fun clamp(value: Float): Float = value.coerceIn(minRatio, maxRatio)
+}
 
 /**
  * The focus camera. One process-wide owner of CameraX, so the camera can
@@ -76,10 +94,32 @@ object CameraRecorder {
     private var boundFront: Boolean? = null
     private var analyzerSet = false
     private var previewSurface: Preview.SurfaceProvider? = null
+    private var camera: Camera? = null
+    private var zoomObserved: Camera? = null
 
     private val _front = MutableStateFlow(true)
     /** true for the selfie lens, the default: Latent films you working. */
     val front: StateFlow<Boolean> = _front.asStateFlow()
+
+    private val _zoom = MutableStateFlow(ZoomInfo())
+    /** Current zoom ratio and the range this lens supports. */
+    val zoom: StateFlow<ZoomInfo> = _zoom.asStateFlow()
+
+    private val zoomObserver = Observer<ZoomState> { zs ->
+        if (zs == null) return@Observer
+        val min = zs.minZoomRatio
+        val max = zs.maxZoomRatio
+        val prev = _zoom.value
+        val clamped = prev.ratio.coerceIn(min, max)
+        if (prev.minRatio != min || prev.maxRatio != max || prev.ratio != clamped) {
+            _zoom.value = ZoomInfo(clamped, min, max)
+            if (clamped != prev.ratio) {
+                camera?.cameraControl?.let { ctrl ->
+                    runCatching { ctrl.setZoomRatio(clamped) }
+                }
+            }
+        }
+    }
 
     private val preview = Preview.Builder()
         .setResolutionSelector(
@@ -116,7 +156,11 @@ object CameraRecorder {
 
     // ---- encoder thread state (touched only on [executor]) ----
     private var encoder: TimelapseEncoder? = null
+    private var encoderFile: File? = null
     private var encoderSessionId: String? = null
+    private var trackedSessionId: String? = null
+    private val completedSegments = mutableListOf<File>()
+    private var partSeq = 2
     private var lastFrameAtMs = 0L
     private var lastFrame: Bitmap? = null
     @Volatile private var intervalMs = BASE_INTERVAL_MS
@@ -176,19 +220,71 @@ object CameraRecorder {
         refresh()
     }
 
+    /** Picks a zoom ratio, snapped into the range this lens actually supports. Main thread. */
+    fun setZoom(requested: Float) {
+        val zs = camera?.cameraInfo?.zoomState?.value
+        val min = zs?.minZoomRatio ?: _zoom.value.minRatio
+        val max = zs?.maxZoomRatio ?: _zoom.value.maxRatio
+        val ratio = requested.coerceIn(min, max)
+        _zoom.value = ZoomInfo(ratio, min, max)
+        camera?.cameraControl?.let { ctrl ->
+            runCatching { ctrl.setZoomRatio(ratio) }
+        }
+    }
+
+    /** Back to 1.0× (or the closest this lens allows). Main thread. */
+    private fun resetZoom() {
+        setZoom(1f)
+    }
+
     /** Re-checks camera permission after the system dialog. Main thread. */
     fun onPermissionChanged() = refresh()
 
     /** Opens a fresh timelapse file for [sessionId]. Frames flow while the session runs. */
-    fun beginSession(sessionId: String) {
+    fun beginSession(sessionId: String, resetZoom: Boolean = true) {
         val file = sessionFile(sessionId, "mp4")
         executor.execute {
             encoder?.abandon()
-            encoder = TimelapseEncoder(file)
+            if (trackedSessionId != sessionId) {
+                trackedSessionId = sessionId
+                completedSegments.clear()
+                partSeq = 2
+            }
+            // After a camera-off pause the first segment already owns the final
+            // path, so the next stretch records into its own part and gets merged
+            // when the session ends.
+            val target = if (completedSegments.isEmpty()) file
+            else sessionFile(sessionId, "part${partSeq++}.mp4")
+            encoder = TimelapseEncoder(target)
+            encoderFile = target
             encoderSessionId = sessionId
             lastFrameAtMs = 0L // first frame right away, so even short sessions get a picture
             lastFrame?.recycle()
             lastFrame = null
+        }
+        main.launch {
+            if (resetZoom) this@CameraRecorder.resetZoom()
+            refresh()
+        }
+    }
+
+    /**
+     * Camera turned off mid-session: close the current segment and stop feeding
+     * the encoder, while the clock keeps running in [SessionManager].
+     */
+    fun pauseSession(sessionId: String) {
+        executor.execute {
+            if (encoderSessionId != sessionId) return@execute
+            val enc = encoder ?: return@execute
+            val file = encoderFile ?: sessionFile(sessionId, "mp4")
+            encoder = null
+            encoderFile = null
+            val hasVideo = enc.finish()
+            if (hasVideo) {
+                completedSegments.add(file)
+            } else if (file != sessionFile(sessionId, "mp4")) {
+                file.delete()
+            }
         }
         main.launch { refresh() }
     }
@@ -198,12 +294,36 @@ object CameraRecorder {
      * encoder flushes; safe to call even if the camera never opened.
      */
     suspend fun endSession(sessionId: String): RecordedMedia = withContext(encoderDispatcher) {
-        val enc = encoder.takeIf { encoderSessionId == sessionId }
-            ?: return@withContext RecordedMedia(null, null)
-        encoder = null
-        encoderSessionId = null
-        val video = sessionFile(sessionId, "mp4")
-        val hasVideo = enc.finish()
+        val final = sessionFile(sessionId, "mp4")
+        if (encoderSessionId == sessionId || trackedSessionId == sessionId) {
+            encoder?.let { enc ->
+                val file = encoderFile ?: final
+                encoder = null
+                encoderFile = null
+                if (enc.finish()) completedSegments.add(file)
+            }
+            encoder = null
+            encoderFile = null
+            encoderSessionId = null
+            trackedSessionId = null
+        }
+        val parts = completedSegments.toList()
+        completedSegments.clear()
+        partSeq = 2
+        var videoPath: String? = null
+        if (parts.isNotEmpty()) {
+            if (parts.size == 1 && parts[0].absolutePath == final.absolutePath) {
+                videoPath = final.absolutePath.takeIf { final.exists() && final.length() > 0 }
+            } else {
+                val merged = concatMp4(parts, final)
+                videoPath = when {
+                    merged && final.exists() && final.length() > 0 -> final.absolutePath
+                    final.exists() && final.length() > 0 -> final.absolutePath
+                    else -> parts.lastOrNull { it.exists() && it.length() > 0 }?.absolutePath
+                }
+                parts.filter { it.absolutePath != final.absolutePath }.forEach { it.delete() }
+            }
+        }
         val thumb = lastFrame?.let { frame ->
             val file = sessionFile(sessionId, "jpg")
             runCatching {
@@ -213,15 +333,23 @@ object CameraRecorder {
         }
         lastFrame?.recycle()
         lastFrame = null
-        RecordedMedia(if (hasVideo) video.absolutePath else null, thumb)
+        RecordedMedia(videoPath, thumb)
     }.also { withContext(Dispatchers.Main) { refresh() } }
 
     /** Throws the recording away, files and all. */
     fun abandonSession() {
         executor.execute {
             encoder?.abandon()
-            encoderSessionId?.let { sessionFile(it, "jpg").delete() }
             encoder = null
+            encoderFile = null
+            completedSegments.forEach { it.delete() }
+            completedSegments.clear()
+            (encoderSessionId ?: trackedSessionId)?.let {
+                sessionFile(it, "jpg").delete()
+                sessionFile(it, "mp4").delete()
+            }
+            trackedSessionId = null
+            partSeq = 2
             encoderSessionId = null
             lastFrame?.recycle()
             lastFrame = null
@@ -231,6 +359,88 @@ object CameraRecorder {
 
     private fun sessionFile(id: String, ext: String) =
         File(File(appContext.filesDir, "sessions"), "$id.$ext")
+
+    /**
+     * Stitches the segments recorded around a mid-session camera-off pause into
+     * [out], reusing the sample timestamps with a frame-sized gap between
+     * segments so playback is seamless. Runs on the encoder thread.
+     */
+    private fun concatMp4(parts: List<File>, out: File): Boolean {
+        val tmp = File(out.parentFile, out.name + ".merge")
+        if (tmp.exists()) tmp.delete()
+        val extractors = mutableListOf<MediaExtractor>()
+        var muxer: MediaMuxer? = null
+        var started = false
+        return try {
+            var format: MediaFormat? = null
+            for (part in parts) {
+                if (!part.exists() || part.length() == 0L) continue
+                val ex = MediaExtractor()
+                runCatching { ex.setDataSource(part.absolutePath) }.onFailure {
+                    ex.release(); continue
+                }
+                val track = (0 until ex.trackCount).firstOrNull { i ->
+                    ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+                }
+                if (track == null) {
+                    ex.release()
+                    continue
+                }
+                ex.selectTrack(track)
+                if (format == null) format = ex.getTrackFormat(track)
+                extractors.add(ex)
+            }
+            val videoFormat = format ?: return false
+            val m = MediaMuxer(tmp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = m
+            val outTrack = m.addTrack(videoFormat)
+            m.start()
+            started = true
+            val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            var offsetUs = 0L
+            var wroteAny = false
+            for (ex in extractors) {
+                var maxPts = -1L
+                while (true) {
+                    val size = ex.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    val pts = ex.sampleTime.coerceAtLeast(0L)
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = offsetUs + pts
+                    info.flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else 0
+                    m.writeSampleData(outTrack, buffer, info)
+                    wroteAny = true
+                    if (pts > maxPts) maxPts = pts
+                    ex.advance()
+                }
+                if (maxPts >= 0) offsetUs += maxPts + 33_333L // one 30fps frame
+            }
+            m.stop()
+            started = false
+            m.release()
+            muxer = null
+            if (!wroteAny) {
+                tmp.delete()
+                return false
+            }
+            if (out.exists()) out.delete()
+            val renamed = tmp.renameTo(out)
+            if (!renamed) tmp.delete()
+            renamed
+        } catch (t: Throwable) {
+            Log.w(TAG, "timelapse merge failed", t)
+            false
+        } finally {
+            if (started) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            extractors.forEach { runCatching { it.release() } }
+            if (tmp.exists()) tmp.delete()
+        }
+    }
 
     /** The clip a session id maps to, whether or not this process recorded it. */
     fun clipFor(sessionId: String): File? =
@@ -247,6 +457,9 @@ object CameraRecorder {
 
         if (!wanted) {
             if (bound) {
+                zoomObserved?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
+                zoomObserved = null
+                camera = null
                 p.unbindAll()
                 bound = false
                 boundFront = null
@@ -258,16 +471,32 @@ object CameraRecorder {
 
         val wantFront = resolveLens(p, _front.value)
         if (!bound || boundFront != wantFront) {
+            zoomObserved?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
+            zoomObserved = null
+            camera = null
             p.unbindAll()
             analyzerSet = false
             val selector = if (wantFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
             owner.registry.currentState = Lifecycle.State.RESUMED
-            bound = runCatching {
+            val newCamera = runCatching {
                 p.bindToLifecycle(owner, selector, preview, analysis)
-                true
-            }.onFailure { Log.w(TAG, "bind failed", it) }.getOrDefault(false)
+            }.onFailure { Log.w(TAG, "bind failed", it) }.getOrNull()
+            bound = newCamera != null
             boundFront = if (bound) wantFront else null
             mirrorFrames = wantFront
+            camera = newCamera
+            if (newCamera != null) {
+                newCamera.cameraInfo.zoomState.observe(owner, zoomObserver)
+                zoomObserved = newCamera
+                newCamera.cameraInfo.zoomState.value?.let { zs ->
+                    val min = zs.minZoomRatio
+                    val max = zs.maxZoomRatio
+                    val ratio = _zoom.value.ratio.coerceIn(min, max)
+                    _zoom.value = ZoomInfo(ratio, min, max)
+                }
+                val info = _zoom.value
+                runCatching { newCamera.cameraControl.setZoomRatio(info.clamp(info.ratio)) }
+            }
         }
 
         // only pay for frame conversion while a session is actually recording

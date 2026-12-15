@@ -142,6 +142,11 @@ object SessionManager {
         return s
     }
 
+    /** Turns filming on or off for the running session; the clock is untouched. */
+    fun setCameraOn(on: Boolean) = mutate {
+        if (it.cameraOn == on) it else it.copy(cameraOn = on)
+    }
+
     fun pause() = mutate {
         if (!it.running) it
         else it.copy(running = false, pauseReason = PauseReason.MANUAL, pausedAtSec = nowSec())

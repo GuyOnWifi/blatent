@@ -97,6 +97,24 @@ object RecordController {
         }
     }
 
+    /**
+     * Turns filming on or off for the running session only: the clock keeps
+     * running, the global camera preference is untouched. Turning off closes
+     * the current timelapse segment; turning back on starts a new one.
+     */
+    fun setCameraOn(context: Context, on: Boolean) {
+        val app = context.applicationContext
+        val s = SessionManager.state.value ?: return
+        CameraRecorder.init(app)
+        val withCamera = on && CameraRecorder.hasPermission(app)
+        if (s.cameraOn == withCamera) return
+        SessionManager.setCameraOn(withCamera)
+        if (withCamera) CameraRecorder.beginSession(s.id, resetZoom = false)
+        else CameraRecorder.pauseSession(s.id)
+        // keep the foreground service type (camera vs data sync) accurate
+        ContextCompat.startForegroundService(app, Intent(app, SessionService::class.java))
+    }
+
     /** Finishes and saves in the background; watch [finishedId] for the result. */
     /**
      * Resume after a pause — including after the process died and the session was
@@ -107,7 +125,9 @@ object RecordController {
         val s = SessionManager.state.value ?: return
         SessionManager.resume()
         CameraRecorder.init(app)
-        if (s.cameraOn && CameraRecorder.hasPermission(app)) CameraRecorder.beginSession(s.id)
+        if (s.cameraOn && CameraRecorder.hasPermission(app)) {
+            CameraRecorder.beginSession(s.id, resetZoom = false)
+        }
         ContextCompat.startForegroundService(app, Intent(app, SessionService::class.java))
     }
 

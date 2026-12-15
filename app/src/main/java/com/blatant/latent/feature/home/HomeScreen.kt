@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.foundation.border
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
@@ -21,10 +23,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import com.blatant.latent.data.NudgePrompt
 import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.choosePrompt
@@ -54,6 +60,7 @@ import com.blatant.latent.data.FeedState
 import com.blatant.latent.data.LiveNowState
 import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.feature.activity.ActivityRepository
 import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.ui.Copy
@@ -71,17 +78,14 @@ fun HomeScreen(nav: NavHostController) {
     val feed by remember { repo.feed() }.collectAsStateWithLifecycle(initialValue = FeedState())
     val liveNow by remember { repo.liveNow() }.collectAsStateWithLifecycle(initialValue = LiveNowState())
     val signedIn = rememberSignedIn()
-    // Read the local session history once for the whole screen. Hoisting it out of
-    // the LazyColumn item means scrolling the prompt card off-screen no longer
-    // disposes the collector and cancels the query, only to re-run it (and
-    // re-pick the prompt) when it scrolls back.
-    val mySessions by remember { SessionRepository(AppDatabase.instance).sessions }
-        .collectAsStateWithLifecycle(initialValue = null)
     // The Friends button wears a count when someone has asked to be your friend.
     val friends by FriendsRepository.state.collectAsStateWithLifecycle()
+    // The bell wears an unread dot when Activity has something new to read.
+    val activity by ActivityRepository.state.collectAsStateWithLifecycle()
     LaunchedEffect(signedIn) {
         while (signedIn == true) {
             FriendsRepository.refresh()
+            ActivityRepository.refresh()
             delay(30_000)
         }
     }
@@ -92,15 +96,14 @@ fun HomeScreen(nav: NavHostController) {
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item(key = "header") {
-            StudyGroupLink(
-                onClick = { nav.navigate(Routes.GROUP) },
+            HomeHeader(
+                onGroups = { nav.navigate(Routes.GROUP) },
                 requests = if (signedIn == true) friends.incoming.size else 0,
                 showFriends = signedIn == true,
                 onFriends = { nav.navigate(Routes.FRIENDS) },
+                activityUnread = if (signedIn == true) activity.unread else 0,
+                onActivity = { nav.navigate(Routes.ACTIVITY) },
             )
-        }
-        item(key = "prompt") {
-            mySessions?.let { PromptCard(choosePrompt(it)) { goRecord(nav) } }
         }
         item(key = "live") {
             LiveNowCard(
@@ -183,56 +186,121 @@ private fun PromptCard(prompt: NudgePrompt, onLockIn: () -> Unit) {
     }
 }
 
-/** "Study Group ›" in serif — the way into this week's race — and the way into Friends. */
+/**
+ * The iPhone home header: serif "Latent." wordmark with the butter period,
+ * the bell + paper-plane pill with unread dots, and Friends | Groups tabs with
+ * a hairline underline under the selected tab.
+ */
 @Composable
-private fun StudyGroupLink(onClick: () -> Unit, requests: Int, showFriends: Boolean, onFriends: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            // The whole row is one target; label the action here rather than on the
-            // chevron, so TalkBack reads it once instead of twice.
-            .clickable(onClickLabel = "Open study group", onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("Study Group", style = LatentTypography.serif.copy(fontSize = 28.sp), color = LatentColors.Paper)
-            Text("THIS WEEK", style = LatentTypography.mono.copy(fontSize = 10.sp), color = LatentColors.Text3)
-        }
-        if (showFriends) {
-            Box(
+private fun HomeHeader(
+    onGroups: () -> Unit,
+    requests: Int,
+    showFriends: Boolean,
+    onFriends: () -> Unit,
+    activityUnread: Int,
+    onActivity: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                buildAnnotatedString {
+                    append("Latent")
+                    withStyle(SpanStyle(color = LatentColors.Accent)) { append(".") }
+                },
+                style = LatentTypography.serif.copy(fontSize = 38.sp, lineHeight = 42.sp),
+                color = LatentColors.Paper,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
                 Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(LatentColors.Control)
-                    .clickable(onClick = onFriends)
-                    .semantics { contentDescription = if (requests > 0) "Friends, $requests requests" else "Friends" },
-                contentAlignment = Alignment.Center,
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(21.dp))
+                    .background(LatentColors.Surface)
+                    .border(1.dp, LatentColors.Border, RoundedCornerShape(21.dp))
+                    .padding(horizontal = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.PersonAdd, null, Modifier.size(20.dp), tint = LatentColors.Paper)
-                if (requests > 0) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(LatentColors.Accent),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            if (requests > 9) "9+" else requests.toString(),
-                            style = LatentTypography.sansSemibold.copy(fontSize = 10.sp, lineHeight = 12.sp),
-                            color = LatentColors.OnAccent,
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onActivity)
+                        .semantics {
+                            contentDescription = if (activityUnread > 0) "Activity, $activityUnread unread" else "Activity"
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.NotificationsNone, null, Modifier.size(21.dp), tint = LatentColors.Paper)
+                    if (activityUnread > 0) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 7.dp, end = 7.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(LatentColors.Recording),
                         )
                     }
                 }
+                if (showFriends) {
+                    Box(
+                        Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onFriends)
+                            .semantics {
+                                contentDescription = if (requests > 0) "Friends, $requests requests" else "Friends"
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.size(19.dp), tint = LatentColors.Paper)
+                        if (requests > 0) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 7.dp, end = 6.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(LatentColors.Recording),
+                            )
+                        }
+                    }
+                }
             }
-            Spacer(Modifier.width(8.dp))
         }
-        Icon(
-            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = LatentColors.Text2,
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            HomeTab("Friends", selected = true, onClick = {})
+            HomeTab("Groups", selected = false, onClick = onGroups)
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.HomeTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .weight(1f)
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            label,
+            style = LatentTypography.sansSemibold.copy(fontSize = 15.sp),
+            color = if (selected) LatentColors.Paper else LatentColors.Text2,
+            modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+        )
+        Box(
+            Modifier
+                .fillMaxWidth(0.8f)
+                .height(if (selected) 1.5.dp else 0.dp)
+                .background(if (selected) LatentColors.Paper else androidx.compose.ui.graphics.Color.Transparent),
         )
     }
 }

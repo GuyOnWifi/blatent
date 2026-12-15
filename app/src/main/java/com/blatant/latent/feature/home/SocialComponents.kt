@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -54,6 +55,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -161,12 +164,14 @@ fun LiveNowCard(
     // Deliberately not unwrapped here: reading `.value` in this scope would
     // recompose the whole card every second. The clock Text reads it instead.
     val now = rememberNowSecState()
+    val a11y = if (users.isEmpty()) emptyText else studyingNow(users)
     Column(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(LatentColors.Surface)
             .border(1.dp, LatentColors.Border, RoundedCornerShape(20.dp))
+            .semantics { contentDescription = a11y }
             .padding(horizontal = 18.dp, vertical = 16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -208,14 +213,6 @@ fun LiveNowCard(
                     LiveFriend(u, now = now, fetchedAt = fetchedAt)
                 }
             }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                studyingNow(users),
-                style = LatentTypography.sans.copy(fontSize = 14.sp),
-                color = LatentColors.Text2,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
         }
     }
 }
@@ -241,7 +238,7 @@ private fun LiveFriend(user: LiveNowUser, now: State<Long>, fetchedAt: Long) {
                 size = 56.dp,
                 modifier = Modifier
                     .border(2.dp, LatentColors.Recording, CircleShape)
-                    .padding(4.dp),
+                    .padding(3.dp),
             )
             Box(
                 Modifier
@@ -360,8 +357,8 @@ fun SessionCard(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Avatar(item.author.avatarUrl, item.author.displayName.ifBlank { item.author.handle }, 40.dp)
-            Spacer(Modifier.width(12.dp))
+            Avatar(item.author.avatarUrl, item.author.displayName.ifBlank { item.author.handle }, 34.dp)
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     item.author.displayName.ifBlank { "@${item.author.handle}" },
@@ -422,14 +419,11 @@ fun SessionCard(
         }
 
         // poster
-        // Detail view: a wide inset card, nearly edge to edge with tighter corners, like the iPhone.
-        val shape = RoundedCornerShape(if (fullBleed) 12.dp else 16.dp)
+        // Full-bleed and square-cornered, edge to edge like the iPhone feed and History.
         Box(
             Modifier
-                .padding(horizontal = if (fullBleed) 4.dp else 12.dp)
                 .fillMaxWidth()
                 .aspectRatio(4f / 5f)
-                .clip(shape)
                 .background(posterBrush)
                 .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
         ) {
@@ -463,21 +457,6 @@ fun SessionCard(
             )
             if (posterOverlay != null) {
                 posterOverlay()
-            } else if (s.videoRemoteUrl != null || s.videoLocalPath != null) {
-                // Only promise playback when there is something to play. A play
-                // triangle over a poster with no clip behind it is the reason
-                // "friends' videos don't work" felt broken rather than unsupported.
-                Icon(
-                    Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = LatentColors.Paper.copy(alpha = 0.55f),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.25f))
-                        .padding(8.dp),
-                )
             }
             Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
                 Text(formatDuration(s.durationSec), style = LatentTypography.serif, color = LatentColors.Paper)
@@ -498,7 +477,7 @@ fun SessionCard(
                     scope.launch { repo.toggleKudos(s.id) }
                 }
                 Text("$count", style = LatentTypography.sans, color = LatentColors.Paper)
-                Spacer(Modifier.width(18.dp))
+                Spacer(Modifier.width(14.dp))
                 Box(
                     Modifier
                         .size(44.dp)
@@ -510,7 +489,7 @@ fun SessionCard(
                         Icons.Outlined.ChatBubbleOutline,
                         contentDescription = "Comments",
                         tint = LatentColors.Paper,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
                 Text("${s.commentCount}", style = LatentTypography.sans, color = LatentColors.Paper)
@@ -559,14 +538,14 @@ fun SessionCard(
 @Composable
 private fun KudosRow(names: List<String>, total: Int) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width((18 + 12 * (names.take(3).size - 1)).dp).height(20.dp)) {
+        Box(Modifier.width((18 + 11 * (names.take(3).size - 1)).dp).height(18.dp)) {
             names.take(3).forEachIndexed { i, n ->
                 Avatar(
                     null,
                     n,
-                    20.dp,
+                    18.dp,
                     Modifier
-                        .offset(x = (12 * i).dp)
+                        .offset(x = (11 * i).dp)
                         .border(1.5.dp, LatentColors.Ink, CircleShape),
                 )
             }
@@ -610,10 +589,10 @@ fun KudosHeart(given: Boolean, onToggle: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            if (given) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            if (given) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
             contentDescription = if (given) "Remove kudos" else "Give kudos",
             tint = if (given) LatentColors.Accent else LatentColors.Paper,
-            modifier = Modifier.size(24.dp).scale(scale.value),
+            modifier = Modifier.size(20.dp).scale(scale.value),
         )
     }
 }

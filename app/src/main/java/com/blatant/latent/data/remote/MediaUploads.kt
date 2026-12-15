@@ -3,9 +3,11 @@ package com.blatant.latent.data.remote
 import com.blatant.latent.BuildConfig
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.query.Columns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -38,8 +40,42 @@ object MediaUploads {
 
     private val json = "application/json".toMediaType()
 
-    /** Returns true when the clip is up and registered. Best-effort; never throws. */
-    suspend fun upload(sessionId: String, videoPath: String?, thumbPath: String?, durationSec: Long): Boolean =
+    /**
+     * Session ids that already have a media row, in one query per chunk of 100
+     * instead of one round trip per local session. The launch backfill uses this
+     * to skip everything already uploaded without firing N PostgREST queries at
+     * startup.
+     */
+    suspend fun uploadedSessionIds(sessionIds: Collection<String>): Set<String> =
+        withContext(Dispatchers.IO) {
+            if (!Supabase.enabled) return@withContext emptySet()
+            val ids = sessionIds.filter { it.isNotBlank() }.distinct()
+            if (ids.isEmpty()) return@withContext emptySet()
+            runCatching {
+                ids.chunked(100).flatMap { chunk ->
+                    Supabase.client.from("media")
+                        .select(Columns.raw("session_id")) {
+                            filter { isIn("session_id", chunk) }
+                            limit(1000)
+                        }
+                        .decodeList<JsonObject>()
+                        .mapNotNull { it["session_id"]?.jsonPrimitive?.contentOrNullSafe() }
+                }.toSet()
+            }.getOrDefault(emptySet())
+        }
+
+    /**
+     * Returns true when the clip is up and registered. Best-effort; never throws.
+     * [skipAlreadyCheck] is for the launch backfill, which already batch-checked
+     * [uploadedSessionIds] for every session it is about to hand over.
+     */
+    suspend fun upload(
+        sessionId: String,
+        videoPath: String?,
+        thumbPath: String?,
+        durationSec: Long,
+        skipAlreadyCheck: Boolean = false,
+    ): Boolean =
         withContext(Dispatchers.IO) {
             runCatching {
                 val session = Supabase.client.auth.currentSessionOrNull() ?: return@withContext false
@@ -51,14 +87,16 @@ object MediaUploads {
                 // Idempotent: if the backend already has a media row for this
                 // session, the clip is up — don't mint another upload URL or PUT again.
                 // This is what makes the launch backfill safe to run every time.
-                val already = runCatching {
-                    Supabase.client.from("media")
-                        .select(io.github.jan.supabase.postgrest.query.Columns.raw("id")) {
-                            filter { eq("session_id", sessionId) }
-                        }
-                        .decodeList<kotlinx.serialization.json.JsonObject>()
-                }.getOrDefault(emptyList())
-                if (already.isNotEmpty()) return@withContext true
+                if (!skipAlreadyCheck) {
+                    val already = runCatching {
+                        Supabase.client.from("media")
+                            .select(Columns.raw("id")) {
+                                filter { eq("session_id", sessionId) }
+                            }
+                            .decodeList<JsonObject>()
+                    }.getOrDefault(emptyList())
+                    if (already.isNotEmpty()) return@withContext true
+                }
 
                 val base = BuildConfig.SUPABASE_URL.trimEnd('/')
                 val ask = Request.Builder()
@@ -90,10 +128,10 @@ object MediaUploads {
                 // 3) Register the row. Only if we don't already have one for this clip.
                 val existing = runCatching {
                     Supabase.client.from("media")
-                        .select(io.github.jan.supabase.postgrest.query.Columns.raw("id, storage_key")) {
+                        .select(Columns.raw("id, storage_key")) {
                             filter { eq("session_id", sessionId) }
                         }
-                        .decodeList<kotlinx.serialization.json.JsonObject>()
+                        .decodeList<JsonObject>()
                 }.getOrDefault(emptyList()).mapNotNull { it["storage_key"]?.jsonPrimitive?.contentOrNullSafe() }
                 if (storageKey !in existing) {
                     Supabase.client.from("media").insert(buildJsonObject {

@@ -48,6 +48,18 @@ object MediaUploads {
                     ?: return@withContext false
                 val thumb = thumbPath?.let(::File)?.takeIf { it.exists() && it.length() > 0 }
 
+                // Idempotent: if the backend already has a media row for this
+                // session, the clip is up — don't mint another upload URL or PUT again.
+                // This is what makes the launch backfill safe to run every time.
+                val already = runCatching {
+                    Supabase.client.from("media")
+                        .select(io.github.jan.supabase.postgrest.query.Columns.raw("id")) {
+                            filter { eq("session_id", sessionId) }
+                        }
+                        .decodeList<kotlinx.serialization.json.JsonObject>()
+                }.getOrDefault(emptyList())
+                if (already.isNotEmpty()) return@withContext true
+
                 val base = BuildConfig.SUPABASE_URL.trimEnd('/')
                 val ask = Request.Builder()
                     .url("$base/functions/v1/media-upload-url")
@@ -97,8 +109,9 @@ object MediaUploads {
                         put("position", 0)
                     })
                 }
+                android.util.Log.i("MediaUploads", "uploaded clip for session $sessionId")
                 true
-            }.getOrDefault(false)
+            }.onFailure { android.util.Log.w("MediaUploads", "upload failed for $sessionId", it) }.getOrDefault(false)
         }
 
     private fun kotlinx.serialization.json.JsonPrimitive.contentOrNullSafe(): String? =

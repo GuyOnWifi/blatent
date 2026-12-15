@@ -35,6 +35,20 @@ class LatentApp : Application() {
             runCatching {
                 if (com.blatant.latent.data.remote.Supabase.userId.first() != null) {
                     SessionRepository(AppDatabase.instance).pushDirty()
+                    // Backfill: upload any locally recorded clip the cloud doesn't
+                    // have a media row for yet. Runs once per launch; sessions already
+                    // registered are skipped by MediaUploads' idempotency check.
+                    val repo = SessionRepository(AppDatabase.instance)
+                    val mine = repo.sessions.first()
+                    for (s in mine) {
+                        val clip = s.videoLocalPath ?: continue
+                        com.blatant.latent.data.remote.MediaUploads.upload(
+                            sessionId = s.id,
+                            videoPath = clip,
+                            thumbPath = s.thumbnailLocalPath,
+                            durationSec = s.durationSec,
+                        )
+                    }
                 }
             }
         }

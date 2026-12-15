@@ -3,6 +3,13 @@ package com.blatant.latent.analytics
 import android.content.Context
 import android.util.Log
 import com.blatant.latent.BuildConfig
+import com.blatant.latent.data.Prefs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -32,9 +39,22 @@ object Analytics {
     private val queue = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "latent-analytics").apply { isDaemon = true }
     }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private lateinit var appContext: Context
     private lateinit var distinctId: String
+
+    /**
+     * Settings › Privacy › Share usage data. Default on; when off, capture()
+     * returns before queueing anything. CrashReporter is deliberately not
+     * gated: crash reports stay on.
+     */
+    @Volatile
+    private var sharingEnabled: Boolean = true
+
+    fun setUsageSharingEnabled(enabled: Boolean) {
+        sharingEnabled = enabled
+    }
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -44,10 +64,18 @@ object Analytics {
             prefs.edit().putString(INSTALL_ID, fresh).apply()
             fresh
         }
+        // Read the stored choice before any screen can capture, then follow it.
+        runCatching {
+            sharingEnabled = runBlocking { Prefs.usageSharing.first() }
+            scope.launch {
+                Prefs.usageSharing.collect { setUsageSharingEnabled(it) }
+            }
+        }
     }
 
     /** Queues [event] with [properties]; never blocks the caller and never throws. */
     fun capture(event: String, properties: Map<String, Any?> = emptyMap()) {
+        if (!sharingEnabled) return
         if (BuildConfig.POSTHOG_API_KEY.isBlank() || !::appContext.isInitialized) return
         val body = runCatching {
             JSONObject().apply {

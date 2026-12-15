@@ -42,6 +42,8 @@ object Prefs {
     private val SURVEY_SHOWN_FOR = longPreferencesKey("survey_shown_for_sec")
     private val INVITES_SENT = intPreferencesKey("invites_sent")
     private val WELCOME_SEEN = booleanPreferencesKey("welcome_seen")
+    private val USAGE_SHARING = booleanPreferencesKey("usage_sharing")
+    private val CONTACTS_DISCOVERABLE = booleanPreferencesKey("contacts_discoverable")
 
     /**
      * Start of the newest session, mirrored here so the daily reminder worker
@@ -63,6 +65,16 @@ object Prefs {
     }
     val notificationsOn: Flow<Boolean> by lazy {
         store.data.map { it[NOTIFICATIONS] ?: true }
+    }
+
+    /** Share usage data (analytics). Off = [com.blatant.latent.analytics.Analytics.capture] is a no-op; crash reports stay on. */
+    val usageSharing: Flow<Boolean> by lazy {
+        store.data.map { it[USAGE_SHARING] ?: true }
+    }
+
+    /** "Let people find you": mirrored to profiles.contacts_discoverable for the signed-in user. */
+    val contactsDiscoverable: Flow<Boolean> by lazy {
+        store.data.map { it[CONTACTS_DISCOVERABLE] ?: true }
     }
     val speed: Flow<Float> by lazy {
         store.data.map { it[SPEED]?.toFloatOrNull() ?: 1f }
@@ -100,6 +112,8 @@ object Prefs {
     suspend fun setCameraOn(on: Boolean) = store.edit { it[CAMERA_ON] = on }
     suspend fun setAutoDim(on: Boolean) = store.edit { it[AUTO_DIM] = on }
     suspend fun setNotificationsOn(on: Boolean) = store.edit { it[NOTIFICATIONS] = on }
+    suspend fun setUsageSharing(on: Boolean) = store.edit { it[USAGE_SHARING] = on }
+    suspend fun setContactsDiscoverable(on: Boolean) = store.edit { it[CONTACTS_DISCOVERABLE] = on }
     suspend fun setSpeed(speed: Float) = store.edit { it[SPEED] = speed.toString() }
     suspend fun setDefaultPrivacy(privacy: Privacy) = store.edit { it[DEFAULT_PRIVACY] = privacy.wire }
     suspend fun setBlockedApps(apps: Set<String>) = store.edit { it[BLOCKED_APPS] = apps.joinToString(",") }

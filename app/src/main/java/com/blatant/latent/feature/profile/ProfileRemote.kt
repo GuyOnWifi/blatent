@@ -95,6 +95,15 @@ internal object ProfileRemote {
         }
     }
 
+    /** Settings › Privacy › Let people find you (profiles.contacts_discoverable). */
+    suspend fun updateContactsDiscoverable(id: String, discoverable: Boolean) {
+        withNetworkTimeout {
+            Supabase.client.from("profiles").update(buildJsonObject {
+                put("contacts_discoverable", discoverable)
+            }) { filter { eq("id", id) } }
+        }
+    }
+
     private fun JsonObject.toProfile(): FriendProfile? {
         val id = str("id") ?: return null
         return FriendProfile(

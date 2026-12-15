@@ -103,6 +103,7 @@ import androidx.compose.material.icons.rounded.AddReaction
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
+import com.blatant.latent.feature.profile.ProfileRemote
 import com.blatant.latent.ui.Routes
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
@@ -183,6 +184,8 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
     val privacy by Prefs.defaultPrivacy.collectAsState(initial = Privacy.Private)
     val blocked by Prefs.blockedApps.collectAsState(initial = emptySet())
     val tags by Prefs.tags.collectAsState(initial = emptyList())
+    val usageSharing by Prefs.usageSharing.collectAsState(initial = true)
+    val findable by Prefs.contactsDiscoverable.collectAsState(initial = true)
 
     Column(
         Modifier
@@ -252,6 +255,32 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
         }
         NotificationsCard()
 
+        SectionLabel("PRIVACY")
+        SwitchCard(
+            "Share usage data",
+            "Anonymous product events. Crash reports stay on.",
+            usageSharing,
+        ) { on ->
+            // Gate immediately, then persist; Analytics.init follows the Prefs flow.
+            Analytics.setUsageSharingEnabled(on)
+            scope.launch { Prefs.setUsageSharing(on) }
+        }
+        SwitchCard(
+            "Let people find you",
+            "Friends can discover your profile from their contacts.",
+            findable,
+        ) { on ->
+            scope.launch {
+                Prefs.setContactsDiscoverable(on)
+                // Offline fails silently; the local choice stands and the next toggle retries.
+                val id = ProfileRemote.currentUserId() ?: return@launch
+                runCatching { ProfileRemote.updateContactsDiscoverable(id, on) }
+            }
+        }
+
+        SectionLabel("LANGUAGE")
+        LanguageCard()
+
         SectionLabel("INVITE")
         InviteCard()
 
@@ -267,6 +296,21 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** Honest placeholder: the app ships English strings only, so this is not a dead picker. */
+@Composable
+private fun LanguageCard() {
+    Card {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Language", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
+                Text("More languages are coming.", style = SubtitleStyle, color = LatentColors.Text3)
+            }
+            Spacer(Modifier.width(12.dp))
+            Text("English", style = LatentTypography.sans, color = LatentColors.Text2)
+        }
     }
 }
 

@@ -133,6 +133,19 @@ this pass; remaining `pass` rows stand on the earlier device runs.
 
 CI (`.github/workflows/ci.yml`) runs the unit tests on every push and PR.
 
+## 9. Messages
+
+| Intent | Expected | How | Status |
+|---|---|---|---|
+| Home paper-plane / Friends Messages tile | opens Messages list | D | pass |
+| Conversation list | name, preview, relative time, unread dot | D | pass |
+| Open chat | header + bubbles (dark incoming / butter outgoing) + timestamps | D | pass |
+| Send a message | appears immediately, persists on server, list preview updates | D | pass |
+| Reopen | history persisted; `conversation_seen` clears unread | D | pass |
+| Search no match | `No conversations match "x".` | D | pass |
+| Back nav | Chat → Messages → origin; Home tab still works | D | pass |
+| Settings › Privacy | Share usage data gates Analytics; Let people find you syncs `profiles.contacts_discoverable`; crash reports stay on | D | pass |
+
 ## Out of reach (not bugs — external constraints)
 
 | Thing | Why |

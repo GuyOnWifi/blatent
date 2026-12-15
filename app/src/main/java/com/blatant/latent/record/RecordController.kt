@@ -154,6 +154,16 @@ object RecordController {
             _finishedId.value = full.id
             scope.launch(Dispatchers.IO) {
                 runCatching { repo.pushDirty() }.onFailure { Log.w(TAG, "cloud push failed", it) }
+                // Then put the clip in R2 and register its media row so friends
+                // can actually watch it (and this phone can re-fetch its poster).
+                runCatching {
+                    com.blatant.latent.data.remote.MediaUploads.upload(
+                        sessionId = full.id,
+                        videoPath = full.videoLocalPath,
+                        thumbPath = full.thumbnailLocalPath,
+                        durationSec = full.durationSec,
+                    )
+                }.onFailure { Log.w(TAG, "media upload failed", it) }
             }
             full.id
         } finally {

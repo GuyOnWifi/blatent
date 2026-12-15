@@ -512,11 +512,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    OverlayIcon(
-                        icon = if (cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
-                        contentDescription = if (cameraOn) "Turn camera off" else "Turn camera on",
-                        onClick = ::toggleCamera,
-                    )
+                    // No camera on/off button on the record screen: the lens flip is
+                    // the only control here. The Camera preference in Focus settings
+                    // still starts a session without filming.
                     OverlayIcon(
                         icon = Icons.Rounded.Cameraswitch,
                         // name the action and the current state once; the caption

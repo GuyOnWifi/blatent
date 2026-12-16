@@ -68,7 +68,10 @@ internal fun StreakWeekStartSheet(
             .atZone(ZoneId.systemDefault()).toLocalDate()
     }
     val locked = nextChange != null && nextChange.isAfter(LocalDate.now())
-    val options = remember { listOf<DayOfWeek?>(null) + DayOfWeek.entries }
+    // Sunday first, Saturday last, the way the native picker lists the week.
+    val options = remember {
+        listOf<DayOfWeek?>(null, DayOfWeek.SUNDAY) + DayOfWeek.entries.filter { it != DayOfWeek.SUNDAY }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -102,7 +105,69 @@ internal fun StreakWeekStartSheet(
                     Icon(Icons.Rounded.Close, null, Modifier.size(22.dp), tint = LatentColors.Paper)
                 }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(14.dp))
+
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(LatentColors.Control),
+            ) {
+                options.forEachIndexed { index, day ->
+                    if (index > 0) {
+                        Box(
+                            Modifier
+                                .padding(start = 16.dp)
+                                .fillMaxWidth()
+                                .height(0.5.dp)
+                                .background(LatentColors.Border),
+                        )
+                    }
+                    val selected = day == current
+                    val title = if (day == null) "The day my streak starts" else streakStartLabel(day)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clickable(
+                                enabled = !locked && !selected,
+                                role = Role.RadioButton,
+                                onClickLabel = title,
+                            ) { onPick(day) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                title,
+                                style = LatentTypography.sans.copy(fontSize = 16.sp),
+                                color = if (locked && !selected) LatentColors.Text2 else LatentColors.Paper,
+                            )
+                            if (day == null) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    "Each new streak starts its own week",
+                                    style = LatentTypography.sans.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                                    color = LatentColors.Text3,
+                                )
+                            }
+                        }
+                        if (selected) {
+                            Text(
+                                "Current",
+                                style = LatentTypography.sans.copy(fontSize = 14.sp),
+                                color = LatentColors.Text3,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                Icons.Rounded.Check, null, Modifier.size(18.dp),
+                                tint = LatentColors.Accent,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             Text(
                 if (locked) {
                     "You can change this once every 30 days, so a week can't be moved to save a streak. " +
@@ -114,53 +179,6 @@ internal fun StreakWeekStartSheet(
                 color = if (locked) LatentColors.Accent else LatentColors.Text3,
             )
             Spacer(Modifier.height(12.dp))
-
-            options.forEach { day ->
-                val selected = day == current
-                val title = if (day == null) "The day my streak starts" else streakStartLabel(day)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) LatentColors.Control else LatentColors.Surface)
-                        .clickable(
-                            enabled = !locked && !selected,
-                            role = Role.RadioButton,
-                            onClickLabel = title,
-                        ) { onPick(day) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            title,
-                            style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
-                            color = if (locked && !selected) LatentColors.Text2 else LatentColors.Paper,
-                        )
-                        if (day == null) {
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                "Each new streak starts its own week",
-                                style = LatentTypography.sans.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                                color = LatentColors.Text3,
-                            )
-                        }
-                    }
-                    if (selected) {
-                        Text(
-                            "Current",
-                            style = LatentTypography.mono.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
-                            color = LatentColors.Accent,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            Icons.Rounded.Check, null, Modifier.size(18.dp),
-                            tint = LatentColors.Accent,
-                        )
-                    }
-                }
-            }
         }
     }
 }

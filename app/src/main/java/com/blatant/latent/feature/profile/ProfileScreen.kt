@@ -86,7 +86,7 @@ import com.blatant.latent.core.ui.BackChevron
 import com.blatant.latent.core.ui.BackChevronEdgeInset
 import com.blatant.latent.core.LocalTagStyles
 import com.blatant.latent.core.formatDuration
-import com.blatant.latent.core.formatHours
+import com.blatant.latent.core.formatHoursMinutes
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
 import com.blatant.latent.data.TagSlice
@@ -634,7 +634,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             streakWeeks = streak,
             week = week,
             weekStartDay = streakWeekStart,
-            startLabel = com.blatant.latent.feature.settings.streakStartLabel(savedWeekStart),
+            startLabel = com.blatant.latent.feature.settings.streakStartLabel(streakWeekStart),
             onOpenStartPicker = {
                 streakSheet = false
                 pickingStreakStart = true
@@ -811,7 +811,7 @@ private fun Identity(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box {
-                    Avatar(ui.avatarUrl)
+                    Avatar(ui.avatarUrl, ui.displayName.ifBlank { ui.handle })
                     if (liveStartedAt != null) {
                         // Native: red live dot on the avatar's bottom-right, ringed in ink.
                         Box(
@@ -873,7 +873,7 @@ private fun Identity(
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     StatTrio(ui.friendsCount?.toString() ?: "–", "Friends", onClick = onFriends)
-                    StatTrio(formatHours(ui.allTimeSec), "All time")
+                    StatTrio(formatHoursMinutes(ui.allTimeSec), "All time")
                     StatTrio(formatDuration(ui.longestSec), "Longest")
                 }
             }
@@ -933,16 +933,29 @@ private fun MutualFriendsRow(mutual: List<Person>) {
 }
 
 @Composable
-private fun Avatar(url: String?) {
+private fun Avatar(url: String?, name: String) {
+    val initial = name.trim().removePrefix("@").firstOrNull()?.uppercaseChar()
     Box(
-        Modifier.size(72.dp).clip(CircleShape).background(LatentColors.Control),
+        Modifier
+            .size(72.dp)
+            .clip(CircleShape)
+            .background(if (url == null && initial != null) LatentColors.Paper else LatentColors.Control),
         contentAlignment = Alignment.Center,
     ) {
         if (url != null) {
             // decorative: the display name right beside it carries the identity
             AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
-            Icon(Icons.Rounded.Person, null, Modifier.size(34.dp), tint = LatentColors.Text3)
+            // No photo: the name's initial, like the native profile ("B").
+            if (initial != null) {
+                Text(
+                    initial.toString(),
+                    style = LatentTypography.sansSemibold.copy(fontSize = 30.sp, lineHeight = 34.sp),
+                    color = LatentColors.Ink,
+                )
+            } else {
+                Icon(Icons.Rounded.Person, null, Modifier.size(34.dp), tint = LatentColors.Text3)
+            }
         }
     }
 }

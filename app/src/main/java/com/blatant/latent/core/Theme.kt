@@ -189,6 +189,12 @@ fun formatClock(totalSeconds: Long): String {
 /** Whole hours only ("111h") — how the profile header shows All time. */
 fun formatHours(totalSeconds: Long): String = "${totalSeconds.coerceAtLeast(0) / 3600}h"
 
+/** Hours and minutes ("10h 25m", "0h 45m") — how the profile header shows All time. */
+fun formatHoursMinutes(totalSeconds: Long): String {
+    val s = totalSeconds.coerceAtLeast(0)
+    return "${s / 3600}h ${(s % 3600) / 60}m"
+}
+
 /** Formats seconds as "5h 6m" / "61m 3s" — the friendly duration. */
 fun formatDuration(totalSeconds: Long): String {
     val h = totalSeconds / 3600

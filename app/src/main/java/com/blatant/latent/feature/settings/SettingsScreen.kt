@@ -56,6 +56,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Feedback
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WavingHand
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -136,6 +150,7 @@ import coil3.compose.AsyncImage
 import com.blatant.latent.BuildConfig
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.core.ui.AccentPeriodText
 import com.blatant.latent.core.ui.BackChevron
 import com.blatant.latent.core.ui.BackChevronEdgeInset
 import com.blatant.latent.feature.profile.saveMyProfile
@@ -175,7 +190,7 @@ import kotlinx.coroutines.withContext
 
 /** Settings has drill-ins; they live here as panes rather than routes. */
 private enum class Pane(val title: String, val depth: Int) {
-    Main("Settings.", 0),
+    Main("Settings", 0),
     EditProfile("Edit profile", 1),
     Notifications("Notifications", 1),
     Privacy("Privacy", 1),
@@ -254,7 +269,7 @@ fun SettingsScreen(nav: NavHostController, startPane: String? = null) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .padding(start = BackChevronEdgeInset, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = BackChevronEdgeInset, end = 12.dp, top = 0.dp, bottom = 6.dp),
         ) {
             transition.AnimatedContent(
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = 52.dp),
@@ -264,15 +279,23 @@ fun SettingsScreen(nav: NavHostController, startPane: String? = null) {
                 },
                 contentAlignment = Alignment.Center,
             ) { p ->
-                Text(
-                    p.title,
-                    style = if (p == Pane.Main) LatentTypography.serif
-                    else LatentTypography.serif.copy(fontSize = 30.sp, lineHeight = 36.sp),
-                    color = LatentColors.Paper,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (p == Pane.Main) {
+                    // "Settings" ends in the mini record button, like every root header.
+                    AccentPeriodText(
+                        p.title,
+                        style = LatentTypography.serif,
+                        color = LatentColors.Paper,
+                    )
+                } else {
+                    Text(
+                        p.title,
+                        style = LatentTypography.serif.copy(fontSize = 30.sp, lineHeight = 36.sp),
+                        color = LatentColors.Paper,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             BackChevron(onClick = leave, modifier = Modifier.align(Alignment.CenterStart))
             // Edit profile's Save sits opposite the chevron; disabled until something changed.
@@ -403,37 +426,36 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
         Spacer(Modifier.height(18.dp))
 
         SectionLabel("PREFERENCES")
-        PrefRow(Icons.Rounded.Notifications, "Notifications") { onOpen(Pane.Notifications) }
-        PrefRow(Icons.Rounded.VerifiedUser, "Privacy") { onOpen(Pane.Privacy) }
-        PrefRow(Icons.Rounded.Block, "Blocked accounts") { onOpen(Pane.BlockedAccounts) }
-        PrefRow(Icons.Rounded.DeleteOutline, "Recently deleted") { onOpen(Pane.Deleted) }
-        PrefRow(Icons.Rounded.Lock, "App blocking") { onOpen(Pane.BlockedApps) }
-        PrefRow(Icons.Rounded.Language, "Language", value = "English") { showLanguage = true }
+        PrefRow(Icons.Outlined.Notifications, "Notifications") { onOpen(Pane.Notifications) }
+        PrefRow(Icons.Outlined.VerifiedUser, "Privacy") { onOpen(Pane.Privacy) }
+        PrefRow(Icons.Outlined.Block, "Blocked accounts") { onOpen(Pane.BlockedAccounts) }
+        PrefRow(Icons.Outlined.Delete, "Recently deleted") { onOpen(Pane.Deleted) }
+        PrefRow(Icons.Outlined.Lock, "App blocking") { onOpen(Pane.BlockedApps) }
+        PrefRow(null, "Language", subtitle = "English", glyph = "Aa") { showLanguage = true }
         PrefRow(
-            Icons.Rounded.LocalFireDepartment,
+            Icons.Outlined.LocalFireDepartment,
             "Streak week starts on",
-            subtitle = "The day your streak began",
-            value = streakStartLabel(weekStart),
+            subtitle = streakStartLabel(weekStart),
         ) { pickingWeekStart = true }
-        ToggleRow(Icons.Rounded.Public, "Sync over cellular", sync) { on ->
+        ToggleRow(Icons.Outlined.Public, "Sync over cellular", sync) { on ->
             scope.launch { Prefs.setSyncOverCellular(on) }
         }
-        ToggleRow(Icons.Rounded.AutoAwesome, "Haptics", haptics) { on ->
+        ToggleRow(Icons.Outlined.AutoAwesome, "Haptics", haptics) { on ->
             scope.launch { Prefs.setHaptics(on) }
         }
-        ToggleRow(Icons.Rounded.WavingHand, "Nudge reveals", nudge) { on ->
+        ToggleRow(Icons.Outlined.WavingHand, "Nudge reveals", nudge) { on ->
             scope.launch { Prefs.setNudgeReveals(on) }
         }
 
         Spacer(Modifier.height(18.dp))
         SectionLabel("SUPPORT")
-        PrefRow(Icons.Rounded.HelpOutline, "Help & support") {
+        PrefRow(Icons.AutoMirrored.Outlined.HelpOutline, "Help & support") {
             openLink(context, "mailto:$SUPPORT_EMAIL?subject=${Uri.encode("Latent help")}", "No email app found.")
         }
-        PrefRow(Icons.Rounded.Feedback, "Send feedback") {
+        PrefRow(Icons.Outlined.Feedback, "Send feedback") {
             openLink(context, "mailto:$SUPPORT_EMAIL?subject=${Uri.encode("Latent feedback")}", "No email app found.")
         }
-        PrefRow(Icons.Rounded.Forum, "Join our Discord") {
+        PrefRow(Icons.Outlined.Forum, "Join our Discord") {
             openLink(context, DISCORD_URL, "Couldn't open Discord.")
         }
 
@@ -529,10 +551,10 @@ private fun InviteTilesCard() {
             .background(LatentColors.Control)
             .padding(horizontal = 16.dp, vertical = 16.dp),
     ) {
-        Text("INVITE FRIENDS", style = LatentTypography.mono, color = LatentColors.Text2)
+        Text("INVITE FRIENDS", style = SectionLabelStyle, color = LatentColors.Text2)
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            InviteTile("Messages", Icons.Rounded.ChatBubble, accent = true) {
+            InviteTile("Messages", RoundChatBubble, accent = true) {
                 scope.launch {
                     // A New Message draft with the real join link. No code means no
                     // invite: a bare homepage URL would look usable but join nothing.
@@ -547,7 +569,7 @@ private fun InviteTilesCard() {
                         .onFailure { toast("No messaging app found.") }
                 }
             }
-            InviteTile("Share", Icons.Rounded.IosShare) {
+            InviteTile("Share", Icons.Outlined.IosShare) {
                 scope.launch {
                     val link = currentInviteLink()
                     if (link == null) {
@@ -560,7 +582,7 @@ private fun InviteTilesCard() {
                         .onFailure { toast("Couldn't open the share sheet.") }
                 }
             }
-            InviteTile("Copy link", Icons.Rounded.Link) {
+            InviteTile("Copy link", Icons.Outlined.Link) {
                 scope.launch {
                     val link = currentInviteLink()
                     if (link == null) {
@@ -619,10 +641,11 @@ private fun androidx.compose.foundation.layout.RowScope.InviteTile(
 
 @Composable
 private fun PrefRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
     title: String,
     subtitle: String? = null,
     value: String? = null,
+    glyph: String? = null,
     titleColor: androidx.compose.ui.graphics.Color = LatentColors.Paper,
     iconTint: androidx.compose.ui.graphics.Color = LatentColors.Paper,
     iconBg: androidx.compose.ui.graphics.Color = LatentColors.Control,
@@ -636,7 +659,7 @@ private fun PrefRow(
             .padding(vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconTile(icon, tint = iconTint, background = iconBg)
+        IconTile(icon, tint = iconTint, background = iconBg, glyph = glyph)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = LatentTypography.sansSemibold.copy(fontSize = 16.sp), color = titleColor)
@@ -701,9 +724,10 @@ private fun ToggleRow(
 
 @Composable
 private fun IconTile(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
     tint: androidx.compose.ui.graphics.Color = LatentColors.Paper,
     background: androidx.compose.ui.graphics.Color = LatentColors.Control,
+    glyph: String? = null,
 ) {
     Box(
         Modifier
@@ -712,7 +736,15 @@ private fun IconTile(
             .background(background),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = tint)
+        when {
+            icon != null -> Icon(icon, null, Modifier.size(20.dp), tint = tint)
+            // A text glyph stands in where no icon fits (Language's "Aa").
+            glyph != null -> Text(
+                glyph,
+                style = LatentTypography.sans.copy(fontSize = 16.sp, lineHeight = 18.sp),
+                color = tint,
+            )
+        }
     }
 }
 
@@ -1987,7 +2019,36 @@ private fun DeletedPane() {
 
 @Composable
 private fun SectionLabel(text: String) {
-    Text(text, style = LatentTypography.mono, color = LatentColors.Text3, modifier = Modifier.padding(top = 12.dp, start = 4.dp))
+    Text(text, style = SectionLabelStyle, color = LatentColors.Text3, modifier = Modifier.padding(top = 12.dp, start = 4.dp))
+}
+
+/** Section headers (INVITE FRIENDS, PREFERENCES): bold, widely spaced sans, like native. */
+private val SectionLabelStyle = LatentTypography.sansSemibold.copy(
+    fontSize = 12.sp,
+    lineHeight = 16.sp,
+    letterSpacing = 1.4.sp,
+)
+
+/** Messages invite tile: a round, outlined speech bubble with a small tail at the bottom left. */
+private val RoundChatBubble: androidx.compose.ui.graphics.vector.ImageVector by lazy {
+    androidx.compose.ui.graphics.vector.ImageVector.Builder(
+        name = "RoundChatBubble",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).addPath(
+        pathData = androidx.compose.ui.graphics.vector.PathParser().parsePathString(
+            // Circle-ish bubble centred at (12, 11.5), r = 8.5, tail sweeping out bottom-left.
+            "M12 3 C16.7 3 20.5 6.6 20.5 11.25 C20.5 15.9 16.7 19.5 12 19.5 " +
+                "C10.8 19.5 9.7 19.27 8.7 18.86 L4.5 20.5 L5.6 16.6 " +
+                "C4.2 15.1 3.5 13.25 3.5 11.25 C3.5 6.6 7.3 3 12 3 Z",
+        ).toNodes(),
+        stroke = androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Black),
+        strokeLineWidth = 1.6f,
+        strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+        strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round,
+    ).build()
 }
 
 @Composable
@@ -2049,9 +2110,11 @@ private fun LatentSwitch(checked: Boolean, onChange: ((Boolean) -> Unit)?) {
         checked = checked,
         onCheckedChange = onChange,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = LatentColors.OnAccent,
+            // Warm white thumb in both states, like the native toggle.
+            checkedThumbColor = LatentColors.Paper,
             checkedTrackColor = LatentColors.Accent,
-            uncheckedThumbColor = LatentColors.Text2,
+            checkedBorderColor = LatentColors.Accent,
+            uncheckedThumbColor = LatentColors.Paper,
             uncheckedTrackColor = LatentColors.Surface,
             uncheckedBorderColor = LatentColors.Border,
         ),

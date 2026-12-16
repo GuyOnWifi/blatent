@@ -276,9 +276,9 @@ internal fun StreakSheet(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "/ ${StatsRepository.STREAK_DAYS_PER_WEEK} days",
+                        "/${StatsRepository.STREAK_DAYS_PER_WEEK} days",
                         Modifier.alignByBaseline(),
-                        style = LatentTypography.serif.copy(fontSize = 21.sp, lineHeight = 26.sp),
+                        style = LatentTypography.mono.copy(fontSize = 13.sp, letterSpacing = 0.8.sp),
                         color = LatentColors.Text2,
                     )
                 }
@@ -356,6 +356,7 @@ internal fun StreakSheet(
                     Text(
                         "Streak week starts on",
                         style = LatentTypography.sansSemibold.copy(fontSize = 15.sp),
+                        maxLines = 1,
                         color = LatentColors.Paper,
                     )
                     Spacer(Modifier.height(2.dp))
@@ -365,10 +366,13 @@ internal fun StreakSheet(
                         color = LatentColors.Text2,
                     )
                 }
+                Spacer(Modifier.width(8.dp))
+                // Always a weekday ("Sunday"), never the long anchor phrase, so the title holds one line.
                 Text(
                     startLabel,
                     style = LatentTypography.sans.copy(fontSize = 15.sp),
                     color = LatentColors.Paper,
+                    maxLines = 1,
                 )
                 Spacer(Modifier.width(4.dp))
                 Icon(
@@ -383,10 +387,10 @@ internal fun StreakSheet(
 @Composable
 private fun StreakDayChip(day: StreakDay, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(12.dp)
-    // Today keeps its gold date even after the day (or the week) is earned, so the
-    // current day is never just one more checkmark. Completed days keep their checks.
+    // Today stays a dim tile whose only gold is its date, even after the day (or the
+    // week) is earned, so the current day is never just one more checkmark.
     val today = day.isToday
-    val accent = today || day.earned
+    val accent = !today && day.earned
     Column(
         modifier
             .height(58.dp)
@@ -394,14 +398,14 @@ private fun StreakDayChip(day: StreakDay, modifier: Modifier = Modifier) {
             .clip(shape)
             .background(
                 when {
-                    today -> LatentColors.Accent.copy(alpha = 0.22f)
+                    today -> LatentColors.Control
                     day.earned -> LatentColors.Accent.copy(alpha = 0.14f)
                     else -> LatentColors.Control
                 }
             )
             .border(
                 1.dp,
-                if (accent) LatentColors.Accent.copy(alpha = if (today) 0.95f else 0.8f)
+                if (accent) LatentColors.Accent.copy(alpha = 0.8f)
                 else LatentColors.Border,
                 shape,
             ),
@@ -416,7 +420,7 @@ private fun StreakDayChip(day: StreakDay, modifier: Modifier = Modifier) {
         Spacer(Modifier.height(4.dp))
         if (day.earned && !today) {
             Icon(
-                Icons.Rounded.Check, null, Modifier.size(15.dp),
+                Icons.Rounded.Check, null, Modifier.size(21.dp),
                 tint = LatentColors.Accent,
             )
         } else {

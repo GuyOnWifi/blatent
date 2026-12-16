@@ -8,6 +8,7 @@ import com.blatant.latent.data.remote.MediaUrls
 import com.blatant.latent.core.formatClock
 import com.blatant.latent.core.formatDuration
 import com.blatant.latent.core.formatHours
+import com.blatant.latent.core.formatHoursMinutes
 import com.blatant.latent.feature.home.relativeShortTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -94,6 +95,10 @@ class LogicTest {
 
         assertEquals("0h", formatHours(45 * 60))
         assertEquals("113h", formatHours(113 * 3600 + 45 * 60))
+
+        assertEquals("10h 25m", formatHoursMinutes(10 * 3600 + 25 * 60 + 59))
+        assertEquals("0h 45m", formatHoursMinutes(45 * 60))
+        assertEquals("0h 0m", formatHoursMinutes(-5))
     }
 
     @Test

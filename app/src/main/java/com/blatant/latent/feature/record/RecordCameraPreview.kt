@@ -51,7 +51,7 @@ internal fun CameraPreview(modifier: Modifier = Modifier) {
             // the compositor instead of through HWUI every frame. On the entry
             // transition the TextureView path was the one stalling RenderThread
             // on SyncStart/SwapBuffers for 20-70ms per frame.
-            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
     }
     DisposableEffect(lifecycle, previewView) {

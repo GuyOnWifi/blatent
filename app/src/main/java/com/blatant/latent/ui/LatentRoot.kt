@@ -132,6 +132,7 @@ fun LatentRoot(nav: NavHostController) {
             },
         )
     }
+    com.blatant.latent.feature.nudge.NudgeSheetHost()
 
     // A notification tapped while we're open (single-top activity) leaves its URI
     // here; navigate to it the same way a cold start would.

@@ -95,6 +95,8 @@ import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.friends.FriendsRepository
 import com.blatant.latent.feature.friends.Person
 import com.blatant.latent.feature.friends.Standing
+import com.blatant.latent.feature.nudge.NudgeSheetPrompt
+import com.blatant.latent.feature.nudge.NudgeTarget
 import com.blatant.latent.ui.Routes
 import com.blatant.latent.ui.tabBarClearance
 import kotlinx.coroutines.launch
@@ -369,7 +371,11 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                     onMessage = {
                         Toast.makeText(context, "Messages are coming soon.", Toast.LENGTH_SHORT).show()
                     },
-                    onNudge = { nudgeOpen = true },
+                    onNudge = {
+                        NudgeSheetPrompt.show(
+                            NudgeTarget(ui.handle, ui.displayName.ifBlank { ui.handle }, ui.avatarUrl)
+                        )
+                    },
                 )
             }
         }

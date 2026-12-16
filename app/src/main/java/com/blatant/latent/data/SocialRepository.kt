@@ -46,6 +46,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -107,6 +108,22 @@ data class LiveNowState(
 )
 
 /**
+ * The sender's newest session that has a clip: the nudge sheet shows its poster,
+ * tag and duration, and attaches [mediaId] to the nudge DM.
+ */
+data class NudgeClip(
+    val mediaId: String?,
+    val sessionId: String? = null,
+    val tag: String? = null,
+    val durationSec: Long = 0L,
+    val startedAtSec: Long? = null,
+    val thumbnailUrl: String? = null,
+    val thumbnailPath: String? = null,
+    val playbackUrl: String? = null,
+    val posterColors: List<Int> = emptyList(),
+)
+
+/**
  * The social half: friends' feeds, kudos, comments, nudges, live-now and the
  * study-group board. Everything here talks to the same Supabase the iPhone
  * writes to. Without a configured key these surfaces stay honest but local:
@@ -127,7 +144,8 @@ data class LiveNowState(
  *  - comments(id, session_id, author_id, body, created_at, parent_comment_id, ...)
  *  - presence(user_id, active_session_id, is_active, started_at, last_heartbeat)
  *  - friendships(requester_id, addressee_id, status)
- *  - rpc send_nudge(p_recipient_id, p_message), start_presence(p_session_id),
+ *  - rpc send_message(p_kind='nudge', p_body, p_media_id, p_recipient_id) and
+ *    list_inbox_rows(p_conversation_ids), start_presence(p_session_id),
  *    heartbeat_presence(), clear_presence()
  * Timestamps are timestamptz (ISO-8601); epoch seconds are still understood.
  */
@@ -873,25 +891,156 @@ class SocialRepository(private val db: AppDatabase) {
     // --------------------------------------------------------------- nudge
 
     /**
-     * "malcolm nudged you to lock in": a hand on someone's shoulder. Friends only.
-     * Returns null when it went out, otherwise the server's answer in plain words
-     * (it refuses until you've logged a session yourself that day).
+     * Your newest session that has a timelapse clip. Falls back to a local row
+     * when the network doesn't answer, so the sheet still shows something real.
      */
-    suspend fun nudge(handle: String, message: String = ""): String? {
+    suspend fun latestNudgeClip(): NudgeClip? {
+        val me = myId
+        val remote = if (Supabase.enabled && me != null) {
+            runCatchingCancellable { fetchLatestClip(me) }.getOrNull()
+        } else null
+        if (remote != null) {
+            val local = remote.sessionId?.let { id ->
+                runCatchingCancellable { db.sessionDao().byIdFor(id, me) }.getOrNull()
+            }
+            return remote.copy(
+                thumbnailPath = local?.thumbnailLocalPath,
+                thumbnailUrl = remote.thumbnailUrl ?: local?.thumbnailRemoteUrl,
+            )
+        }
+        return localLatestClip(me ?: Supabase.currentOwnerId())
+    }
+
+    private suspend fun fetchLatestClip(me: String): NudgeClip? = withNetworkTimeout {
+        val sessions = Supabase.client.from("sessions")
+            .select(Columns.raw("id, started_at, duration_secs, work_type:work_types(label), session_tags(label, seconds, sort_order)")) {
+                filter { eq("owner_id", me) }
+                order("started_at", Order.DESCENDING)
+                limit(20)
+            }
+            .decodeList<JsonObject>()
+        if (sessions.isEmpty()) return@withNetworkTimeout null
+        val ids = sessions.mapNotNull { it.str("id") }
+        val rows = Supabase.client.from("media")
+            .select(Columns.raw("id, session_id, kind, storage_key, thumbnail_key, position, preview")) {
+                filter {
+                    isIn("session_id", ids)
+                    eq("kind", "timelapse")
+                }
+                limit(200)
+            }
+            .decodeList<JsonObject>()
+        val bySession = rows.groupBy { it.str("session_id").orEmpty() }
+        val pair = sessions.firstNotNullOfOrNull { row ->
+            val id = row.str("id") ?: return@firstNotNullOfOrNull null
+            val clip = bySession[id].orEmpty().minByOrNull { it.long("position") ?: Long.MAX_VALUE }
+                ?: return@firstNotNullOfOrNull null
+            row to clip
+        } ?: return@withNetworkTimeout null
+        val (sessionRow, mediaRow) = pair
+        val mediaId = mediaRow.str("id") ?: return@withNetworkTimeout null
+        val signed = runCatchingCancellable { MediaUrls.signed(listOf(mediaId)) }.getOrNull()?.get(mediaId)
+        NudgeClip(
+            mediaId = mediaId,
+            sessionId = sessionRow.str("id"),
+            tag = sessionRow.biggestTagLabel() ?: sessionRow.obj("work_type")?.str("label"),
+            durationSec = sessionRow.long("duration_secs") ?: 0L,
+            startedAtSec = sessionRow.epochSec("started_at"),
+            thumbnailUrl = signed?.thumbnail,
+            playbackUrl = signed?.playback,
+            posterColors = previewPalette(mediaRow.str("preview")),
+        )
+    }
+
+    private suspend fun localLatestClip(owner: String?): NudgeClip? {
+        val rows = runCatchingCancellable { db.sessionDao().observeFor(owner).first() }
+            .getOrNull().orEmpty()
+        val row = rows.firstOrNull {
+            it.videoLocalPath != null || it.thumbnailLocalPath != null ||
+                it.videoRemoteUrl != null || it.thumbnailRemoteUrl != null
+        } ?: return null
+        return NudgeClip(
+            mediaId = null,
+            sessionId = row.id,
+            tag = row.tag,
+            durationSec = row.durationSec,
+            startedAtSec = row.startedAtSec,
+            thumbnailUrl = row.thumbnailRemoteUrl,
+            thumbnailPath = row.thumbnailLocalPath,
+            playbackUrl = row.videoRemoteUrl,
+        )
+    }
+
+    /**
+     * "malcolm nudged you to lock in": a hand on someone's shoulder. Friends only.
+     * Kept for nudge-many and existing callers; single nudges from the sheet use
+     * [sendNudge] with the composer's message. Returns null when it went out,
+     * otherwise plain words for the refusal.
+     */
+    suspend fun nudge(handle: String, message: String = NUDGE_DEFAULT_MESSAGE): String? {
+        val clip = latestNudgeClip()
+        return sendNudge(handle, message.ifBlank { NUDGE_DEFAULT_MESSAGE }, clip?.mediaId)
+    }
+
+    /**
+     * Sends a nudge the way the iPhone does: `send_message` with kind nudge so
+     * it lands in the DM thread with the sender's clip attached, then
+     * `list_inbox_rows` for that conversation. Returns null on success, otherwise
+     * the server's answer in plain words.
+     */
+    suspend fun sendNudge(handle: String, message: String, mediaId: String?): String? {
+        if (!Supabase.enabled) return "This build has no backend key."
         if (myId == null) return "Sign in to nudge friends."
-        val body = message.trim().ifBlank { "Time to lock in." }.take(100)
+        val text = message.trim().take(NUDGE_MAX_LENGTH)
+        if (text.isEmpty()) return "Write a message first."
         val failure = runCatchingCancellable {
             val id = Supabase.client.from("profiles")
                 .select(Columns.raw("id")) { filter { eq("username", handle) }; limit(1) }
-                .decodeList<JsonObject>().firstOrNull()?.str("id") ?: return "Couldn't find @$handle."
-            // the server also fires the push notification
-            Supabase.client.postgrest.rpc("send_nudge", buildJsonObject {
-                put("p_recipient_id", id)
-                put("p_message", body)
-            })
+                .decodeList<JsonObject>().firstOrNull()?.str("id")
+                ?: return "Couldn't find @$handle."
+            val result = withNetworkTimeout {
+                Supabase.client.postgrest.rpc("send_message", buildJsonObject {
+                    put("p_kind", "nudge")
+                    put("p_body", text)
+                    if (mediaId.isNullOrBlank()) put("p_media_id", JsonNull)
+                    else put("p_media_id", mediaId)
+                    put("p_recipient_id", id)
+                })
+            }
+            val sent = runCatchingCancellable { result.decodeAsOrNull<JsonElement>() }.getOrNull()
+            var conversationId = sent.nudgeConversationId()
+            if (conversationId == null) {
+                conversationId = runCatchingCancellable {
+                    withNetworkTimeout {
+                        Supabase.client.postgrest.rpc("list_conversations", buildJsonObject {})
+                            .decodeList<JsonObject>()
+                            .firstOrNull { row ->
+                                row.str("other_id") == id || row.obj("other")?.str("id") == id
+                            }
+                            ?.let { it.str("conversation_id") ?: it.str("id") }
+                    }
+                }.getOrNull()
+            }
+            if (conversationId != null) {
+                runCatchingCancellable {
+                    withNetworkTimeout {
+                        Supabase.client.postgrest.rpc("list_inbox_rows", buildJsonObject {
+                            put(
+                                "p_conversation_ids",
+                                JsonArray(listOf(JsonPrimitive(conversationId))),
+                            )
+                        })
+                    }
+                }
+            }
+            runCatchingCancellable {
+                com.blatant.latent.feature.messages.MessagesRepository.refresh()
+            }
+            Unit
         }.exceptionOrNull()
         if (failure == null) {
             Analytics.capture("nudge_sent", mapOf("recipient" to handle))
+            localChanges.tryEmit(Unit)
             return null
         }
         val m = failure.message.orEmpty()
@@ -956,6 +1105,8 @@ class SocialRepository(private val db: AppDatabase) {
         private const val POLL_MS = 30_000L
         private const val PRESENCE_FRESH_SEC = 120L
         private const val REALTIME_TIMEOUT_MS = 8_000L
+        const val NUDGE_DEFAULT_MESSAGE = "Time to lock in."
+        const val NUDGE_MAX_LENGTH = 100
 
         /** Embeds the author, tag, kudos-givers and counts alongside each session. */
         private const val FEED_COLUMNS =
@@ -996,6 +1147,16 @@ private fun JsonObject.long(key: String): Long? =
 private fun JsonObject.obj(key: String): JsonObject? = when (val v = this[key]) {
     is JsonObject -> v
     is JsonArray -> v.firstOrNull() as? JsonObject
+    else -> null
+}
+
+/** `send_message` can answer with the inbox row, a message object or a one-row list. */
+private fun JsonElement?.nudgeConversationId(): String? = when (this) {
+    is JsonObject -> str("conversation_id")?.takeIf { it.isNotBlank() }
+        ?: obj("conversation")?.str("id")
+        ?: obj("message")?.str("conversation_id")
+        ?: obj("row")?.let { it.str("conversation_id") ?: it.obj("conversation")?.str("id") }
+    is JsonArray -> firstOrNull()?.nudgeConversationId()
     else -> null
 }
 

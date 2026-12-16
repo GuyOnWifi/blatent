@@ -80,6 +80,8 @@ import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
+import com.blatant.latent.feature.nudge.NudgeSheetPrompt
+import com.blatant.latent.feature.nudge.NudgeTarget
 import com.blatant.latent.ui.Routes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -183,17 +185,6 @@ fun FriendsScreen(nav: NavHostController) {
         }
     }
 
-    fun nudgeOne(p: Person) {
-        val key = "nudge:${p.id}"
-        if (key in busy) return
-        busy += key
-        scope.launch {
-            val failed = SocialRepository.shared.nudge(p.handle)
-            note = failed ?: "Nudged @${p.handle} to lock in."
-            busy -= key
-        }
-    }
-
     fun nudgeMany() {
         if ("nudge-many" in busy) return
         val targets = FriendsRepository.state.value.friends.filter { it.loggedToday != true }
@@ -205,8 +196,13 @@ fun FriendsScreen(nav: NavHostController) {
         scope.launch {
             var ok = 0
             val failures = mutableListOf<String>()
+            val clip = SocialRepository.shared.latestNudgeClip()
             for (p in targets) {
-                val failed = SocialRepository.shared.nudge(p.handle)
+                val failed = SocialRepository.shared.sendNudge(
+                    p.handle,
+                    SocialRepository.NUDGE_DEFAULT_MESSAGE,
+                    clip?.mediaId,
+                )
                 if (failed == null) ok++ else failures += failed
             }
             note = when {
@@ -465,7 +461,11 @@ fun FriendsScreen(nav: NavHostController) {
                     if (p.loggedToday == true) {
                         CheckedToday()
                     } else {
-                        NudgeHand(enabled = "nudge:${p.id}" !in busy) { nudgeOne(p) }
+                        NudgeHand(enabled = true) {
+                            NudgeSheetPrompt.show(
+                                NudgeTarget(p.handle, p.displayName.ifBlank { p.handle }, p.avatarUrl)
+                            )
+                        }
                     }
                 }
             }

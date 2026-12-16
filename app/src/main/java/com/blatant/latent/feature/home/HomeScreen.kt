@@ -80,6 +80,8 @@ import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.activity.ActivityItem
 import com.blatant.latent.feature.activity.ActivityKind
 import com.blatant.latent.feature.activity.ActivityRepository
+import com.blatant.latent.feature.nudge.NudgeSheetPrompt
+import com.blatant.latent.feature.nudge.NudgeTarget
 import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.friends.FriendsRepository

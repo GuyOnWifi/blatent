@@ -169,6 +169,7 @@ fun LiveNowCard(
     loaded: Boolean = true,
     failed: Boolean = false,
     onProfile: ((String) -> Unit)? = null,
+    onUser: ((LiveNowUser) -> Unit)? = null,
 ) {
     val fetchedAt = remember(users) { System.currentTimeMillis() / 1000 }
     // Deliberately not unwrapped here: reading `.value` in this scope would
@@ -220,10 +221,13 @@ fun LiveNowCard(
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 users.take(4).forEach { u ->
-                    LiveFriend(
-                        u, now = now, fetchedAt = fetchedAt,
-                        onClick = onProfile?.takeIf { u.handle.isNotBlank() }?.let { f -> { f(u.handle) } },
-                    )
+                    val onClick: (() -> Unit)? = when {
+                        u.handle.isBlank() -> null
+                        onUser != null -> { { onUser(u) } }
+                        onProfile != null -> { { onProfile(u.handle) } }
+                        else -> null
+                    }
+                    LiveFriend(u, now = now, fetchedAt = fetchedAt, onClick = onClick)
                 }
             }
         }

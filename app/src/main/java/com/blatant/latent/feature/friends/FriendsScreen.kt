@@ -800,3 +800,89 @@ fun FriendsOfScreen(handle: String, nav: NavHostController) {
         }
     }
 }
+
+/**
+ * Friend requests, opened from the top row of Activity: everyone who asked you,
+ * with Accept / Decline. Same backend calls as the Friends page's REQUESTS block.
+ */
+@Composable
+fun FriendRequestsScreen(nav: NavHostController) {
+    val snap by FriendsRepository.state.collectAsStateWithLifecycle()
+    val signedIn = rememberSignedIn()
+    val scope = rememberCoroutineScope()
+    val busy: SnapshotStateList<String> = remember { mutableStateListOf() }
+    var note by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(signedIn) {
+        while (signedIn == true) {
+            FriendsRepository.refresh()
+            delay(20_000)
+        }
+    }
+
+    fun act(key: String, okNote: String, block: suspend () -> String?) {
+        if (key in busy) return
+        busy += key
+        scope.launch {
+            val failed = block()
+            note = failed ?: okNote
+            busy -= key
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(LatentColors.Ink)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(44.dp).clip(CircleShape).background(LatentColors.Control)
+                        .border(1.dp, LatentColors.Border, CircleShape)
+                        .clickable {
+                            if (nav.previousBackStackEntry != null) nav.popBackStack()
+                            else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(20.dp), tint = LatentColors.Paper)
+                }
+                Spacer(Modifier.width(16.dp))
+                Text("Friend requests", style = LatentTypography.serif.copy(fontSize = 28.sp), color = LatentColors.Paper)
+            }
+            LazyColumn(
+                Modifier.weight(1f),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp),
+            ) {
+                when {
+                    !snap.loaded && snap.failed -> item(key = "failed") {
+                        Quiet("Couldn't reach Latent. Requests show up here once the connection is back.")
+                    }
+                    !snap.loaded -> item(key = "loading") {
+                        Text("Loading…", Modifier.padding(24.dp), style = LatentTypography.mono, color = LatentColors.Text3)
+                    }
+                    snap.incoming.isEmpty() -> item(key = "empty") { Quiet("No requests right now.") }
+                    else -> items(snap.incoming, key = { "in-${it.id}" }) { p ->
+                        PersonRow(p, onOpen = { nav.navigate(Routes.friend(p.handle)) }) { Answer(p, busy, ::act) }
+                    }
+                }
+            }
+        }
+        note?.let { message ->
+            Text(
+                message,
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 20.dp, vertical = 20.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(LatentColors.Control)
+                    .border(1.dp, LatentColors.Border, RoundedCornerShape(14.dp))
+                    .clickable { note = null }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                style = LatentTypography.sans.copy(fontSize = 14.sp),
+                color = LatentColors.Paper,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}

@@ -1,5 +1,7 @@
 package com.blatant.latent.ui
 
+import android.content.res.Configuration
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
@@ -10,11 +12,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -22,6 +26,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
@@ -192,11 +198,16 @@ fun LatentRoot(nav: NavHostController) {
         nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
     }
 
+    // Record in landscape trades the bottom pill for a left rail: the wide frame
+    // gets its full bottom edge back for the clock and the record stack.
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val rail = landscape && route == Routes.RECORD
+
     Scaffold(
         containerColor = LatentColors.Ink,
         contentColor = LatentColors.Paper,
         bottomBar = {
-            if (showBar) LatentBottomBar(nav)
+            if (showBar && !rail) LatentBottomBar(nav)
         },
     ) { inner ->
         // Record runs its camera edge-to-edge under the floating bar, so it only
@@ -279,6 +290,16 @@ fun LatentRoot(nav: NavHostController) {
                     OnboardingScreen(nav)
                 }
             }
+            if (showBar && rail) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LatentSideBar(nav)
+                }
+            }
         }
     }
 
@@ -320,6 +341,38 @@ private val TabBarPillHeight = 60.dp
 private val TabBarChrome = 14.dp   // 6dp above + 8dp below the pill
 
 /**
+ * Switch root tabs. Shared by the bottom pill and the landscape left rail, so
+ * both behave identically (deep links can build a stack with no HOME on it).
+ */
+private fun goTab(nav: NavHostController, route: String?, target: String) {
+    if (route == target) return
+    // A deep link (latent://record) can build a back stack without HOME on it.
+    // popUpTo(HOME) + restoreState then leaves you stuck on the current tab:
+    // tapping Home is a no-op. Pop to HOME when it exists, otherwise rebuild a
+    // fresh Home entry as the root of the stack.
+    val homeOnStack = nav.currentBackStack.value.any { it.destination.route == Routes.HOME }
+    if (target == Routes.HOME) {
+        if (!nav.popBackStack(Routes.HOME, inclusive = false, saveState = true)) {
+            nav.navigate(Routes.HOME) {
+                popUpTo(nav.graph.id) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+        return
+    }
+    if (!homeOnStack) {
+        nav.navigate(Routes.HOME) {
+            popUpTo(nav.graph.id) { inclusive = true }
+        }
+    }
+    nav.navigate(target) {
+        popUpTo(Routes.HOME) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
+/**
  * The three-tab bar: a floating frosted pill, icons only. The selected tab sits
  * in a warm-white pill, exactly like the iPhone. It overlays the page (content
  * scrolls underneath it) and deliberately draws no opaque strip behind itself.
@@ -329,33 +382,7 @@ private fun LatentBottomBar(nav: NavHostController) {
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
 
-    fun go(target: String) {
-        if (route == target) return
-        // A deep link (latent://record) can build a back stack without HOME on it.
-        // popUpTo(HOME) + restoreState then leaves you stuck on the current tab:
-        // tapping Home is a no-op. Pop to HOME when it exists, otherwise rebuild a
-        // fresh Home entry as the root of the stack.
-        val homeOnStack = nav.currentBackStack.value.any { it.destination.route == Routes.HOME }
-        if (target == Routes.HOME) {
-            if (!nav.popBackStack(Routes.HOME, inclusive = false, saveState = true)) {
-                nav.navigate(Routes.HOME) {
-                    popUpTo(nav.graph.id) { inclusive = true }
-                    launchSingleTop = true
-                }
-            }
-            return
-        }
-        if (!homeOnStack) {
-            nav.navigate(Routes.HOME) {
-                popUpTo(nav.graph.id) { inclusive = true }
-            }
-        }
-        nav.navigate(target) {
-            popUpTo(Routes.HOME) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
-        }
-    }
+    fun go(target: String) = goTab(nav, route, target)
 
     Box(
         Modifier
@@ -405,6 +432,69 @@ private fun RowScope.TabSlot(
         Modifier
             .weight(1f)
             .fillMaxHeight()
+            .clip(RoundedCornerShape(24.dp))
+            .background(if (selected) LatentColors.Paper else Color.Transparent)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (selected) LatentColors.Ink else LatentColors.Text3,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+/**
+ * The same three tabs as a floating vertical pill down the left edge. Used on
+ * Record in landscape, where a bottom bar would sit on top of the controls and
+ * eat the only edge the wide frame has room for.
+ */
+@Composable
+private fun LatentSideBar(nav: NavHostController) {
+    val backStack by nav.currentBackStackEntryAsState()
+    val route = backStack?.destination?.route
+
+    fun go(target: String) = goTab(nav, route, target)
+
+    val pillShape = RoundedCornerShape(30.dp)
+    val frost = Brush.verticalGradient(
+        listOf(
+            Color(0xCC2B2825),
+            Color(0xB3141211),
+        )
+    )
+    Column(
+        Modifier
+            .navigationBarsPadding()
+            .padding(start = 10.dp, top = 10.dp, bottom = 10.dp)
+            .width(TabBarPillHeight)
+            .height(TabBarPillHeight * 3)
+            .shadow(18.dp, pillShape, clip = false)
+            .clip(pillShape)
+            .background(frost)
+            .border(1.dp, Color.White.copy(alpha = 0.14f), pillShape)
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        TabSlotVertical(Icons.Rounded.Home, "Home", route == Routes.HOME || route == null) { go(Routes.HOME) }
+        TabSlotVertical(Icons.Rounded.CameraAlt, "Record", route == Routes.RECORD) { go(Routes.RECORD) }
+        TabSlotVertical(Icons.Rounded.Person, "Profile", route == Routes.PROFILE) { go(Routes.PROFILE) }
+    }
+}
+
+@Composable
+private fun ColumnScope.TabSlotVertical(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .weight(1f)
+            .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
             .background(if (selected) LatentColors.Paper else Color.Transparent)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick),

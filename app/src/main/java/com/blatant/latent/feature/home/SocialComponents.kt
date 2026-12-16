@@ -59,8 +59,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -338,6 +340,9 @@ fun relativeShortTime(epochSec: Long, nowMs: Long = System.currentTimeMillis()):
     }
 }
 
+/** Keeps the overlay name and track legible over bright footage. */
+private val PosterTextShadow = Shadow(Color.Black.copy(alpha = 0.55f), Offset(0f, 1.5f), blurRadius = 10f)
+
 /**
  * A friend's session as a card: who, the poster with its serif duration, the
  * heart and comment counts, who gave kudos, and what it was for.
@@ -394,157 +399,6 @@ fun SessionCard(
     val count = (s.kudosCount + (if (given) 1 else 0) - (if (serverGiven) 1 else 0)).coerceAtLeast(0)
 
     Column(modifier.fillMaxWidth()) {
-        // header
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val openProfile = onProfile?.takeIf { item.author.handle.isNotBlank() }
-                ?.let { f -> { f(item.author.handle) } }
-            Row(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .then(if (openProfile != null) Modifier.clickable(onClick = openProfile) else Modifier),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Avatar(item.author.avatarUrl, item.author.displayName.ifBlank { item.author.handle }, 34.dp)
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        item.author.displayName.ifBlank { "@${item.author.handle}" },
-                        style = LatentTypography.sansSemibold,
-                        color = LatentColors.Paper,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    // The track attached to this post, only when the author picked one.
-                    val track = item.song ?: s.song
-                    val song = listOfNotNull(
-                        track?.artist?.takeIf(String::isNotBlank),
-                        track?.title?.takeIf(String::isNotBlank),
-                    ).joinToString(" · ")
-                    if (song.isNotBlank()) {
-                        Text(
-                            "♪ $song",
-                            style = LatentTypography.sans.copy(fontSize = 13.sp),
-                            color = LatentColors.Paper,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            // Audience info reads the session's existing visibility: no invented counts.
-            var audienceOpen by remember { mutableStateOf(false) }
-            Box {
-                Box(
-                    Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) { audienceOpen = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Outlined.Public,
-                        contentDescription = "Audience",
-                        tint = LatentColors.Text2,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-                DropdownMenu(
-                    expanded = audienceOpen,
-                    onDismissRequest = { audienceOpen = false },
-                    containerColor = LatentColors.Control,
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(
-                                    audienceTitle(s.privacy),
-                                    style = LatentTypography.sansSemibold.copy(fontSize = 14.sp),
-                                    color = LatentColors.Paper,
-                                )
-                                Text(
-                                    audienceDetail(s.privacy),
-                                    style = LatentTypography.sans.copy(fontSize = 12.sp),
-                                    color = LatentColors.Text2,
-                                )
-                            }
-                        },
-                        onClick = { audienceOpen = false },
-                    )
-                }
-            }
-            // Own posts delete; friends' posts share or open the profile. We have no
-            // report/block endpoint, so those rows stay absent rather than dead.
-            var menu by remember { mutableStateOf(false) }
-            Box {
-                Box(
-                    Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) { menu = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Rounded.MoreHoriz,
-                        contentDescription = "More",
-                        tint = LatentColors.Text2,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                DropdownMenu(
-                    expanded = menu,
-                    onDismissRequest = { menu = false },
-                    containerColor = LatentColors.Control,
-                ) {
-                    if (repo.isMine(item)) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Delete post",
-                                    style = LatentTypography.sans,
-                                    color = LatentColors.Recording,
-                                )
-                            },
-                            onClick = {
-                                menu = false
-                                scope.launch {
-                                    SessionRepository(AppDatabase.instance)
-                                        .moveToRecentlyDeleted(listOf(s.id))
-                                    SocialRepository.shared.hideRemote(s.id)
-                                    // The feed reads its own rows, so poke it after the write.
-                                    SocialRepository.shared.poke()
-                                }
-                            },
-                        )
-                    } else {
-                        if (openProfile != null) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text("View profile", style = LatentTypography.sans, color = LatentColors.Paper)
-                                },
-                                onClick = {
-                                    menu = false
-                                    openProfile()
-                                },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = {
-                                Text("Share post", style = LatentTypography.sans, color = LatentColors.Paper)
-                            },
-                            onClick = {
-                                menu = false
-                                shareSession(context, item)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
         // poster
         // Full-bleed and square-cornered, edge to edge like the iPhone feed and History.
         Box(
@@ -586,20 +440,185 @@ fun SessionCard(
             if (posterOverlay != null) {
                 posterOverlay()
             }
-            if (s.taggedPeople.isNotEmpty()) {
-                Box(
+            // The author rides on the footage itself, over a soft top scrim: face,
+            // name, the attached song, audience and the overflow menu. The same
+            // overlay sits on the poster and over playback, so nothing jumps when
+            // the clip starts.
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(124.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                        )
+                    ),
+            )
+            Row(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val openProfile = onProfile?.takeIf { item.author.handle.isNotBlank() }
+                    ?.let { f -> { f(item.author.handle) } }
+                Row(
                     Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .clickable(role = Role.Button, onClickLabel = "In this post") { showPeople = true },
-                    contentAlignment = Alignment.Center,
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .then(if (openProfile != null) Modifier.clickable(onClick = openProfile) else Modifier),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.Person, "In this post", Modifier.size(18.dp), tint = LatentColors.Paper)
+                    Avatar(item.author.avatarUrl, item.author.displayName.ifBlank { item.author.handle }, 32.dp)
+                    Spacer(Modifier.width(9.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            item.author.displayName.ifBlank { "@${item.author.handle}" },
+                            style = LatentTypography.sansSemibold.copy(shadow = PosterTextShadow),
+                            color = LatentColors.Paper,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        // The track attached to this post, only when the author picked one.
+                        val track = item.song ?: s.song
+                        val song = listOfNotNull(
+                            track?.artist?.takeIf(String::isNotBlank),
+                            track?.title?.takeIf(String::isNotBlank),
+                        ).joinToString(" · ")
+                        if (song.isNotBlank()) {
+                            Text(
+                                "♪ $song",
+                                style = LatentTypography.sans.copy(fontSize = 13.sp, shadow = PosterTextShadow),
+                                color = LatentColors.Paper.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (s.taggedPeople.isNotEmpty()) {
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClickLabel = "In this post") { showPeople = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Person, "In this post", Modifier.size(18.dp), tint = LatentColors.Paper)
+                    }
+                }
+                // Audience info reads the session's existing visibility: no invented counts.
+                var audienceOpen by remember { mutableStateOf(false) }
+                Box {
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { audienceOpen = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Public,
+                            contentDescription = "Audience",
+                            tint = LatentColors.Text2,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = audienceOpen,
+                        onDismissRequest = { audienceOpen = false },
+                        containerColor = LatentColors.Control,
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        audienceTitle(s.privacy),
+                                        style = LatentTypography.sansSemibold.copy(fontSize = 14.sp),
+                                        color = LatentColors.Paper,
+                                    )
+                                    Text(
+                                        audienceDetail(s.privacy),
+                                        style = LatentTypography.sans.copy(fontSize = 12.sp),
+                                        color = LatentColors.Text2,
+                                    )
+                                }
+                            },
+                            onClick = { audienceOpen = false },
+                        )
+                    }
+                }
+                // Own posts delete; friends' posts share or open the profile. We have no
+                // report/block endpoint, so those rows stay absent rather than dead.
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { menu = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.MoreHoriz,
+                            contentDescription = "More",
+                            tint = LatentColors.Text2,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menu,
+                        onDismissRequest = { menu = false },
+                        containerColor = LatentColors.Control,
+                    ) {
+                        if (repo.isMine(item)) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Delete post",
+                                        style = LatentTypography.sans,
+                                        color = LatentColors.Recording,
+                                    )
+                                },
+                                onClick = {
+                                    menu = false
+                                    scope.launch {
+                                        SessionRepository(AppDatabase.instance)
+                                            .moveToRecentlyDeleted(listOf(s.id))
+                                        SocialRepository.shared.hideRemote(s.id)
+                                        // The feed reads its own rows, so poke it after the write.
+                                        SocialRepository.shared.poke()
+                                    }
+                                },
+                            )
+                        } else {
+                            if (openProfile != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text("View profile", style = LatentTypography.sans, color = LatentColors.Paper)
+                                    },
+                                    onClick = {
+                                        menu = false
+                                        openProfile()
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text("Share post", style = LatentTypography.sans, color = LatentColors.Paper)
+                                },
+                                onClick = {
+                                    menu = false
+                                    shareSession(context, item)
+                                },
+                            )
+                        }
+                    }
                 }
             }
+
             Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
                 s.tag?.trim()?.takeIf(String::isNotEmpty)?.let { tag ->
                     Text(

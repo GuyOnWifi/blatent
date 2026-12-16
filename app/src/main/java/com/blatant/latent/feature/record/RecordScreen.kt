@@ -2,6 +2,7 @@ package com.blatant.latent.feature.record
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.res.Configuration
 import android.content.Intent
 import android.net.Uri
 import android.content.pm.PackageManager
@@ -17,6 +18,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -30,6 +35,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -62,16 +71,23 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.atomic.AtomicLong
 import androidx.compose.ui.unit.sp
@@ -99,6 +115,7 @@ import com.blatant.latent.ui.Routes
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /** How long you can leave the screen untouched before the dim countdown starts. */
 private const val DIM_IDLE_MS = 4_000L
@@ -131,12 +148,35 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val blockedApps by Prefs.blockedApps.collectAsStateWithLifecycle(initialValue = emptySet())
     val zoom by CameraRecorder.zoom.collectAsStateWithLifecycle()
     val liveNow by remember { SocialRepository.shared.liveNow() }.collectAsStateWithLifecycle(initialValue = LiveNowState())
+    // Anchor for the ticking elapsed times in the Locked In list: the poll that
+    // produced this list, so the clocks start where the server left them.
+    val liveFetchedAt = remember(liveNow.users) { System.currentTimeMillis() / 1000 }
 
     var mode by rememberSaveable { mutableStateOf(SessionMode.STOPWATCH) }
     var timerSec by rememberSaveable { mutableLongStateOf(25L * 60) }
     var showModeSheet by rememberSaveable { mutableStateOf(false) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     var locked by rememberSaveable { mutableStateOf(false) }
+
+    // The top-right red dot is a visibility switch for the "locked in" pill only:
+    // it never starts, pauses or ends a session.
+    var showLockedIn by rememberSaveable { mutableStateOf(true) }
+    var showLiveList by rememberSaveable { mutableStateOf(false) }
+    var dotCenter by remember { mutableStateOf(Offset.Zero) }
+    var pillCenter by remember { mutableStateOf(Offset.Zero) }
+    var pillBottomPx by remember { mutableStateOf(0f) }
+    var rootTopPx by remember { mutableStateOf(0f) }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    // Someone new going live brings the pill back, so the switch can never hide
+    // live company for good.
+    LaunchedEffect(liveNow.users.isNotEmpty()) {
+        if (liveNow.users.isNotEmpty()) showLockedIn = true
+    }
+    // The list belongs to a pill that is on screen, and to friends who are live.
+    LaunchedEffect(showLockedIn, liveNow.users.isEmpty()) {
+        if (!showLockedIn || liveNow.users.isEmpty()) showLiveList = false
+    }
 
     // ---- permissions -------------------------------------------------------
     var camGranted by remember { mutableStateOf(CameraRecorder.hasPermission(context)) }
@@ -323,6 +363,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     Box(
         Modifier
             .fillMaxSize()
+            .onGloballyPositioned { rootTopPx = it.positionInRoot().y }
             .background(if (showCamera) LatentColors.Ink else Color.Black)
             .pointerInput(Unit) {
                 // watch every touch without stealing it, to reset the dim timer
@@ -364,13 +405,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
-        // top right column: adjust, lock, edit, record dot
-        Column(
-            Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 6.dp, end = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
+        // Top-right icons: a column in portrait, a row along the top edge in
+        // landscape so they never collide with the vertical control rail.
+        val topIcons: @Composable () -> Unit = {
             OverlayIcon(
                 Icons.Rounded.Tune,
                 contentDescription = "Focus settings",
@@ -398,7 +435,34 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 enabled = !locked,
                 size = 22,
             )
-            RecordStatusDot(recording)
+            RecordStatusDot(
+                recording = recording,
+                modifier = Modifier.onGloballyPositioned {
+                    val p = it.positionInRoot()
+                    dotCenter = Offset(p.x + it.size.width / 2f, p.y + it.size.height / 2f)
+                },
+                onClick = { showLockedIn = !showLockedIn },
+                clickLabel = if (showLockedIn) "Hide friends locked in" else "Show friends locked in",
+            )
+        }
+        if (isLandscape) {
+            Row(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 2.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                topIcons()
+            }
+        } else {
+            Column(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                topIcons()
+            }
         }
 
         // Clock in the middle of the screen, with the live friends pill under it.
@@ -414,11 +478,47 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null,
                 style = clockStyle,
             )
+            // The switch folds the pill away into the red dot instead of blinking
+            // it out, and unfolds it back out of the dot on the way in.
+            val pillScale by animateFloatAsState(
+                targetValue = if (showLockedIn) 1f else 0.18f,
+                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                label = "lockedInScale",
+            )
+            val pillAlpha by animateFloatAsState(
+                targetValue = if (showLockedIn) 1f else 0f,
+                animationSpec = tween(if (showLockedIn) 220 else 160),
+                label = "lockedInAlpha",
+            )
+            val pillShift by animateOffsetAsState(
+                targetValue = if (showLockedIn) Offset.Zero else dotCenter - pillCenter,
+                animationSpec = tween(300, easing = FastOutSlowInEasing),
+                label = "lockedInShift",
+            )
             if (liveNow.users.isNotEmpty()) {
                 Spacer(Modifier.height(18.dp))
                 LockedInPill(
                     users = liveNow.users,
-                    onClick = { nav.navigate(Routes.FRIENDS) },
+                    modifier = Modifier
+                        .onGloballyPositioned {
+                            val p = it.positionInRoot()
+                            pillCenter = Offset(
+                                p.x + it.size.width / 2f,
+                                p.y + it.size.height / 2f,
+                            )
+                            pillBottomPx = p.y + it.size.height - rootTopPx
+                        }
+                        .graphicsLayer {
+                            scaleX = pillScale
+                            scaleY = pillScale
+                            alpha = pillAlpha
+                            translationX = pillShift.x
+                            translationY = pillShift.y
+                        },
+                    onClick = {
+                        // A folded pill is not a shortcut: the dot unfolds it first.
+                        if (showLockedIn) showLiveList = !showLiveList
+                    },
                 )
             }
 
@@ -453,7 +553,74 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
-        // bottom: dim toast, zoom stops, controls
+        // bottom: dim toast, zoom stops, controls. The five controls are the
+        // same composables laid out as a row in portrait and as a rail down the
+        // right edge in landscape, so a wide frame keeps its middle open.
+        val front by CameraRecorder.front.collectAsStateWithLifecycle()
+        val lensLabel = stringResource(if (front) R.string.record_flip_front else R.string.record_flip_back)
+
+        val finishOrStart: () -> Unit = {
+            if (recording) {
+                RecordController.finish(context)
+            } else {
+                val missing = missingPermissions()
+                if (missing.isEmpty()) startSession()
+                else {
+                    startAfterPermission = true
+                    permissionLauncher.launch(missing.toTypedArray())
+                }
+            }
+        }
+
+        val libraryControl: @Composable () -> Unit = {
+            OverlayIcon(
+                icon = Icons.Rounded.Collections,
+                contentDescription = "Session library",
+                onClick = { nav.navigate(Routes.PROFILE) { launchSingleTop = true } },
+                enabled = !locked,
+            )
+        }
+        val clockControl: @Composable () -> Unit = {
+            // While a session runs, the timer control is Pause: the clock model
+            // has always supported it, but nothing in the UI ever called it, so
+            // "pause" simply did not exist for the user.
+            if (recording) {
+                OverlayIcon(
+                    icon = Icons.Rounded.Pause,
+                    contentDescription = "Pause the clock",
+                    onClick = { SessionManager.pause() },
+                    enabled = running && !locked,
+                )
+            } else {
+                OverlayIcon(
+                    icon = modeIcon(session?.mode ?: mode),
+                    contentDescription = "Clock mode",
+                    onClick = { showModeSheet = true },
+                    enabled = !locked,
+                )
+            }
+        }
+        val flipControl: @Composable () -> Unit = {
+            OverlayIcon(
+                icon = Icons.Rounded.Cameraswitch,
+                contentDescription = "Switch camera, ${lensLabel.lowercase()} camera",
+                onClick = { CameraRecorder.flipLens() },
+                enabled = showCamera && !locked,
+            )
+        }
+        val cameraControl: @Composable () -> Unit = {
+            // Hidden once a session is recording, like native.
+            if (!recording) {
+                OverlayIcon(
+                    icon = if (cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                    contentDescription = if (cameraOn) "Turn camera off" else "Turn camera on",
+                    onClick = { toggleCamera() },
+                    enabled = !locked,
+                    tint = if (cameraOn) LatentColors.Accent else LatentColors.Paper,
+                )
+            }
+        }
+
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -484,84 +651,83 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
             }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Left pair: library, then clock mode (or Pause while recording).
+            if (!isLandscape) {
                 Row(
-                    Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OverlayIcon(
-                        icon = Icons.Rounded.Collections,
-                        contentDescription = "Session library",
-                        onClick = { nav.navigate(Routes.PROFILE) { launchSingleTop = true } },
-                        enabled = !locked,
+                    // Left pair: library, then clock mode (or Pause while recording).
+                    Row(
+                        Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        libraryControl()
+                        clockControl()
+                    }
+                    RecordButton(
+                        recording = recording,
+                        enabled = !saving && !locked,
+                        onClick = finishOrStart,
                     )
-                    // While a session runs, the timer control is Pause: the clock model
-                    // has always supported it, but nothing in the UI ever called it, so
-                    // "pause" simply did not exist for the user.
-                    if (recording) {
-                        OverlayIcon(
-                            icon = Icons.Rounded.Pause,
-                            contentDescription = "Pause the clock",
-                            onClick = { SessionManager.pause() },
-                            enabled = running && !locked,
-                        )
-                    } else {
-                        OverlayIcon(
-                            icon = modeIcon(session?.mode ?: mode),
-                            contentDescription = "Clock mode",
-                            onClick = { showModeSheet = true },
-                            enabled = !locked,
-                        )
+                    // Right pair: lens flip first, then the camera toggle.
+                    Row(
+                        Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        flipControl()
+                        cameraControl()
                     }
                 }
+            }
+        }
+
+        if (isLandscape) {
+            Column(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
                 RecordButton(
                     recording = recording,
                     enabled = !saving && !locked,
-                    onClick = {
-                        if (recording) {
-                            RecordController.finish(context)
-                        } else {
-                            val missing = missingPermissions()
-                            if (missing.isEmpty()) startSession()
-                            else {
-                                startAfterPermission = true
-                                permissionLauncher.launch(missing.toTypedArray())
-                            }
-                        }
+                    onClick = finishOrStart,
+                )
+                libraryControl()
+                clockControl()
+                flipControl()
+                cameraControl()
+            }
+        }
+
+        // The Locked In list, hung directly under its pill and over the preview.
+        if (showLiveList && liveNow.users.isNotEmpty()) {
+            val gap = with(LocalDensity.current) { 10.dp.roundToPx() }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .offset { IntOffset(0, pillBottomPx.roundToInt() + gap) },
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                LockedInPopout(
+                    users = liveNow.users,
+                    fetchedAt = liveFetchedAt,
+                    onSettings = {
+                        showLiveList = false
+                        nav.navigate(Routes.SETTINGS)
+                    },
+                    onHide = {
+                        // Hide does both, like the iPhone: dismiss the list and
+                        // fold the pill into the upper-right control.
+                        showLiveList = false
+                        showLockedIn = false
                     },
                 )
-                // Right pair: lens flip first, then the camera toggle (hidden once a
-                // session is recording, like native).
-                val front by CameraRecorder.front.collectAsStateWithLifecycle()
-                val lensLabel = stringResource(if (front) R.string.record_flip_front else R.string.record_flip_back)
-                Row(
-                    Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OverlayIcon(
-                        icon = Icons.Rounded.Cameraswitch,
-                        contentDescription = "Switch camera, ${lensLabel.lowercase()} camera",
-                        onClick = { CameraRecorder.flipLens() },
-                        enabled = showCamera && !locked,
-                    )
-                    if (!recording) {
-                        OverlayIcon(
-                            icon = if (cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
-                            contentDescription = if (cameraOn) "Turn camera off" else "Turn camera on",
-                            onClick = { toggleCamera() },
-                            enabled = !locked,
-                            tint = if (cameraOn) LatentColors.Accent else LatentColors.Paper,
-                        )
-                    }
-                }
             }
         }
 

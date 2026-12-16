@@ -31,16 +31,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,6 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.blatant.latent.core.LatentColors
@@ -281,7 +286,7 @@ internal fun LockedInPill(
         )
         Spacer(Modifier.width(2.dp))
         Icon(
-            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            Icons.Rounded.KeyboardArrowDown,
             contentDescription = null,
             tint = LatentColors.Paper.copy(alpha = 0.55f),
             modifier = Modifier.size(16.dp),
@@ -291,7 +296,12 @@ internal fun LockedInPill(
 
 /** The top-right record indicator: a thin ring with the red dot inside. */
 @Composable
-internal fun RecordStatusDot(recording: Boolean, modifier: Modifier = Modifier) {
+internal fun RecordStatusDot(
+    recording: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    clickLabel: String = "Showing friends locked in",
+) {
     val dotAlpha = if (recording) {
         val pulse = rememberInfiniteTransition(label = "recordDot")
         val alpha by pulse.animateFloat(
@@ -305,19 +315,37 @@ internal fun RecordStatusDot(recording: Boolean, modifier: Modifier = Modifier) 
     Box(
         modifier
             .size(48.dp)
-            .semantics { contentDescription = if (recording) "Recording" else "Not recording" },
+            .then(
+                if (onClick != null) {
+                    // A quiet button: it only shows/hides the locked-in pill.
+                    Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onClick)
+                } else Modifier
+            )
+            .semantics {
+                contentDescription = when {
+                    recording && onClick != null -> "Recording, $clickLabel"
+                    recording -> "Recording"
+                    onClick != null -> clickLabel
+                    else -> "Not recording"
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(28.dp)) {
             val radius = size.minDimension / 2f
+            // The iPhone draws a paper ring with a paper disc: a target, not a
+            // red light. It only turns red while a session is actually running.
             drawCircle(
-                color = LatentColors.Paper.copy(alpha = 0.55f),
+                color = LatentColors.Paper.copy(alpha = 0.92f),
                 radius = radius - 1.dp.toPx(),
-                style = Stroke(width = 1.4.dp.toPx()),
+                style = Stroke(width = 2.dp.toPx()),
             )
             drawCircle(
-                color = LatentColors.Recording.copy(alpha = dotAlpha),
-                radius = radius * 0.42f,
+                color = if (recording) LatentColors.Recording.copy(alpha = dotAlpha)
+                else LatentColors.Paper,
+                radius = radius * 0.45f,
             )
         }
     }
@@ -717,4 +745,133 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/**
+ * The Locked In list, hung directly under its pill: one row per live friend with
+ * their face, a live dot, their name and how long they have been recording. The
+ * footer keeps the iPhone pair: Live settings, and Hide (which also folds the
+ * pill back into the upper-right control). The clock keeps running behind it.
+ */
+@Composable
+internal fun LockedInPopout(
+    users: List<LiveNowUser>,
+    fetchedAt: Long,
+    onSettings: () -> Unit,
+    onHide: () -> Unit,
+    modifier: Modifier = Modifier,
+    maxRowsHeight: Dp = 260.dp,
+) {
+    if (users.isEmpty()) return
+    val now = com.blatant.latent.feature.home.rememberNowSecState()
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier
+            .fillMaxWidth(0.8f)
+            .widthIn(max = 340.dp)
+            .shadow(20.dp, shape, clip = false)
+            .clip(shape)
+            .background(LatentColors.Surface)
+            .border(1.dp, LatentColors.Border, shape),
+    ) {
+        Column(
+            Modifier
+                .heightIn(max = maxRowsHeight)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            users.forEachIndexed { i, user ->
+                if (i > 0) Hairline()
+                LockedInRow(user, fetchedAt, now)
+            }
+        }
+        Hairline()
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button, onClick = onSettings)
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Live settings",
+                    style = LatentTypography.sans.copy(fontSize = 14.sp),
+                    color = LatentColors.Paper,
+                )
+                Icon(
+                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = LatentColors.Paper.copy(alpha = 0.55f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                "Hide",
+                style = LatentTypography.sans.copy(fontSize = 14.sp),
+                color = LatentColors.Paper,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button, onClick = onHide)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LockedInRow(user: LiveNowUser, fetchedAt: Long, now: androidx.compose.runtime.State<Long>) {
+    val name = user.displayName.ifBlank { user.handle }
+    val elapsed = (user.elapsedSec + (now.value - fetchedAt)).coerceAtLeast(0)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            Avatar(user.avatarUrl, name, 30.dp)
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 1.dp, y = 1.dp)
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(LatentColors.Surface)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(LatentColors.Recording),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            name,
+            style = LatentTypography.sans.copy(fontSize = 15.sp),
+            color = LatentColors.Paper,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            com.blatant.latent.feature.home.liveClock(elapsed),
+            style = LatentTypography.mono.copy(fontSize = 12.sp),
+            color = LatentColors.Recording,
+        )
+    }
+}
+
+@Composable
+private fun Hairline() {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(LatentColors.Border.copy(alpha = 0.6f)),
+    )
 }

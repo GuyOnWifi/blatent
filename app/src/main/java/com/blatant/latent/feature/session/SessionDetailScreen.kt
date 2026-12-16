@@ -424,7 +424,8 @@ private fun BoxScope.CommentBubbles(comments: List<FeedComment>) {
     Column(
         Modifier
             .align(Alignment.TopStart)
-            .padding(top = 18.dp)
+            // clear of the author overlay that now rides on the footage
+            .padding(top = 76.dp)
             .fillMaxWidth(0.94f),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

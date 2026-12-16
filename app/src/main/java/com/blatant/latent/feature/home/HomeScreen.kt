@@ -1,5 +1,17 @@
 package com.blatant.latent.feature.home
 
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.draw.rotate
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -661,6 +673,19 @@ private fun StoryRings(
     onOpenFriend: (String) -> Unit,
 ) {
     val open = groups.firstOrNull { it.status.key == expanded }
+    // Keep the last opened group on hand: the closing animation still has to draw
+    // its avatars while the row shrinks back under the stack.
+    var lastOpen by remember { mutableStateOf<StoryGroup?>(null) }
+    LaunchedEffect(open) { if (open != null) lastOpen = open }
+    val expandedNow = open != null
+    val spec = tween<Float>(260, easing = FastOutSlowInEasing)
+    // One clock for the row, the arrow and the feed below: the panel grows while
+    // its avatars slide down out of the stack, and everything reverses together.
+    val contentShift by animateDpAsState(
+        targetValue = if (expandedNow) 0.dp else (-30).dp,
+        animationSpec = tween(280, easing = FastOutSlowInEasing),
+        label = "storyGroupShift",
+    )
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
@@ -678,9 +703,24 @@ private fun StoryRings(
                 )
             }
         }
-        if (open != null) {
-            Spacer(Modifier.height(10.dp))
-            ExpandedStoryGroup(open, onOpenFriend)
+        AnimatedVisibility(
+            visible = expandedNow,
+            enter = expandVertically(
+                animationSpec = tween(280, easing = FastOutSlowInEasing),
+                expandFrom = Alignment.Top,
+            ) + fadeIn(spec),
+            exit = shrinkVertically(
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.Top,
+            ) + fadeOut(tween(160)),
+        ) {
+            (lastOpen ?: open)?.let { group ->
+                Box(
+                    Modifier.offset { IntOffset(0, contentShift.roundToPx()) },
+                ) {
+                    ExpandedStoryGroup(group, onOpenFriend)
+                }
+            }
         }
     }
 }
@@ -722,6 +762,7 @@ private fun StoryGroupRing(group: StoryGroup, active: Boolean, onClick: () -> Un
                             CircleShape,
                         )
                         .padding(gap),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Avatar(ring.avatarUrl, ring.displayName.ifBlank { ring.handle }, inner)
                 }
@@ -748,6 +789,20 @@ private fun StoryGroupRing(group: StoryGroup, active: Boolean, onClick: () -> Un
                 "${group.people.size}",
                 style = LatentTypography.sans.copy(fontSize = 13.sp),
                 color = LatentColors.Paper,
+            )
+            // The arrow turns with the panel: same state, same 260 ms.
+            val turn by animateFloatAsState(
+                targetValue = if (active) 180f else 0f,
+                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                label = "storyGroupArrow",
+            )
+            Icon(
+                Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = LatentColors.Text3,
+                modifier = Modifier
+                    .size(16.dp)
+                    .rotate(turn),
             )
         }
     }
@@ -808,6 +863,10 @@ private fun ExpandedRing(
                 .background(LatentColors.Ink)
                 .border(2.dp, accent, CircleShape)
                 .padding(3.dp),
+            // Centre the face in the ring: the 50 dp box has a 44 dp content
+            // area, so an un-aligned 40 dp avatar would hug the top-left and
+            // leave an uneven gap.
+            contentAlignment = Alignment.Center,
         ) {
             Avatar(ring.avatarUrl, ring.displayName.ifBlank { ring.handle }, inner)
         }

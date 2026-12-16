@@ -83,7 +83,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
@@ -103,7 +102,10 @@ import com.blatant.latent.feature.nudge.NudgeGate
 import com.blatant.latent.feature.nudge.NudgeSheetPrompt
 import com.blatant.latent.feature.nudge.NudgeTarget
 import com.blatant.latent.ui.Routes
+import com.blatant.latent.data.remote.runCatchingCancellable
+import com.blatant.latent.feature.profile.ProfileRemote
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -282,6 +284,55 @@ fun FriendsScreen(nav: NavHostController) {
         act("send:${p.handle}", "Request sent to @${p.handle}.") {
             FriendsRepository.send(p.handle).also { if (it == null) FriendsExtras.markRequested(p.id) }
         }
+
+    /**
+     * A scanned (or opened) /i/<code>: find whose it is, then ask them. Already
+     * friends or already asked opens their profile instead of asking twice.
+     */
+    fun addFromInvite(code: String) {
+        val key = "invite:$code"
+        if (key in busy) return
+        busy += key
+        note = "Looking up that code…"
+        scope.launch {
+            try {
+                val owner = InviteRepository.ownerOf(code)
+                val handle = owner?.handle ?: owner?.id?.let { id ->
+                    // profileById times out with withTimeout, whose exception is a
+                    // CancellationException: catch it here or the lookup dies silently.
+                    try {
+                        runCatchingCancellable { ProfileRemote.profileById(id)?.handle }.getOrNull()
+                    } catch (_: TimeoutCancellationException) {
+                        null
+                    }
+                }
+                val myId = ProfileRemote.currentUserId()
+                note = when {
+                    handle == null -> "Couldn't find who that code belongs to. Check your connection and try again."
+                    owner?.id != null && owner.id == myId -> "That's your own code."
+                    else -> when (FriendsRepository.state.value.standing(handle)) {
+                        Standing.None -> FriendsRepository.send(handle)
+                            ?: "Request sent to @$handle.".also {
+                                owner?.id?.let(FriendsExtras::markRequested)
+                            }
+                        Standing.Requested -> "You've already asked @$handle."
+                        Standing.Friends, Standing.WantsYou -> {
+                            nav.navigate(Routes.friend(handle))
+                            null
+                        }
+                    }
+                }
+            } finally {
+                busy -= key
+            }
+        }
+    }
+
+    // A /i/ link opened from outside the app (phone camera, browser) lands here.
+    LaunchedEffect(signedIn) {
+        if (signedIn != true) return@LaunchedEffect
+        InviteLinks.pending.collect { code -> if (code != null) InviteLinks.take()?.let(::addFromInvite) }
+    }
 
     fun bellOn(p: Person): Boolean = extras.notifyLive[p.id] ?: (p.handle !in alertsOff)
 
@@ -629,53 +680,14 @@ fun FriendsScreen(nav: NavHostController) {
     }
 
     if (showQr) {
-        InviteCodeDialog(
+        FriendsQrSheet(
             onDismiss = { showQr = false },
-            onCopy = { showQr = false; copyInvite() },
-            onShare = { showQr = false; shareInvite() },
+            onShareLink = { shareInvite() },
+            onScanned = { code ->
+                showQr = false
+                addFromInvite(code)
+            },
         )
-    }
-}
-
-/**
- * The QR button's sheet: your invite link with Copy / Share. The link is the
- * same one the ADD FRIENDS tiles hand out.
- */
-@Composable
-private fun InviteCodeDialog(onDismiss: () -> Unit, onCopy: () -> Unit, onShare: () -> Unit) {
-    var link by remember { mutableStateOf<String?>(null) }
-    var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        val state = InviteRepository.load()
-        val code = state?.let { InviteRepository.ensureCode(it)?.code }
-        if (code == null) failed = true else link = InviteRepository.linkFor(code)
-    }
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(LatentColors.Surface)
-                .border(1.dp, LatentColors.Border, RoundedCornerShape(24.dp))
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(Icons.Rounded.QrCode2, null, Modifier.size(56.dp), tint = LatentColors.Accent)
-            Spacer(Modifier.height(12.dp))
-            Text("Your invite", style = LatentTypography.serif.copy(fontSize = 24.sp), color = LatentColors.Paper)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                link ?: if (failed) "Couldn't load your invite code." else "Loading…",
-                style = LatentTypography.mono.copy(fontSize = 13.sp),
-                color = LatentColors.Text2,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Pill("Copy link", primary = false, enabled = link != null, onClick = onCopy)
-                Pill("Share", primary = true, enabled = link != null, onClick = onShare)
-            }
-        }
     }
 }
 

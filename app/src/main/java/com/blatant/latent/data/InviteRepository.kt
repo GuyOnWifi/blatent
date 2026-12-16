@@ -1,9 +1,13 @@
 package com.blatant.latent.data
 
 import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.data.remote.runCatchingCancellable
+import kotlinx.coroutines.withTimeoutOrNull
 import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Columns
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -31,8 +35,13 @@ data class InviteState(
  *  - invite_redemptions(code, inviter_id, invitee_id, redeemed_at): one row per
  *    friend who joined through an invite.
  *
- * There is no per-user cap column and no RPC; the five-invite allowance is the
- * iPhone's product rule, so [CAP] mirrors it client-side. RLS only lets a
+ *  - rpc my_access() → { invite_code, ... }: the code the iPhone shows. Asked
+ *    first so both apps hand out the same link; the insert in [ensureCode] is
+ *    only the fallback for when the RPC can't answer.
+ *  - rpc invite_code_owner(p_code) → who a scanned /i/<code> belongs to.
+ *
+ * There is no per-user cap column; the five-invite allowance is the iPhone's
+ * product rule, so [CAP] mirrors it client-side. RLS only lets a
  * signed-in account read/write its own rows, so every call is defensive: null
  * means "the backend couldn't tell us", never "zero".
  */
@@ -74,12 +83,48 @@ object InviteRepository {
         return InviteState(code = row?.str("code"), sent = row?.long("count")?.toInt() ?: 0, friends = friends)
     }
 
+    /** (user id, code) from the last my_access answer; the code never changes for an account. */
+    @Volatile private var accessCode: Pair<String, String>? = null
+
+    /** The account's invite code as the backend (and the iPhone) knows it, via rpc my_access. */
+    suspend fun accessCode(): String? {
+        if (!Supabase.enabled) return null
+        val me = myId ?: return null
+        accessCode?.let { (owner, code) -> if (owner == me) return code }
+        val element = runCatchingCancellable {
+            withTimeoutOrNull(10_000) { Supabase.client.postgrest.rpc("my_access").decodeAs<JsonElement>() }
+        }.getOrNull() ?: return null
+        val code = inviteCodeIn(element) ?: return null
+        accessCode = me to code
+        return code
+    }
+
+    /** The code to share: my_access first, then the invite_codes row, then a fresh one. */
+    suspend fun currentCode(): String? {
+        accessCode()?.let { return it }
+        val state = load() ?: return null
+        return ensureCode(state)?.code
+    }
+
+    /** Who owns a scanned code, or null when the backend can't say (unknown code, offline). */
+    suspend fun ownerOf(code: String): InviteOwner? {
+        if (!Supabase.enabled || myId == null) return null
+        val element = runCatchingCancellable {
+            withTimeoutOrNull(10_000) {
+                Supabase.client.postgrest.rpc("invite_code_owner", buildJsonObject { put("p_code", code) })
+                    .decodeAs<JsonElement>()
+            }
+        }.getOrNull() ?: return null
+        return ownerIn(element)
+    }
+
     /**
      * Makes sure this account has a code without spending an invite, so the
      * share sheet can carry a real /i/<code> link and a cancelled sheet costs
-     * nothing.
+     * nothing. my_access is asked first so the link matches the iPhone's.
      */
     suspend fun ensureCode(state: InviteState): InviteState? {
+        accessCode()?.let { return state.copy(code = it) }
         if (state.code != null) return state
         if (!Supabase.enabled) return null
         val me = myId ?: return null
@@ -110,6 +155,32 @@ object InviteRepository {
         }.isSuccess
         return if (ok) state.copy(sent = next) else null
     }
+}
+
+/** Who a scanned invite code belongs to; either field may be missing depending on the RPC's shape. */
+data class InviteOwner(val id: String?, val handle: String?)
+
+/** my_access may answer with an object, a one-row array, or (older shape) the bare code. */
+internal fun inviteCodeIn(e: JsonElement): String? = when (e) {
+    is JsonArray -> e.firstNotNullOfOrNull { inviteCodeIn(it) }
+    is JsonObject -> e.str("invite_code") ?: e.str("code")
+    is JsonPrimitive -> e.contentOrNull?.takeIf { e.isString && it.isNotBlank() }
+    else -> null
+}?.trim()?.takeIf { it.isNotEmpty() }
+
+/** invite_code_owner may return a bare uuid, a profile-ish row, or a one-row array. */
+internal fun ownerIn(e: JsonElement): InviteOwner? = when (e) {
+    is JsonArray -> e.firstNotNullOfOrNull { ownerIn(it) }
+    is JsonObject -> {
+        val id = e.str("user_id") ?: e.str("owner_id") ?: e.str("inviter_id") ?: e.str("id")
+        val handle = e.str("username") ?: e.str("handle")
+        if (id == null && handle == null) {
+            // Single-column functions come back as { "invite_code_owner": ... }.
+            e.values.singleOrNull()?.let { ownerIn(it) }
+        } else InviteOwner(id, handle)
+    }
+    is JsonPrimitive -> e.contentOrNull?.takeIf { e.isString && it.isNotBlank() }?.let { InviteOwner(it, null) }
+    else -> null
 }
 
 private fun JsonObject.prim(key: String): JsonPrimitive? =

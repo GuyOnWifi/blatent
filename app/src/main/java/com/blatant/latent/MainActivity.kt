@@ -37,6 +37,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         handleAuthLink(intent)
+        // Invite links have no NavHost deep link (they need a lookup first), so a
+        // cold start hands them to the same queue a warm one uses.
+        if (savedInstanceState == null &&
+            com.blatant.latent.feature.friends.InviteLinks.codeFrom(intent?.dataString) != null
+        ) {
+            com.blatant.latent.ui.DeepLinks.submit(intent?.dataString)
+        }
     }
 
     // singleTop: a link that arrives while the app is alive lands on this instance

@@ -238,6 +238,14 @@ private fun LatentRootContent(nav: NavHostController, start: String?, splashUp: 
                     DeepLinks.take()
                     nav.navigate(Routes.WELCOME) { launchSingleTop = true }
                 }
+                // https://trylatent.co/i/<code>: a friend's invite (QR scanned with the
+                // phone camera, or a shared link). Friends runs the add flow.
+                com.blatant.latent.feature.friends.InviteLinks.codeFrom(uri) != null -> {
+                    DeepLinks.take()
+                    com.blatant.latent.feature.friends.InviteLinks.codeFrom(uri)
+                        ?.let(com.blatant.latent.feature.friends.InviteLinks::submit)
+                    runCatching { nav.navigate(Routes.FRIENDS) { launchSingleTop = true } }
+                }
             }
         }
     }

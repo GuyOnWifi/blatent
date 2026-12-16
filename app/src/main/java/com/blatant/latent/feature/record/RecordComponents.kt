@@ -734,7 +734,6 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 internal fun LockedInPopout(
     users: List<LiveNowUser>,
-    fetchedAt: Long,
     onSettings: () -> Unit,
     onHide: () -> Unit,
     modifier: Modifier = Modifier,
@@ -759,7 +758,7 @@ internal fun LockedInPopout(
         ) {
             users.forEachIndexed { i, user ->
                 if (i > 0) Hairline()
-                LockedInRow(user, fetchedAt, now)
+                LockedInRow(user, now)
             }
         }
         Hairline()
@@ -803,9 +802,8 @@ internal fun LockedInPopout(
 }
 
 @Composable
-private fun LockedInRow(user: LiveNowUser, fetchedAt: Long, now: androidx.compose.runtime.State<Long>) {
+private fun LockedInRow(user: LiveNowUser, now: androidx.compose.runtime.State<Long>) {
     val name = user.displayName.ifBlank { user.handle }
-    val elapsed = (user.elapsedSec + (now.value - fetchedAt)).coerceAtLeast(0)
     Row(
         Modifier
             .fillMaxWidth()
@@ -836,10 +834,10 @@ private fun LockedInRow(user: LiveNowUser, fetchedAt: Long, now: androidx.compos
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(8.dp))
-        Text(
-            com.blatant.latent.feature.home.liveClock(elapsed),
+        com.blatant.latent.feature.home.LiveTimerText(
+            user.startedAtSec,
             style = LatentTypography.mono.copy(fontSize = 12.sp),
-            color = LatentColors.Recording,
+            now = now,
         )
     }
 }

@@ -164,9 +164,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val blockedApps by Prefs.blockedApps.collectAsStateWithLifecycle(initialValue = emptySet())
     val zoom by CameraRecorder.zoom.collectAsStateWithLifecycle()
     val liveNow by remember { SocialRepository.shared.liveNow() }.collectAsStateWithLifecycle(initialValue = LiveNowState())
-    // Anchor for the ticking elapsed times in the Locked In list: the poll that
-    // produced this list, so the clocks start where the server left them.
-    val liveFetchedAt = remember(liveNow.users) { System.currentTimeMillis() / 1000 }
 
     var mode by rememberSaveable { mutableStateOf(SessionMode.STOPWATCH) }
     var timerSec by rememberSaveable { mutableLongStateOf(25L * 60) }
@@ -964,7 +961,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             ) {
                 LockedInPopout(
                     users = liveNow.users,
-                    fetchedAt = liveFetchedAt,
                     modifier = Modifier.uprightCounterRotation(uprightRotation),
                     onSettings = {
                         showLiveList = false

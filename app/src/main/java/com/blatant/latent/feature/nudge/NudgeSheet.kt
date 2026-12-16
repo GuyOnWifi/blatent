@@ -316,7 +316,7 @@ fun NudgeSheetHost() {
                 state = state,
                 onMessageChange = vm::setMessage,
                 onSend = vm::send,
-                onNudgeMany = vm::nudgeMany,
+                onNudgeMany = { NudgeGate.guard { vm.nudgeMany() } },
                 onDismiss = { NudgeSheetPrompt.hide() },
             )
         }

@@ -141,13 +141,27 @@ data class FriendProfile(
     val createdAtSec: Long? = null,
 )
 
-/** Someone locked in right now. The red-ringed avatars. */
+/**
+ * Someone locked in right now. The red-ringed avatars.
+ *
+ * Holds the server's presence.started_at, not a duration: every clock on screen
+ * is `now - startedAtSec` (see [liveElapsedSec]), so Home, Record and Profile
+ * agree to the second and never drift across refetches or recompositions.
+ * presence has no paused-time column, so a paused session keeps counting, the
+ * same as the native clock built off the same row.
+ */
 data class LiveNowUser(
     val handle: String,
     val displayName: String,
     val avatarUrl: String?,
-    val elapsedSec: Long,
-)
+    val startedAtSec: Long,
+) {
+    /** Seconds live at [nowSec]. */
+    fun elapsedAt(nowSec: Long): Long = liveElapsedSec(startedAtSec, nowSec)
+}
+
+/** The one live-clock rule: wall clock minus presence.started_at, never negative. */
+fun liveElapsedSec(startedAtSec: Long, nowSec: Long): Long = (nowSec - startedAtSec).coerceAtLeast(0)
 
 /** A comment on a shared session. */
 data class FeedComment(
@@ -176,7 +190,8 @@ data class GroupStanding(
     val totalSec: Long,
     val tagSplits: List<Pair<String, Long>>,
     val lockedInNow: Boolean?,
-    val elapsedSec: Long?,
+    /** presence.started_at while locked in; tick with [liveElapsedSec]. */
+    val liveStartedAtSec: Long?,
 )
 
 /** A friend feed card: a shared session with its kudos and comments around it. */

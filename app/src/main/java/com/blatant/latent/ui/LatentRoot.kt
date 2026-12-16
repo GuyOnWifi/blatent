@@ -140,6 +140,17 @@ fun LatentRoot(nav: NavHostController) {
         )
     }
     com.blatant.latent.feature.nudge.NudgeSheetHost()
+    LaunchedEffect(Unit) { com.blatant.latent.feature.nudge.NudgeGate.warm() }
+    com.blatant.latent.feature.nudge.NudgeGateHost(onStartSession = {
+        com.blatant.latent.feature.nudge.NudgeSheetPrompt.hide()
+        runCatching {
+            nav.navigate(Routes.RECORD) {
+                popUpTo(Routes.HOME) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    })
 
     // A notification tapped while we're open (single-top activity) leaves its URI
     // here; navigate to it the same way a cold start would.

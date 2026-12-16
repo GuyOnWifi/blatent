@@ -133,6 +133,16 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     val vm: ProfileViewModel = viewModel(key = "profile:${handle ?: "me"}") { ProfileViewModel(handle) }
     val ui by vm.state.collectAsStateWithLifecycle()
     val friends by com.blatant.latent.feature.friends.FriendsRepository.state.collectAsStateWithLifecycle()
+    // A friend's page shows them live (red dot + running timer) off the same
+    // presence rows as the Home live stack; it vanishes when they stop.
+    val liveFlow = remember(handle) {
+        if (handle == null) kotlinx.coroutines.flow.flowOf(com.blatant.latent.data.LiveNowState())
+        else com.blatant.latent.data.SocialRepository.shared.liveNow()
+    }
+    val liveState by liveFlow.collectAsStateWithLifecycle(initialValue = com.blatant.latent.data.LiveNowState())
+    val liveStartedAt = if (handle == null) null else {
+        liveState.users.firstOrNull { it.handle.equals(handle, ignoreCase = true) }?.startedAtSec
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // A friend's page needs to know where you stand with them (add / requested / friends),
@@ -389,7 +399,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
         ) {
         item("identity") {
             if (showPage) {
-                Identity(ui, streak, mutualFriends, onFriends = {
+                Identity(ui, streak, mutualFriends, liveStartedAt = liveStartedAt, onFriends = {
                     if (ui.isMe) nav.navigate(Routes.FRIENDS) else nav.navigate(Routes.friendsOf(ui.handle))
                 }, onStreak = if (ui.isMe) {
                     { streakSheet = true }
@@ -424,9 +434,11 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                         Toast.makeText(context, "Messages are coming soon.", Toast.LENGTH_SHORT).show()
                     },
                     onNudge = {
-                        NudgeSheetPrompt.show(
-                            NudgeTarget(ui.handle, ui.displayName.ifBlank { ui.handle }, ui.avatarUrl)
-                        )
+                        com.blatant.latent.feature.nudge.NudgeGate.guard {
+                            NudgeSheetPrompt.show(
+                                NudgeTarget(ui.handle, ui.displayName.ifBlank { ui.handle }, ui.avatarUrl)
+                            )
+                        }
                     },
                 )
             }
@@ -785,10 +797,41 @@ private fun MenuRow(label: String, destructive: Boolean = false, onClick: () -> 
 }
 
 @Composable
-private fun Identity(ui: ProfileUi, streakWeeks: Int, mutual: List<Person>, onFriends: () -> Unit, onStreak: (() -> Unit)? = null) {
+private fun Identity(
+    ui: ProfileUi,
+    streakWeeks: Int,
+    mutual: List<Person>,
+    liveStartedAt: Long? = null,
+    onFriends: () -> Unit,
+    onStreak: (() -> Unit)? = null,
+) {
     Column(Modifier.fillMaxWidth().padding(horizontal = PagePad)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(ui.avatarUrl)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box {
+                    Avatar(ui.avatarUrl)
+                    if (liveStartedAt != null) {
+                        // Native: red live dot on the avatar's bottom-right, ringed in ink.
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .offset(x = (-1).dp, y = (-1).dp)
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(LatentColors.Recording)
+                                .border(2.5.dp, LatentColors.Ink, CircleShape)
+                                .semantics { contentDescription = "Studying now" },
+                        )
+                    }
+                }
+                if (liveStartedAt != null) {
+                    Spacer(Modifier.height(4.dp))
+                    com.blatant.latent.feature.home.LiveTimerText(
+                        liveStartedAt,
+                        style = LatentTypography.mono.copy(fontSize = 13.sp),
+                    )
+                }
+            }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

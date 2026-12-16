@@ -696,7 +696,7 @@ class SocialRepository(private val db: AppDatabase) {
 
     // ------------------------------------------------------------ live now
 
-    /** Friends (and you) locked in right now, with their clocks as of the fetch. */
+    /** Friends locked in right now, newest start first, each with its presence.started_at. */
     fun liveNow(): Flow<LiveNowState> = whenSignedIn(LiveNowState(loaded = true)) {
         flow {
             var last: List<LiveNowUser> = emptyList()
@@ -743,11 +743,13 @@ class SocialRepository(private val db: AppDatabase) {
                         handle = u?.str("username") ?: "",
                         displayName = u?.str("display_name") ?: u?.str("username") ?: "",
                         avatarUrl = u?.str("avatar_url"),
-                        elapsedSec = (now - (row.epochSec("started_at") ?: now)).coerceAtLeast(0),
+                        // Clamp a clock-skewed future start to now so it reads 0:00.
+                        startedAtSec = (row.epochSec("started_at") ?: now).coerceAtMost(now),
                     )
                 }
                 .filter { it.handle.isNotBlank() }
-                .sortedByDescending { it.elapsedSec }
+                // Native order: most recently started first (shortest timer first).
+                .sortedByDescending { it.startedAtSec }
         }
     }.getOrNull()
 
@@ -880,7 +882,7 @@ class SocialRepository(private val db: AppDatabase) {
                 totalSec = acc.tags.values.sum(),
                 tagSplits = acc.tags.entries.sortedByDescending { it.value }.map { it.key to it.value },
                 lockedInNow = l != null,
-                elapsedSec = l?.elapsedSec,
+                liveStartedAtSec = l?.startedAtSec,
             )
         }.sortedByDescending { it.totalSec }
         val daily = byUser.mapValues { (_, acc) ->

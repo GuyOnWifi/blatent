@@ -214,6 +214,25 @@ class StatsRepository(private val db: AppDatabase) {
         const val STREAK_DAY_SEC = 25 * 60L
         const val STREAK_DAYS_PER_WEEK = 3
 
+        /** Seconds logged on [day] (local), summed off the sessions that started that day. */
+        fun loggedSecOn(
+            sessions: List<Session>,
+            day: LocalDate = LocalDate.now(),
+            zone: ZoneId = ZoneId.systemDefault(),
+        ): Long = sessions
+            .filter { Instant.ofEpochSecond(it.startedAtSec).atZone(zone).toLocalDate() == day }
+            .sumOf { it.durationSec.coerceAtLeast(0L) }
+
+        /**
+         * Native nudge gate: you can only nudge friends once you've logged your own
+         * 25 minutes today (the same bar a streak day uses).
+         */
+        fun canNudge(
+            sessions: List<Session>,
+            today: LocalDate = LocalDate.now(),
+            zone: ZoneId = ZoneId.systemDefault(),
+        ): Boolean = loggedSecOn(sessions, today, zone) >= STREAK_DAY_SEC
+
         /**
          * Heatmap bucket for one day: 0 empty, then <25m, <1h30, <3h, 3h+.
          * The legend under the calendar reads off these same edges.

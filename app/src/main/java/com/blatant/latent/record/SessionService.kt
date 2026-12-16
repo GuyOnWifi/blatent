@@ -50,7 +50,9 @@ class SessionService : Service() {
             // ProcessLifecycleOwner reports ON_STOP ~700ms late, so by now a
             // power-button press has already made the screen non-interactive.
             val power = getSystemService(PowerManager::class.java)
-            if (power?.isInteractive != false) SessionManager.onAppBackground()
+            if (power?.isInteractive != false) {
+                RecordController.onAppBackground(this@SessionService)
+            }
         }
 
         override fun onStart(owner: LifecycleOwner) {
@@ -82,7 +84,10 @@ class SessionService : Service() {
         promote()
 
         when (intent?.action) {
-            ACTION_PAUSE -> SessionManager.pause()
+            // same as the in-app Pause: stop into the 15-minute resume window
+            ACTION_PAUSE -> if (SessionManager.state.value?.running == true) {
+                RecordController.finish(this)
+            }
             ACTION_RESUME -> {
                 val rw = RecordController.resumeWindow.value
                 if (rw.active) {
@@ -133,7 +138,7 @@ class SessionService : Service() {
                 // "your session waits 15 minutes for you to come back": the grace
                 // applies to a manual Pause just as much as leaving the app. The
                 // stop/resume window has its own persisted deadline above.
-                (s.leftApp || (s.pauseReason == PauseReason.MANUAL && !rw.active)) &&
+                !rw.active && (s.leftApp || s.pauseReason == PauseReason.MANUAL) &&
                     SessionManager.pausedForSec() >= LEFT_APP_GRACE_SEC -> finishSession()
             }
         }

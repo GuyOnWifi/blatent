@@ -758,14 +758,22 @@ class SocialRepository(private val db: AppDatabase) {
      */
     suspend fun nudgeStatuses(): Map<String, String>? = runCatchingCancellable {
         withNetworkTimeout {
-            Supabase.client.postgrest.rpc("list_nudge_statuses", buildJsonObject {})
-                .decodeList<JsonObject>()
-                .mapNotNull { row ->
-                    val id = row.str("recipient_id") ?: return@mapNotNull null
-                    val status = row.str("status") ?: return@mapNotNull null
-                    id to status
-                }
-                .toMap()
+            val body = Supabase.client.postgrest.rpc("list_nudge_statuses", buildJsonObject {})
+                .decodeAs<JsonElement>()
+            // A set-returning function answers with an array; a jsonb function may
+            // answer with a single object, a wrapped list or null. Accept all.
+            val rows: List<JsonObject> = when (body) {
+                is JsonArray -> body.mapNotNull { it as? JsonObject }
+                is JsonObject -> (body["statuses"] as? JsonArray)?.mapNotNull { it as? JsonObject }
+                    ?: listOf(body)
+                else -> emptyList()
+            }
+            rows.mapNotNull { row ->
+                val id = row.str("recipient_id")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                val status = row.str("status")?.trim()?.lowercase() ?: return@mapNotNull null
+                id to status
+            }.toMap()
         }
     }.getOrNull()
 

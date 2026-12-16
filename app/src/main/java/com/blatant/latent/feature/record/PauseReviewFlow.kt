@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.CropRotate
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Gesture
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Timer
@@ -70,6 +71,11 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -94,9 +100,6 @@ import com.blatant.latent.data.LiveNowUser
 import kotlinx.coroutines.delay
 import kotlin.math.max
 import kotlin.math.roundToInt
-
-private fun mutedText(text: String) =
-    LatentTypography.sans.copy(fontSize = 13.sp, lineHeight = 17.sp)
 
 /** A tiny looping/reviewing video surface backed by ExoPlayer. */
 @Composable
@@ -159,6 +162,7 @@ internal fun PausedRecordingScreen(
     onResume: () -> Unit,
     onCheck: () -> Unit,
     modifier: Modifier = Modifier,
+    onLockedInBottom: (Float) -> Unit = {},
 ) {
     val m = remainingSec.coerceAtLeast(0) / 60
     val s = remainingSec.coerceAtLeast(0) % 60
@@ -213,7 +217,8 @@ internal fun PausedRecordingScreen(
                 users = liveUsers,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 86.dp),
+                    .padding(top = 86.dp)
+                    .onGloballyPositioned { onLockedInBottom(it.boundsInRoot().bottom) },
                 onClick = onLockedInClick,
             )
         }
@@ -408,20 +413,21 @@ internal fun ReviewScreen(
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Played part over the rest, following the actual playback.
             Box(
                 Modifier
-                    .weight(0.55f)
-                    .height(2.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(LatentColors.Paper.copy(alpha = 0.85f))
-            )
-            Box(
-                Modifier
-                    .weight(0.45f)
+                    .weight(1f)
                     .height(2.dp)
                     .clip(RoundedCornerShape(50))
                     .background(LatentColors.Paper.copy(alpha = 0.3f))
-            )
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .height(2.dp)
+                        .background(LatentColors.Paper.copy(alpha = 0.85f))
+                )
+            }
         }
         // Next button.
         Box(
@@ -485,14 +491,15 @@ internal fun EditVideoSheet(
     onDismiss: () -> Unit,
     onDone: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val pieces = remember { mutableStateListOf(VideoPiece(0f, 1f)) }
     var selected by remember { mutableStateOf<Int?>(null) }
     var speed by remember { mutableFloatStateOf(1f) }
     var speedOpen by remember { mutableStateOf(false) }
     var undoStack by remember { mutableStateOf(listOf<EditSnapshot>()) }
+    // Playhead as a fraction of the SOURCE clip (the player plays the unedited
+    // file), kept in step with playback so Split cuts where you are.
     var playheadFrac by remember { mutableFloatStateOf(0f) }
+    var speedDragging by remember { mutableStateOf(false) }
     var positionMs by remember { mutableStateOf(0L) }
     var durationMs by remember { mutableStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
@@ -510,24 +517,6 @@ internal fun EditVideoSheet(
     fun pushUndo() {
         undoStack = undoStack + EditSnapshot(pieces.toList(), speed)
     }
-    fun seekTo(fractionInKept: Float) {
-        val totalKept = totalSourceFraction().coerceAtLeast(0.0001f)
-        val targetKept = fractionInKept.coerceIn(0f, 1f) * totalKept
-        var acc = 0f
-        var src = pieces.firstOrNull()?.start ?: 0f
-        for (p in pieces) {
-            val len = p.end - p.start
-            if (targetKept <= acc + len) {
-                src = p.start + (targetKept - acc)
-                break
-            }
-            acc += len
-            src = p.end
-        }
-        playheadFrac = src.coerceIn(0f, 1f)
-        runCatching { playerRef?.seekTo((src * durationMs).toLong()) }
-    }
-
     LaunchedEffect(clipPath) { playing = true }
     LaunchedEffect(showDeleteHint) {
         if (showDeleteHint) {
@@ -608,6 +597,7 @@ internal fun EditVideoSheet(
                     onProgress = { pos, dur ->
                         positionMs = pos
                         durationMs = dur
+                        if (dur > 0) playheadFrac = (pos.toFloat() / dur).coerceIn(0f, 1f)
                     },
                     onPlayer = { playerRef = it },
                 )
@@ -627,7 +617,7 @@ internal fun EditVideoSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        if (playing) Icons.Rounded.Timer else Icons.Rounded.PlayArrow,
+                        if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         if (playing) "Pause" else "Play",
                         Modifier.size(24.dp),
                         tint = LatentColors.Paper,
@@ -695,9 +685,6 @@ internal fun EditVideoSheet(
                 }
             }
             // Timeline: second labels, filmstrip pieces, gold handles, fixed playhead.
-            val density = LocalDensity.current
-            val viewportPx = with(density) { 360.dp.toPx() }
-            val contentWidthDp = 360.dp
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -705,11 +692,16 @@ internal fun EditVideoSheet(
             ) {
                 val totalDur = effectiveSec(pieces, speed).coerceAtLeast(0.1f)
                 // Second ruler labels above the strip.
+                // Follows the strip's scroll instead of sharing its ScrollState:
+                // two scrollables of different widths on one state fight over
+                // maxValue and clamp each other.
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .height(22.dp)
-                        .horizontalScroll(scroll),
+                        .clipToBounds()
+                        .wrapContentWidth(Alignment.Start, unbounded = true)
+                        .offset { IntOffset(-scroll.value, 0) },
                 ) {
                     val step = 1f
                     var t = 0f
@@ -805,7 +797,15 @@ internal fun EditVideoSheet(
                     Text("T", style = LatentTypography.mono.copy(fontSize = 13.sp), color = LatentColors.Text2)
                     Slider(
                         value = speed,
-                        onValueChange = { speed = it },
+                        onValueChange = {
+                            // One undo step per drag, holding the speed before it.
+                            if (!speedDragging) {
+                                pushUndo()
+                                speedDragging = true
+                            }
+                            speed = it
+                        },
+                        onValueChangeFinished = { speedDragging = false },
                         valueRange = 0.5f..4f,
                         modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                         colors = SliderDefaults.colors(
@@ -830,21 +830,12 @@ internal fun EditVideoSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 EditTool(Icons.Rounded.ContentCut, "Split", enabled = true) {
-                    // Split the piece containing the playhead.
-                    val totalKept = totalSourceFraction().coerceAtLeast(0.0001f)
-                    val targetKept = playheadFrac.coerceIn(0f, 1f) * totalKept
-                    var acc = 0f
-                    var splitIdx = -1
-                    var splitAt = 0f
-                    for ((i, p) in pieces.withIndex()) {
-                        val len = p.end - p.start
-                        if (targetKept > acc + 0.02f * totalKept && targetKept < acc + len - 0.02f * totalKept) {
-                            splitIdx = i
-                            splitAt = p.start + (targetKept - acc)
-                            break
-                        }
-                        acc += len
-                    }
+                    // Split the piece containing the playhead (source position),
+                    // never within a hair of an existing edge.
+                    val at = playheadFrac.coerceIn(0f, 1f)
+                    val edge = 0.02f * totalSourceFraction().coerceAtLeast(0.0001f)
+                    val splitIdx = pieces.indexOfFirst { at > it.start + edge && at < it.end - edge }
+                    val splitAt = at
                     if (splitIdx >= 0) {
                         pushUndo()
                         val p = pieces[splitIdx]

@@ -203,9 +203,7 @@ object CameraRecorder {
     private var encoder: TimelapseEncoder? = null
     private var encoderFile: File? = null
     private var encoderSessionId: String? = null
-    private var trackedSessionId: String? = null
-    private val completedSegments = mutableListOf<File>()
-    private var partSeq = 2
+    private val segments = TimelapseSegments { File(appContext.filesDir, "sessions") }
     private var lastFrameAtMs = 0L
     // Last kept frame as NV21 for the session thumbnail, plus one reusable
     // scratch buffer for the YUV rotation/mirror/crop transform.
@@ -213,6 +211,9 @@ object CameraRecorder {
     private var lastFrameWidth = 0
     private var lastFrameHeight = 0
     private var yuvScratch: ByteArray? = null
+    // Separate output buffer for the averaged frame, so an averaged frame can
+    // never share memory with the per-frame transform scratch above.
+    private var avgOut: ByteArray? = null
     @Volatile private var intervalMs = BASE_INTERVAL_MS
     @Volatile private var mirrorFrames = true
 
@@ -310,27 +311,29 @@ object CameraRecorder {
     fun beginSession(sessionId: String, resetZoom: Boolean = true) {
         val file = sessionFile(sessionId, "mp4")
         executor.execute {
-            encoder?.abandon()
-            if (trackedSessionId != sessionId) {
-                trackedSessionId = sessionId
+            val open = encoder
+            if (open != null && encoderSessionId == sessionId) {
+                // A plain pause (pause button, leaving the app) stops frames but
+                // leaves this session's encoder open. Resuming must keep that
+                // footage: close it as a finished segment. Abandoning it here
+                // used to delete the clip recorded so far and restart the final
+                // file, so a long session saved only its last stretch.
+                closeCurrentSegment(sessionId)
+            } else {
+                open?.abandon()
+                encoder = null
+                encoderFile = null
+            }
+            if (segments.trackedSessionId != sessionId) {
                 // Locked once per session from how the phone was held at start,
                 // including pause/resume, appended segments and process-death
                 // restore (the session's persisted field supplies it again).
                 sessionStartOrientation = SessionManager.state.value?.startOrientationDegrees ?: 0
                 sessionLandscape = sessionStartOrientation == 90 || sessionStartOrientation == 270
-                completedSegments.clear()
-                partSeq = 2
-                // A resume after process death has no in-memory segment list:
-                // whatever the previous process already wrote to the final path
-                // is the first segment, and new frames go into a part that gets
-                // merged on endSession instead of overwriting the old clip.
-                if (file.exists() && file.length() > 0) completedSegments.add(file)
             }
-            // After a camera-off pause the first segment already owns the final
-            // path, so the next stretch records into its own part and gets merged
-            // when the session ends.
-            val target = if (completedSegments.isEmpty()) file
-            else sessionFile(sessionId, "part${partSeq++}.mp4")
+            // The first stretch owns the final path; later ones (and anything a
+            // previous process left on disk) record into parts merged on end.
+            val target = segments.nextTarget(sessionId)
             // Clip orientation follows the start pose only: started sideways
             // -> landscape 1280x720 that plays upright; started upright ->
             // portrait 720x1280. The on-screen preview still never changes.
@@ -377,12 +380,7 @@ object CameraRecorder {
         resetAverage()
         encoder = null
         encoderFile = null
-        val hasVideo = enc.finish()
-        if (hasVideo) {
-            completedSegments.add(file)
-        } else if (file != sessionFile(sessionId, "mp4")) {
-            file.delete()
-        }
+        segments.closed(sessionId, file, enc.finish())
     }
 
     /**
@@ -391,24 +389,22 @@ object CameraRecorder {
      */
     suspend fun endSession(sessionId: String): RecordedMedia = withContext(encoderDispatcher) {
         val final = sessionFile(sessionId, "mp4")
-        if (encoderSessionId == sessionId || trackedSessionId == sessionId) {
+        val ours = encoderSessionId == sessionId || segments.trackedSessionId == sessionId
+        if (ours) {
             encoder?.let { enc ->
                 val file = encoderFile ?: final
                 flushAverageToEncoder(enc, enc.width, enc.height)
                 resetAverage()
                 encoder = null
                 encoderFile = null
-                if (enc.finish()) completedSegments.add(file)
+                segments.closed(sessionId, file, enc.finish())
             }
             encoder = null
             encoderFile = null
             encoderSessionId = null
-            trackedSessionId = null
         }
         resetAverage()
-        val parts = completedSegments.toList()
-        completedSegments.clear()
-        partSeq = 2
+        val parts = if (ours) segments.drain() else emptyList()
         var videoPath: String? = null
         if (parts.isNotEmpty()) {
             if (parts.size == 1 && parts[0].absolutePath == final.absolutePath) {
@@ -447,14 +443,12 @@ object CameraRecorder {
             encoder?.abandon()
             encoder = null
             encoderFile = null
-            completedSegments.forEach { it.delete() }
-            completedSegments.clear()
-            (encoderSessionId ?: trackedSessionId)?.let {
+            val id = encoderSessionId ?: segments.trackedSessionId
+            segments.drain().forEach { it.delete() }
+            id?.let {
                 sessionFile(it, "jpg").delete()
                 sessionFile(it, "mp4").delete()
             }
-            trackedSessionId = null
-            partSeq = 2
             encoderSessionId = null
             resetAverage()
             clearLastFrame()
@@ -1043,8 +1037,8 @@ object CameraRecorder {
         if (count <= 0 || sum == null || avgWidth != w || avgHeight != h) return
         val size = w * h * 3 / 2
         if (sum.size < size) return
-        val out = yuvScratch?.takeIf { it.size == size }
-            ?: ByteArray(size).also { yuvScratch = it }
+        val out = avgOut?.takeIf { it.size == size }
+            ?: ByteArray(size).also { avgOut = it }
         for (i in 0 until size) {
             out[i] = ((sum[i] + count / 2) / count).toByte()
         }

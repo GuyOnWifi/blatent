@@ -5,7 +5,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.draw.rotate
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -61,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -123,6 +123,7 @@ import com.blatant.latent.ui.Copy
 import com.blatant.latent.ui.Routes
 import com.blatant.latent.ui.tabBarClearance
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Home: search people, grouped story rings (live / nudged / done), then your
@@ -152,6 +153,7 @@ fun HomeScreen(nav: NavHostController) {
     var nudgeStatuses by remember { mutableStateOf<Map<String, String>?>(null) }
 
     LaunchedEffect(signedIn) {
+        if (signedIn != true) nudgeStatuses = null
         while (signedIn == true) {
             FriendsRepository.refresh()
             ActivityRepository.refresh()
@@ -188,6 +190,13 @@ fun HomeScreen(nav: NavHostController) {
 
     val groups = remember(liveNow.users, friends.friends, nudgeStatuses) {
         storyGroups(liveNow.users, friends.friends, nudgeStatuses)
+    }
+    LaunchedEffect(groups) {
+        val key = expandedGroup ?: return@LaunchedEffect
+        // Only judge nudge/done once statuses have loaded, so a restored "done"
+        // isn't dropped during the first fetch.
+        val known = key == RingStatus.Live.key || nudgeStatuses != null
+        if (known && groups.none { it.status.key == key }) expandedGroup = null
     }
     val typed = query.trim().removePrefix("@")
     // Friends | Groups is a tab on Home, switched in place: the wordmark,
@@ -714,12 +723,14 @@ private fun storyGroups(
     // together add up to your friends.
     val doneRings = mutableListOf<StoryRing>()
     val nudgedRings = mutableListOf<StoryRing>()
-    val byId = friends.associateBy { it.id }
     val map = statuses ?: emptyMap()
+    val seenFriend = mutableSetOf<String>()
     for (p in friends) {
-        if (p.handle.lowercase() in seenLive) continue
+        val id = p.id.trim().lowercase()
+        if (id.isEmpty() || !seenFriend.add(id)) continue
+        if (p.handle.isBlank() || p.handle.lowercase() in seenLive) continue
         val ring = StoryRing(p.handle, p.displayName.ifBlank { p.handle }, p.avatarUrl)
-        when (map[p.id]) {
+        when (map[id]) {
             "logged_today" -> doneRings += ring
             "available" -> nudgedRings += ring
             else -> Unit // unknown/absent status handled gracefully
@@ -742,29 +753,39 @@ private fun StoryRings(
     onOpenFriend: (String) -> Unit,
 ) {
     val open = groups.firstOrNull { it.status.key == expanded }
+    // The group being closed keeps its people on screen while the spring runs
+    // back; it is forgotten once the row is fully folded so its stack returns.
     var lastOpen by remember { mutableStateOf<StoryGroup?>(null) }
-    LaunchedEffect(open) { if (open != null) lastOpen = open }
-    val shown = open ?: lastOpen
+    SideEffect { if (open != null) lastOpen = open }
     // One spring drives everything: people positions, fades, back button and the
     // row height that moves the feed below. No second clock.
     val progress = remember { Animatable(if (open != null) 1f else 0f) }
-    LaunchedEffect(expanded) {
+    val scroll = rememberScrollState()
+    val isOpen = open != null
+    LaunchedEffect(isOpen) {
+        if (!isOpen && scroll.value != 0) {
+            launch { scroll.animateScrollTo(0, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) }
+        }
         progress.animateTo(
-            targetValue = if (open != null) 1f else 0f,
+            targetValue = if (isOpen) 1f else 0f,
             animationSpec = spring(
                 dampingRatio = 0.85f,
                 stiffness = Spring.StiffnessMediumLow,
             ),
         )
+        if (!isOpen) lastOpen = null
     }
     val p = progress.value.coerceIn(0f, 1f)
+    // Keep the closing group while the spring is still settling (it may dip below 0).
+    val shown = open ?: lastOpen?.takeIf { progress.isRunning || p > 0f }
     val density = LocalDensity.current
     val screenW = LocalConfiguration.current.screenWidthDp.dp
     val d = screenW * 0.19f
     val stackOffset = d * 0.2f
     val third = screenW / 3
     val collapsedHeight = d + 26.dp
-    val openedHeight = if (shown?.status == RingStatus.Live) d + 40.dp else d + 26.dp
+    // Name (13 sp) under the circle; live adds the mono timer line.
+    val openedHeight = if (shown?.status == RingStatus.Live) d + 46.dp else d + 28.dp
     val rowHeight = collapsedHeight + (openedHeight - collapsedHeight) * p
     val backTouch = 48.dp
     val backVisual = 44.dp
@@ -783,7 +804,6 @@ private fun StoryRings(
             RingStatus.Done -> third * 2 + third - stackW - 16.dp
         }
     }
-    val scroll = rememberScrollState()
     Box(
         Modifier
             .fillMaxWidth()
@@ -814,8 +834,8 @@ private fun StoryRings(
                 // the opened row. Live expands rightwards from the left third,
                 // wave spreads both ways from the middle, done expands leftwards
                 // from the right third; closing retraces the same path.
-                if (shown != null && p > 0.0005f || open != null) {
-                    val g = shown ?: return@Box
+                if (shown != null) {
+                    val g = shown
                     val startLeft = stackLeftFor(g.status, g.people.size)
                     val endBaseSlot = openStart + backTouch + 6.dp
                     g.people.forEachIndexed { i, ring ->
@@ -832,7 +852,6 @@ private fun StoryRings(
                                 status = g.status,
                                 ring = ring,
                                 diameter = d,
-                                alpha = if (g.people.size == 1) 1f else 1f,
                                 badgeAlpha = p,
                                 labelAlpha = p,
                                 onClick = {
@@ -862,12 +881,15 @@ private fun StoryRings(
                     Box(
                         Modifier
                             .offset(x = openStart, y = (d - backTouch) / 2)
+                            .zIndex(40f)
                             .size(backTouch)
                             .graphicsLayer { alpha = p }
                             .clip(CircleShape)
-                            .clickable(role = Role.Button, onClickLabel = "Back to stacks") {
-                                onToggle(shown.status.key)
-                            },
+                            .clickable(
+                                enabled = open != null,
+                                role = Role.Button,
+                                onClickLabel = "Back to stacks",
+                            ) { onToggle(shown.status.key) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -979,7 +1001,6 @@ private fun PersonColumn(
     status: RingStatus,
     ring: StoryRing,
     diameter: Dp,
-    alpha: Float,
     badgeAlpha: Float,
     labelAlpha: Float,
     onClick: () -> Unit,
@@ -1024,20 +1045,20 @@ private fun PersonColumn(
                         Modifier
                             .align(Alignment.BottomEnd)
                             .offset(x = 1.dp, y = 1.dp)
+                            .graphicsLayer { this.alpha = badgeAlpha.coerceIn(0f, 1f) }
                             .size(15.dp)
                             .clip(CircleShape)
                             .background(LatentColors.Recording)
-                            .border(2.dp, LatentColors.Ink, CircleShape)
-                            .graphicsLayer { this.alpha = badgeAlpha },
+                            .border(2.dp, LatentColors.Ink, CircleShape),
                     )
                     RingStatus.Nudged -> Box(
                         Modifier
                             .align(Alignment.BottomEnd)
                             .offset(x = 2.dp, y = 2.dp)
+                            .graphicsLayer { this.alpha = badgeAlpha.coerceIn(0f, 1f) }
                             .size(22.dp)
                             .clip(CircleShape)
-                            .background(LatentColors.Ink)
-                            .graphicsLayer { this.alpha = badgeAlpha },
+                            .background(LatentColors.Ink),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -1053,7 +1074,7 @@ private fun PersonColumn(
         }
         if (labelAlpha > 0.001f) {
             Column(
-                Modifier.graphicsLayer { this.alpha = labelAlpha },
+                Modifier.graphicsLayer { this.alpha = labelAlpha.coerceIn(0f, 1f) },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Spacer(Modifier.height(5.dp))

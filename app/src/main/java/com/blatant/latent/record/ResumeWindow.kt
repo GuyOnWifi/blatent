@@ -51,15 +51,22 @@ object ResumeWindow {
 
     /** Opens a window for [session], persisting it and scheduling the deadline save. */
     @Synchronized
-    fun open(context: Context, session: ActiveSession, clipPath: String?): ResumeWindowState {
+    fun open(
+        context: Context,
+        session: ActiveSession,
+        clipPath: String?,
+        /** Wall-clock ms the session stopped (pause tap or leaving the app). */
+        stoppedAtMs: Long = System.currentTimeMillis(),
+    ): ResumeWindowState {
         val app = context.applicationContext
         val now = System.currentTimeMillis()
-        val deadline = now + RESUME_WINDOW_MS
+        val deadline = deadlineFrom(stoppedAtMs, now)
+        val left = (deadline - now).coerceAtLeast(0L)
         val state = ResumeWindowState(
             active = true,
             sessionId = session.id,
             deadlineMs = deadline,
-            remainingSec = RESUME_WINDOW_MS / 1000,
+            remainingSec = (left + 999L) / 1000L,
             clipPath = clipPath,
             durationSec = session.accumulatedSec,
             startedAtSec = session.startedAtSec,
@@ -68,6 +75,24 @@ object ResumeWindow {
         _state.value = state
         scheduleAutoSave(app, deadline)
         return state
+    }
+
+    /**
+     * The one 15-minute deadline, counted from the moment the session stopped.
+     * A stop time in the future (clock skew) is clamped to now.
+     */
+    fun deadlineFrom(stoppedAtMs: Long, nowMs: Long = System.currentTimeMillis()): Long =
+        minOf(stoppedAtMs, nowMs) + RESUME_WINDOW_MS
+
+    /** Records the closed clip once the encoder has flushed (path known late). */
+    @Synchronized
+    fun updateClip(context: Context, sessionId: String, clipPath: String?) {
+        if (clipPath == null) return
+        val app = context.applicationContext
+        val stored = ResumeWindowStore.load(app)
+        if (stored?.sessionId == sessionId) ResumeWindowStore.save(app, stored.copy(clipPath = clipPath))
+        val cur = _state.value
+        if (cur.active && cur.sessionId == sessionId) _state.value = cur.copy(clipPath = clipPath)
     }
 
     /** Restores a persisted window (active if the deadline has not passed). */

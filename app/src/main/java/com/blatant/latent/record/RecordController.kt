@@ -62,6 +62,14 @@ object RecordController {
     /** true while we hold Do Not Disturb on your behalf. */
     val notificationsSilenced: StateFlow<Boolean> = _notificationsSilenced.asStateFlow()
 
+    private val _stopping = MutableStateFlow(false)
+    /**
+     * true between Stop/Pause and the resume window opening (the clock is already
+     * paused while the timelapse segment closes). The UI must not flash the old
+     * paused card, or offer its Finish button, in that gap.
+     */
+    val stopping: StateFlow<Boolean> = _stopping.asStateFlow()
+
     /** The 15-minute resume window state for the UI (countdown + actions). */
     val resumeWindow: StateFlow<ResumeWindowState> = ResumeWindow.state
 
@@ -183,7 +191,15 @@ object RecordController {
             if (s.done || alreadyStopped) {
                 finalizeResumeWindow(app)
             } else {
-                openResumeWindow(app)
+                // A second tap while the segment is still closing must not
+                // open the window twice (or be taken as Save once it is open).
+                if (_stopping.value) return@launch
+                _stopping.value = true
+                try {
+                    openResumeWindow(app)
+                } finally {
+                    _stopping.value = false
+                }
             }
         }
     }
@@ -199,7 +215,15 @@ object RecordController {
         val s = SessionManager.state.value ?: run {
             SessionManager.attach(app)
             SessionManager.restoreFromDiskIfNeeded()
-        } ?: return
+        }
+        if (s == null) {
+            // The live clock is gone, so there is nothing to continue: keep the
+            // work as a draft instead of leaving the paused screen stuck.
+            if (ResumeWindow.state.value.active || ResumeWindow.peekStored(app) != null) {
+                scope.launch { finalizeResumeWindow(app) }
+            }
+            return
+        }
         resumeStoppedSessionInternal(app, s)
     }
 
@@ -243,9 +267,79 @@ object RecordController {
 
     internal fun onAppStarted(context: Context) = restorePendingResumeWindow(context)
 
+    /**
+     * The whole app went to the background (Home, app switch; NOT screen off,
+     * the service filters that). Leaving pauses exactly like the Pause button:
+     * the clock stops, the camera segment closes and the 15-minute resume window
+     * opens with its deadline counted from this moment, so coming back lands on
+     * the paused-recording screen. Persisted synchronously so a process kill
+     * while away still restores the same window.
+     */
+    fun onAppBackground(context: Context) {
+        val app = context.applicationContext
+        val s = SessionManager.state.value ?: return
+        val published = ResumeWindow.state.value
+        val stored = ResumeWindow.peekStored(app)
+        val inWindow = (published.active && published.sessionId == s.id) ||
+            stored?.sessionId == s.id
+        val leftAtMs = System.currentTimeMillis()
+        // Marks leftApp; keeps an earlier pausedAtSec if already paused.
+        SessionManager.onAppBackground()
+        // Already stopped (manual pause): same single window, deadline unchanged.
+        // A finished timer is saved by the service's tick loop.
+        if (inWindow || s.done) return
+        val paused = SessionManager.state.value ?: return
+        val stoppedAtMs = if (s.running) leftAtMs else (s.pausedAtSec?.times(1000L) ?: leftAtMs)
+        CameraRecorder.init(app)
+        val existingClip = runCatching { CameraRecorder.clipFor(paused.id)?.absolutePath }.getOrNull()
+        ResumeWindow.open(app, paused, existingClip, stoppedAtMs)
+        startResumeTicker(app)
+        if (paused.cameraOn) {
+            scope.launch {
+                val clip = runCatching { CameraRecorder.pauseSessionAndClip(paused.id) }.getOrNull()
+                ResumeWindow.updateClip(app, paused.id, clip ?: CameraRecorder.clipFor(paused.id)?.absolutePath)
+            }
+        }
+    }
+
+    /**
+     * Safety net: a session that is paused but has no resume window (restored
+     * after a process kill, or paused from the notification) gets the same
+     * window, seeded from when it stopped. Never replaces a stored window.
+     */
+    fun ensureResumeWindow(context: Context) {
+        val app = context.applicationContext
+        scope.launch { finalizeMutex.withLock { adoptPausedSessionLocked(app) } }
+    }
+
+    private suspend fun adoptPausedSessionLocked(app: Context) {
+        val s = SessionManager.state.value ?: return
+        if (s.running || s.done || s.pauseReason == null) return
+        val published = ResumeWindow.state.value
+        if (published.active && published.sessionId == s.id) return
+        if (ResumeWindow.peekStored(app) != null) return // restore path owns it
+        val stoppedAtMs = s.pausedAtSec?.times(1000L) ?: System.currentTimeMillis()
+        if (ResumeWindow.deadlineFrom(stoppedAtMs) <= System.currentTimeMillis()) {
+            finishAndSave(app)
+            return
+        }
+        CameraRecorder.init(app)
+        val clip = if (s.cameraOn) {
+            runCatching { CameraRecorder.pauseSessionAndClip(s.id) }.getOrNull()
+        } else null
+        val resolved = clip ?: runCatching { CameraRecorder.clipFor(s.id)?.absolutePath }.getOrNull()
+        ResumeWindow.open(app, s, resolved, stoppedAtMs)
+        startResumeTicker(app)
+    }
+
     private suspend fun restorePendingResumeWindowNow(app: Context): ResumeWindowState? =
         finalizeMutex.withLock {
-            val stored = ResumeWindow.restore(app) ?: return@withLock null
+            val stored = ResumeWindow.restore(app) ?: run {
+                // No window on disk: a session restored after a kill comes back
+                // paused; give it the same pause screen + window.
+                adoptPausedSessionLocked(app)
+                return@withLock null
+            }
             val id = stored.sessionId ?: run {
                 clearResumeWindow(app)
                 return@withLock null
@@ -459,8 +553,10 @@ object RecordController {
     /** Throws the session away: no save, no video, no editor. */
     fun discard(context: Context) {
         val app = context.applicationContext
-        if (SessionManager.state.value == null) return
+        // Always close the window: with no live clock (e.g. restored metadata
+        // only) an early return left the paused screen up with Discard dead.
         clearResumeWindow(app)
+        if (SessionManager.state.value == null) return
         SessionManager.cancel()
         CameraRecorder.abandonSession()
         restoreNotifications(app)
@@ -469,8 +565,8 @@ object RecordController {
     /**
      * Turns on Do Not Disturb (priority only) for the length of the session,
      * if you've granted Latent that access in system settings. Without the
-     * grant this quietly does nothing; leaving the app still stops the clock,
-     * which is the real enforcement.
+     * grant this quietly does nothing; leaving the app still stops the clock
+     * (and opens the resume window), which is the real enforcement.
      */
     private fun silenceNotifications(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return

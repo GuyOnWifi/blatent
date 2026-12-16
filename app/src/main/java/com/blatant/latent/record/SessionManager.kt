@@ -198,7 +198,7 @@ object SessionManager {
 
     /**
      * You came back. The clock stays stopped until you choose Resume on the
-     * paused card; [ActiveSession.pauseReason] remembers that you had left.
+     * paused-recording screen (the resume window opened when you left).
      */
     fun onAppForeground() = mutate { it.copy(leftApp = false) }
 

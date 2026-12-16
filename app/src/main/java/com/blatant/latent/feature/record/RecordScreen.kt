@@ -91,6 +91,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
@@ -115,7 +117,6 @@ import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.record.ActiveSession
 import com.blatant.latent.record.CameraRecorder
 import com.blatant.latent.record.POMODORO_FOCUS_SEC
-import com.blatant.latent.record.PauseReason
 import com.blatant.latent.record.RecordController
 import com.blatant.latent.record.SessionManager
 import com.blatant.latent.record.SessionMode
@@ -147,6 +148,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
 
     val session by SessionManager.state.collectAsStateWithLifecycle()
     val saving by RecordController.saving.collectAsStateWithLifecycle()
+    val stopping by RecordController.stopping.collectAsStateWithLifecycle()
+    val resumeWin by RecordController.resumeWindow.collectAsStateWithLifecycle()
     val finishedId by RecordController.finishedId.collectAsStateWithLifecycle()
     val silenced by RecordController.notificationsSilenced.collectAsStateWithLifecycle()
     val cameraOnPref by Prefs.cameraOn.collectAsStateWithLifecycle(initialValue = true)
@@ -174,6 +177,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     var showCancelSheet by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showDisplayPane) { showDisplayPane = false }
     var reviewOpen by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = reviewOpen) { reviewOpen = false }
     var locked by rememberSaveable { mutableStateOf(false) }
 
     // The top-right red dot is a visibility switch for the "locked in" pill only:
@@ -184,6 +188,12 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     var pillCenter by remember { mutableStateOf(Offset.Zero) }
     var pillBottomPx by remember { mutableStateOf(0f) }
     var rootTopPx by remember { mutableStateOf(0f) }
+    var rootLeftPx by remember { mutableStateOf(0f) }
+    var rootHeightPx by remember { mutableStateOf(0) }
+    // Top edge of the bottom control column, so sideways top icons never land on it.
+    var controlsTopPx by remember { mutableStateOf<Float?>(null) }
+    // Bottom of the Locked In pill on the paused screen (its popout hangs from it).
+    var pausedPillBottomPx by remember { mutableStateOf<Float?>(null) }
     // Record is locked to portrait: the layout stays fixed to the device's
     // edges while the sensor-driven counter-rotation below turns glyphs upright.
     val rootView = LocalView.current
@@ -418,6 +428,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         if (showDisplayPane) {
             dimmed = false
             dimCountdown = null
+            // The pane owns the screen; the friends list must not float over it.
+            showLiveList = false
         }
     }
 
@@ -506,7 +518,12 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     Box(
         Modifier
             .fillMaxSize()
-            .onGloballyPositioned { rootTopPx = it.positionInRoot().y }
+            .onGloballyPositioned {
+                val p = it.positionInRoot()
+                rootTopPx = p.y
+                rootLeftPx = p.x
+                rootHeightPx = it.size.height
+            }
             .background(if (showCamera) LatentColors.Ink else Color.Black)
             .pointerInput(Unit) {
                 // watch every touch without stealing it, to reset the dim timer
@@ -622,7 +639,11 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         val topIconsList: List<@Composable () -> Unit> =
             if (showDisplayPane) listOf(tuneIcon)
             else listOf(tuneIcon, lockIcon, pencilIcon, dotIcon)
-        when (deviceOrientation) {
+        // The paused screen is laid out in device portrait (its X, countdown and
+        // buttons do not move), so the icons keep the portrait column there too;
+        // the sideways rows would land on its X (90) or its buttons (270).
+        val iconLayout = if (resumeWin.active) 0 else deviceOrientation
+        when (iconLayout) {
             90 -> Row(
                 Modifier
                     .align(Alignment.TopStart)
@@ -632,15 +653,27 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             ) {
                 topIconsList.forEach { it() }
             }
-            270 -> Row(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 6.dp, bottom = 8.dp)
-                    .zIndex(5f),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Mirror: visual vertical order stays sliders, lock, pencil, dot.
-                topIconsList.asReversed().forEach { it() }
+            270 -> {
+                // The visual top-right corner is the device's bottom-right, which
+                // is where the bottom controls live: sit just above them instead
+                // of on top of the flip / camera buttons.
+                val density = LocalDensity.current
+                val controlsTop = controlsTopPx
+                val liftDp = if (controlsTop != null && rootHeightPx > 0) {
+                    with(density) { (rootHeightPx - (controlsTop - rootTopPx)).coerceAtLeast(0f).toDp() }
+                } else {
+                    bottomInset + 100.dp
+                }
+                Row(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 6.dp, bottom = liftDp + 8.dp)
+                        .zIndex(5f),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Mirror: visual vertical order stays sliders, lock, pencil, dot.
+                    topIconsList.asReversed().forEach { it() }
+                }
             }
             else -> Column(
                 Modifier
@@ -657,7 +690,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // user sees it the pill stays directly under the timer with the portrait
         // gap, never overlapping the digits in landscape. The individual
         // children no longer rotate around their own centres.
-        var clockPos by remember { mutableStateOf<Offset?>(null) }
+        // Visual centre of the (possibly rotated) clock in root coordinates. The
+        // dimmed copy is centred on it and turned by the same angle, which lines
+        // up in every pose; the top-left of a rotated layer does not.
+        var clockCenter by remember { mutableStateOf<Offset?>(null) }
         Column(
             Modifier
                 .align(Alignment.Center)
@@ -674,7 +710,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     // Layout stays where it is (the pill below keeps its spot);
                     // while dimmed this copy is hidden and a copy above the black
                     // layer draws at the clock's own brightness.
-                    .onGloballyPositioned { clockPos = it.positionInRoot() }
+                    .onGloballyPositioned { clockCenter = it.boundsInRoot().center }
                     .graphicsLayer { alpha = if (dimmed) 0f else 1f },
                 style = clockStyle,
             )
@@ -854,6 +890,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
+                .onGloballyPositioned { controlsTopPx = it.positionInRoot().y }
                 .fillMaxWidth()
                 .padding(bottom = bottomInset + 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -919,7 +956,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 Modifier
                     .fillMaxWidth()
                     .zIndex(6f)
-                    .offset { IntOffset(0, pillBottomPx.roundToInt() + gap) },
+                    .offset {
+                        val anchor = if (resumeWin.active) pausedPillBottomPx ?: pillBottomPx else pillBottomPx
+                        IntOffset(0, anchor.roundToInt() + gap)
+                    },
                 contentAlignment = Alignment.TopCenter,
             ) {
                 LockedInPopout(
@@ -945,6 +985,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Box(
                 Modifier
                     .fillMaxSize()
+                    // Above everything (icons 5, popout 6, black layer 9, clock 10):
+                    // a tap in the dark must only wake, never hit an unseen control.
+                    .zIndex(11f)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -955,14 +998,17 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // Paused / stopped session (15-minute window): the recorded timelapse
         // plays full screen with the countdown, top icons, resume record button,
         // check-to-review and cancel sheet. Replaces the old resume card.
-        val resumeWin by RecordController.resumeWindow.collectAsStateWithLifecycle()
-        if (resumeWin.active) {
+        // Not composed under the review screen: two video SurfaceViews stacked
+        // behind the window have no reliable order, so review could show the
+        // paused clip instead of its own.
+        if (resumeWin.active && !reviewOpen) {
             PausedRecordingScreen(
                 clipPath = resumeWin.clipPath,
                 remainingSec = resumeWin.remainingSec,
                 liveUsers = liveNow.users,
                 showLockedIn = showLockedIn,
                 onLockedInClick = { showLiveList = !showLiveList },
+                onLockedInBottom = { bottom -> pausedPillBottomPx = bottom - rootTopPx },
                 onClose = { showCancelSheet = true },
                 onResume = { RecordController.resumeStoppedSession(context) },
                 onCheck = { reviewOpen = true },
@@ -991,42 +1037,27 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
-        // paused: the clock stopped because you left, or you paused it
+        // A paused session always lives in the resume window, so leaving the app
+        // or a restored-after-kill session lands on PausedRecordingScreen.
         val s = session
-        if (s != null && !s.running && s.pauseReason != null && !s.done && !saving && !resumeWin.active) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(LatentColors.Ink.copy(alpha = 0.72f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {},
-                contentAlignment = Alignment.Center,
-            ) {
-                PausedCard(
-                    title = if (s.pauseReason == PauseReason.LEFT_APP) "You left Latent" else "Paused",
-                    clock = formatRecordClock(s.displaySec),
-                    footnote = null,
-                    // Both ways of pausing share the same 15-minute grace: the
-                    // native FAQ promises "Pause whenever you need to. Your session
-                    // waits 15 minutes for you to come back", so a manual Pause
-                    // shows the live countdown and auto-saves as a draft too.
-                    leftAtSec = s.pausedAtSec,
-                    onResume = { RecordController.resume(context) },
-                    onFinish = { RecordController.finish(context) },
-                    modifier = Modifier
-                        .padding(24.dp)
-                        .uprightCounterRotation(uprightRotation),
-                )
-            }
+        val needsWindow = s != null && !s.running && s.pauseReason != null && !s.done &&
+            !saving && !resumeWin.active
+        LaunchedEffect(needsWindow, s?.id) {
+            if (needsWindow) RecordController.ensureResumeWindow(context)
         }
 
         if (saving) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(LatentColors.Ink.copy(alpha = 0.8f)),
+                    // Over the top icons (5) and the popout (6): nothing to tap
+                    // while the session is being written.
+                    .zIndex(7f)
+                    .background(LatentColors.Ink.copy(alpha = 0.8f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {},
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
@@ -1042,16 +1073,19 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
 
         // Clock copy above the black dim layer, at its own relative brightness.
         if (dimmed) {
-            clockPos?.let { pos ->
+            clockCenter?.let { c ->
                 Box(
                     Modifier
                         .align(Alignment.TopStart)
                         .zIndex(10f)
-                        .offset {
-                            IntOffset(
-                                pos.x.roundToInt(),
-                                (pos.y - rootTopPx).roundToInt(),
-                            )
+                        .layout { measurable, constraints ->
+                            val p = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                            layout(p.width, p.height) {
+                                p.place(
+                                    (c.x - rootLeftPx - p.width / 2f).roundToInt(),
+                                    (c.y - rootTopPx - p.height / 2f).roundToInt(),
+                                )
+                            }
                         }
                         .graphicsLayer { alpha = dimClockAlpha },
                 ) {

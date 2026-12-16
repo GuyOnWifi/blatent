@@ -29,6 +29,12 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -167,6 +173,11 @@ private fun BrightnessBlock(
     caption: String,
     onChange: (Float) -> Unit,
 ) {
+    // Dragged locally and saved on release: writing DataStore on every move and
+    // reading it back async made the thumb lag and jump back mid-drag.
+    var local by remember { mutableFloatStateOf(value) }
+    var dragging by remember { mutableStateOf(false) }
+    LaunchedEffect(value) { if (!dragging) local = value }
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End,
@@ -179,7 +190,7 @@ private fun BrightnessBlock(
         )
         Spacer(Modifier.width(10.dp))
         Text(
-            "${(value * 100).roundToInt()}",
+            "${(local * 100).roundToInt()}",
             style = LatentTypography.sans.copy(fontSize = 16.sp),
             color = LatentColors.Paper,
         )
@@ -188,8 +199,15 @@ private fun BrightnessBlock(
     }
     Spacer(Modifier.height(4.dp))
     Slider(
-        value = value,
-        onValueChange = onChange,
+        value = local,
+        onValueChange = {
+            dragging = true
+            local = it
+        },
+        onValueChangeFinished = {
+            dragging = false
+            onChange(local)
+        },
         valueRange = 0f..1f,
         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
         colors = SliderDefaults.colors(

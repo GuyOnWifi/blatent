@@ -1,6 +1,13 @@
 package com.blatant.latent.feature.profile
 
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
@@ -231,6 +238,26 @@ private fun rollTransform(dir: Int): ContentTransform {
     return ContentTransform(enter, exit, sizeTransform = pageSize(false))
 }
 
+private const val BlurSwapMs = 150
+
+/**
+ * Blur swap for the date pill: the old label shrinks slightly while blurring and
+ * fading out, then the new one grows back to size while it sharpens. No slide.
+ * The blur itself is applied per child in [PagedContent] (Modifier.blur, API 31+).
+ */
+private fun blurTransform(): ContentTransform {
+    val enter = fadeIn(tween(BlurSwapMs, delayMillis = BlurSwapMs, easing = PageEasing)) +
+        scaleIn(tween(BlurSwapMs, delayMillis = BlurSwapMs, easing = PageEasing), initialScale = 0.9f)
+    val exit = fadeOut(tween(BlurSwapMs, easing = PageEasing)) +
+        scaleOut(tween(BlurSwapMs, easing = PageEasing), targetScale = 0.9f)
+    return ContentTransform(
+        enter, exit,
+        sizeTransform = SizeTransform(clip = false) { _, _ ->
+            tween<androidx.compose.ui.unit.IntSize>(BlurSwapMs * 2, easing = PageEasing)
+        },
+    )
+}
+
 private data class Paged<T>(val key: StatsPageKey, val value: T)
 
 /**
@@ -244,6 +271,7 @@ internal fun <T> PagedContent(
     value: T,
     modifier: Modifier = Modifier,
     roll: Boolean = false,
+    blur: Boolean = false,
     clip: Boolean = true,
     contentAlignment: Alignment = Alignment.TopStart,
     label: String = "paged",
@@ -258,9 +286,31 @@ internal fun <T> PagedContent(
         contentKey = { contentKey(it.key, it.value) },
         transitionSpec = {
             val dir = statsDirection(initialState.key, targetState.key)
-            if (roll) rollTransform(dir) else pageTransform(dir, clip)
+            when {
+                blur -> blurTransform()
+                roll -> rollTransform(dir)
+                else -> pageTransform(dir, clip)
+            }
         },
-    ) { paged -> content(paged.value) }
+    ) { paged ->
+        if (blur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Outgoing: sharp -> blurred over the first half. Incoming: blurred ->
+            // sharp over the second half, so the two never overlap.
+            val radius by transition.animateDp(
+                transitionSpec = {
+                    if (targetState == EnterExitState.Visible) {
+                        tween(BlurSwapMs, delayMillis = BlurSwapMs, easing = PageEasing)
+                    } else {
+                        tween(BlurSwapMs, easing = PageEasing)
+                    }
+                },
+                label = "blurSwap",
+            ) { state -> if (state == EnterExitState.Visible) 0.dp else 6.dp }
+            Box(Modifier.blur(radius, BlurredEdgeTreatment.Unbounded)) { content(paged.value) }
+        } else {
+            content(paged.value)
+        }
+    }
 }
 
 /**
@@ -330,6 +380,7 @@ internal fun ProfileStatsCard(
                 ) {
                     PagedContent(
                         key, page.pillLabel,
+                        blur = true,
                         contentAlignment = Alignment.Center,
                         label = "pill",
                         contentKey = { _, text -> text },

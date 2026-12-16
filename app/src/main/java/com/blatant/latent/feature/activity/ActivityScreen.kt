@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.ui.AccentPeriodText
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
@@ -223,7 +224,7 @@ private fun LazyListScope.activitySections(
     }
 }
 
-/** Plain chevron (no disc), serif "Activity" and the butter square dot of the wordmark. */
+/** Plain chevron (no disc), serif "Activity" and the mini record button period of the wordmark. */
 @Composable
 private fun ActivityHeader(onBack: () -> Unit) {
     Box(
@@ -248,19 +249,11 @@ private fun ActivityHeader(onBack: () -> Unit) {
                 tint = LatentColors.Paper,
             )
         }
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                "Activity",
-                style = LatentTypography.serif.copy(fontSize = 30.sp, lineHeight = 36.sp),
-                color = LatentColors.Paper,
-            )
-            Box(
-                Modifier
-                    .padding(start = 2.dp, bottom = 9.dp)
-                    .size(6.dp)
-                    .background(LatentColors.Accent),
-            )
-        }
+        AccentPeriodText(
+            "Activity",
+            style = LatentTypography.serif.copy(fontSize = 30.sp, lineHeight = 36.sp),
+            color = LatentColors.Paper,
+        )
     }
 }
 

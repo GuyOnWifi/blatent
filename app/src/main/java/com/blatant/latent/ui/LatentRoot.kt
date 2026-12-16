@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -243,7 +244,10 @@ fun LatentRoot(nav: NavHostController) {
             top = if (underBar) 0.dp else inner.calculateTopPadding(),
             end = if (underBar) 0.dp else inner.calculateRightPadding(layoutDirection),
         )
-        Box(Modifier.fillMaxSize().padding(contentPad)) {
+        // consumeWindowInsets: the top inset is already applied here, so screens that
+        // also call statusBarsPadding() (Home, Messages, Activity...) resolve it to zero
+        // instead of stacking a second status-bar band above their header.
+        Box(Modifier.fillMaxSize().padding(contentPad).consumeWindowInsets(contentPad)) {
             // First launch opens on the welcome flow; wait for the saved answer so the
             // graph is built once with the right start. (Blank ink for a frame or two.)
             // Read once: the flow flips to "seen" the moment Welcome appears, and a changed

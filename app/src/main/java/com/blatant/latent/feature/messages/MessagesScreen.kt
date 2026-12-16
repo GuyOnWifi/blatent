@@ -52,11 +52,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -65,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.ui.AccentPeriodText
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
@@ -138,11 +136,8 @@ fun MessagesScreen(nav: NavHostController) {
                     )
                 }
                 Spacer(Modifier.width(16.dp))
-                Text(
-                    buildAnnotatedString {
-                        append("Messages")
-                        withStyle(SpanStyle(color = LatentColors.Accent)) { append(".") }
-                    },
+                AccentPeriodText(
+                    "Messages",
                     style = LatentTypography.serif.copy(fontSize = 28.sp),
                     color = LatentColors.Paper,
                     modifier = Modifier.weight(1f),

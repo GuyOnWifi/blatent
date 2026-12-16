@@ -81,12 +81,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,6 +92,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.blatant.latent.core.formatClock
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.ui.AccentPeriodText
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.FeedItem
 import com.blatant.latent.data.FeedState
@@ -448,11 +446,8 @@ private fun HomeHeader(
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                buildAnnotatedString {
-                    append("Latent")
-                    withStyle(SpanStyle(color = LatentColors.Accent)) { append(".") }
-                },
+            AccentPeriodText(
+                "Latent",
                 style = LatentTypography.serif.copy(fontSize = 38.sp, lineHeight = 42.sp),
                 color = LatentColors.Paper,
                 modifier = Modifier.weight(1f),

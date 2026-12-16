@@ -331,11 +331,15 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
         totals to stats.tagTotals(periodSessions)
     }
 
-    val pillLabel = remember(period, selectedWeekStart, selectedMonth) {
+    val pillLabel = remember(period, selectedWeekStart, selectedMonth, currentWeekStart) {
         when (period) {
             StatsPeriod.Week -> {
-                val end = selectedWeekStart.plusDays(6)
-                "${selectedWeekStart.format(ProfileSpanDateFormat)} – ${end.format(ProfileSpanDateFormat)}"
+                if (selectedWeekStart == currentWeekStart) {
+                    "This week"
+                } else {
+                    val end = selectedWeekStart.plusDays(6)
+                    "${selectedWeekStart.format(ProfileSpanDateFormat)} – ${end.format(ProfileSpanDateFormat)}"
+                }
             }
             StatsPeriod.Month -> "${selectedMonth.month.getDisplayName(TextStyle.FULL, Locale.getDefault())} ${selectedMonth.year}"
             StatsPeriod.AllTime -> "All time"

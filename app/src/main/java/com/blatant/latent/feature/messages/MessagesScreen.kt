@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Person
@@ -62,6 +61,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.ui.BackChevron
+import com.blatant.latent.core.ui.BackChevronEdgeInset
 import com.blatant.latent.core.ui.AccentPeriodText
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.remote.Supabase
@@ -116,26 +117,14 @@ fun MessagesScreen(nav: NavHostController) {
     Box(Modifier.fillMaxSize().background(LatentColors.Ink).imePadding()) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().padding(start = BackChevronEdgeInset, end = 20.dp).padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier.size(44.dp).clip(CircleShape).background(LatentColors.Control)
-                        .border(1.dp, LatentColors.Border, CircleShape)
-                        .clickable(role = Role.Button, onClickLabel = "Back") {
-                            if (nav.previousBackStackEntry != null) nav.popBackStack()
-                            else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ArrowBack,
-                        "Back",
-                        Modifier.size(20.dp),
-                        tint = LatentColors.Paper,
-                    )
-                }
-                Spacer(Modifier.width(16.dp))
+                BackChevron(onClick = {
+                    if (nav.previousBackStackEntry != null) nav.popBackStack()
+                    else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
+                })
+                Spacer(Modifier.width(4.dp))
                 AccentPeriodText(
                     "Messages",
                     style = LatentTypography.serif.copy(fontSize = 28.sp),

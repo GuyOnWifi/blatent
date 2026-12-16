@@ -56,7 +56,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -137,6 +136,9 @@ import coil3.compose.AsyncImage
 import com.blatant.latent.BuildConfig
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.core.ui.BackChevron
+import com.blatant.latent.core.ui.BackChevronEdgeInset
+import com.blatant.latent.feature.profile.saveMyProfile
 import com.blatant.latent.R
 import com.blatant.latent.analytics.Analytics
 import com.blatant.latent.core.formatDuration
@@ -174,6 +176,7 @@ import kotlinx.coroutines.withContext
 /** Settings has drill-ins; they live here as panes rather than routes. */
 private enum class Pane(val title: String, val depth: Int) {
     Main("Settings.", 0),
+    EditProfile("Edit profile", 1),
     Notifications("Notifications", 1),
     Privacy("Privacy", 1),
     BlockedAccounts("Blocked accounts", 1),
@@ -199,21 +202,33 @@ private fun AnimatedContentTransitionScope<Pane>.paneTransform(): ContentTransfo
     }
 }
 
+/** Opens Settings straight on the Edit profile page (the profile tab's Edit profile button). */
+const val SETTINGS_PANE_EDIT_PROFILE = "edit"
+
 @Composable
-fun SettingsScreen(nav: NavHostController) {
+fun SettingsScreen(nav: NavHostController, startPane: String? = null) {
     // Back stack of panes (Privacy -> Tags is two deep). The seekable transition lets the
-    // predictive back gesture scrub the pop animation before it commits.
-    var stack by remember { mutableStateOf(listOf(Pane.Main)) }
+    // predictive back gesture scrub the pop animation before it commits. Opened from the
+    // profile's Edit profile button, the page is the root and back leaves Settings.
+    val root = if (startPane == SETTINGS_PANE_EDIT_PROFILE) Pane.EditProfile else Pane.Main
+    var stack by remember { mutableStateOf(listOf(root)) }
     val pane = stack.last()
-    val transitionState = remember { SeekableTransitionState(Pane.Main) }
+    val transitionState = remember { SeekableTransitionState(root) }
+    val edit = remember { EditProfileState() }
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(pane) {
         if (transitionState.currentState != pane || transitionState.targetState != pane) {
             transitionState.animateTo(pane)
         }
     }
-    val open: (Pane) -> Unit = { stack = stack + it }
-    val pop: () -> Unit = { if (stack.size > 1) stack = stack.dropLast(1) }
+    val open: (Pane) -> Unit = {
+        if (it == Pane.EditProfile) edit.reset()
+        stack = stack + it
+    }
+    val leave: () -> Unit = {
+        if (stack.size > 1) stack = stack.dropLast(1) else nav.popBackStack()
+    }
 
     PredictiveBackHandler(enabled = stack.size > 1) { progress ->
         val from = stack.last()
@@ -235,11 +250,11 @@ fun SettingsScreen(nav: NavHostController) {
             .background(LatentColors.Ink)
             .statusBarsPadding(),
     ) {
-        // One header for every pane: the back button never moves; only the title cross-fades.
+        // One header for every pane: the back chevron never moves; only the title cross-fades.
         Box(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(start = BackChevronEdgeInset, end = 12.dp, top = 8.dp, bottom = 8.dp),
         ) {
             transition.AnimatedContent(
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = 52.dp),
@@ -259,18 +274,40 @@ fun SettingsScreen(nav: NavHostController) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Box(
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(LatentColors.Control)
-                    .clickable(role = Role.Button) {
-                        if (stack.size > 1) pop() else nav.popBackStack()
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = LatentColors.Paper, modifier = Modifier.size(20.dp))
+            BackChevron(onClick = leave, modifier = Modifier.align(Alignment.CenterStart))
+            // Edit profile's Save sits opposite the chevron; disabled until something changed.
+            transition.AnimatedContent(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                transitionSpec = { fadeIn(tween(PaneSlideMs / 2)) togetherWith fadeOut(tween(PaneSlideMs / 2)) },
+                contentAlignment = Alignment.CenterEnd,
+            ) { p ->
+                if (p == Pane.EditProfile) {
+                    val canSave = edit.canSave
+                    Box(
+                        Modifier
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = canSave, role = Role.Button) {
+                                edit.saving = true
+                                scope.launch {
+                                    saveMyProfile(edit.name, edit.handle, edit.bio)
+                                    edit.markSaved()
+                                    Toast.makeText(context, "Profile saved.", Toast.LENGTH_SHORT).show()
+                                    leave()
+                                }
+                            }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "Save",
+                            style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
+                            color = if (canSave) LatentColors.Accent else LatentColors.Text3,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.size(44.dp))
+                }
             }
         }
         transition.AnimatedContent(
@@ -285,6 +322,7 @@ fun SettingsScreen(nav: NavHostController) {
             ) {
                 when (p) {
                     Pane.Main -> MainPane(nav, onOpen = open)
+                    Pane.EditProfile -> EditProfilePane(edit)
                     Pane.Notifications -> NotificationsPane()
                     Pane.Privacy -> PrivacyPane(onOpen = open)
                     Pane.BlockedAccounts -> BlockedAccountsPane()
@@ -335,11 +373,7 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .clickable {
-                    if (!nav.popBackStack(Routes.PROFILE, inclusive = false)) {
-                        nav.navigate(Routes.PROFILE) { launchSingleTop = true }
-                    }
-                }
+                .clickable(role = Role.Button, onClickLabel = "Edit profile") { onOpen(Pane.EditProfile) }
                 .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

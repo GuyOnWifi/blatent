@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
@@ -58,12 +59,14 @@ import java.util.Locale
 /** One calendar day in your current streak week. */
 data class StreakDay(
     val date: LocalDate,
-    /** Sunday-first initial, S M T W T F S. */
+    /** The weekday's initial (S M T W T F S), whatever day the week starts on. */
     val letter: String,
     /** True once that day has 25 minutes of sessions behind it. */
     val earned: Boolean,
     /** The local date the app calls today, whatever the week start is. */
     val isToday: Boolean = false,
+    /** After today: not yet playable, drawn dim. */
+    val isFuture: Boolean = false,
 )
 
 /**
@@ -85,7 +88,13 @@ data class StreakWeek(
     val isEarned: Boolean get() = earnedDays >= StatsRepository.STREAK_DAYS_PER_WEEK
 
     companion object {
-        private val letters = listOf("S", "M", "T", "W", "T", "F", "S")
+        private fun letterFor(day: java.time.DayOfWeek): String = when (day) {
+            java.time.DayOfWeek.MONDAY -> "M"
+            java.time.DayOfWeek.TUESDAY, java.time.DayOfWeek.THURSDAY -> "T"
+            java.time.DayOfWeek.WEDNESDAY -> "W"
+            java.time.DayOfWeek.FRIDAY -> "F"
+            java.time.DayOfWeek.SATURDAY, java.time.DayOfWeek.SUNDAY -> "S"
+        }
 
         fun of(
             sessions: List<Session>,
@@ -104,10 +113,11 @@ data class StreakWeek(
                 val d = start.plusDays(offset.toLong())
                 StreakDay(
                     date = d,
-                    letter = letters[offset],
+                    letter = letterFor(d.dayOfWeek),
                     earned = !d.isAfter(today) &&
                         (byDay[d] ?: 0L) >= StatsRepository.STREAK_DAY_SEC,
                     isToday = d == today,
+                    isFuture = d.isAfter(today),
                 )
             }
             return StreakWeek(
@@ -184,6 +194,7 @@ internal fun StreakSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = LatentColors.Ink,
         contentColor = LatentColors.Paper,
+        scrimColor = SheetScrim,
         dragHandle = null,
     ) {
         Column(
@@ -227,24 +238,25 @@ internal fun StreakSheet(
                     .padding(horizontal = 14.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                // Flame, the big week count, then the spaced mono caption under it.
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        Icons.Rounded.LocalFireDepartment, null, Modifier.size(18.dp),
+                        Icons.Rounded.LocalFireDepartment, null, Modifier.size(34.dp),
                         tint = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
                     )
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         streakWeeks.toString(),
-                        style = LatentTypography.sansSemibold.copy(fontSize = 21.sp, lineHeight = 26.sp),
+                        style = LatentTypography.serif.copy(fontSize = 52.sp, lineHeight = 56.sp),
                         color = LatentColors.Paper,
                     )
-                    Spacer(Modifier.width(9.dp))
-                    Text(
-                        "WEEK STREAK",
-                        style = LatentTypography.mono.copy(fontSize = 12.sp, letterSpacing = 1.6.sp),
-                        color = LatentColors.Text2,
-                    )
                 }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "WEEK STREAK",
+                    style = LatentTypography.mono.copy(fontSize = 12.sp, letterSpacing = 3.sp),
+                    color = LatentColors.Text2,
+                )
                 Spacer(Modifier.height(18.dp))
                 Row(
                     Modifier.fillMaxWidth(),
@@ -287,7 +299,11 @@ internal fun StreakSheet(
                 }
                 Spacer(Modifier.height(18.dp))
                 Text(
-                    if (week.isEarned) "Your next streak week starts Sunday."
+                    if (week.isEarned) {
+                        "Your next streak week starts " +
+                            week.weekEnd.plusDays(1).dayOfWeek
+                                .getDisplayName(java.time.format.TextStyle.FULL, Locale.US) + "."
+                    }
                     else "Hit 25 minutes on 3 days this week to earn it.",
                     style = LatentTypography.sans.copy(fontSize = 15.sp, lineHeight = 21.sp),
                     color = LatentColors.Paper,
@@ -374,6 +390,7 @@ private fun StreakDayChip(day: StreakDay, modifier: Modifier = Modifier) {
     Column(
         modifier
             .height(58.dp)
+            .graphicsLayer { alpha = if (day.isFuture) 0.5f else 1f }
             .clip(shape)
             .background(
                 when {
@@ -409,7 +426,7 @@ private fun StreakDayChip(day: StreakDay, modifier: Modifier = Modifier) {
                 color = when {
                     today -> LatentColors.Accent
                     day.earned -> LatentColors.Accent
-                    day.date.isAfter(LocalDate.now()) -> LatentColors.Text3.copy(alpha = 0.55f)
+                    day.isFuture -> LatentColors.Text3.copy(alpha = 0.55f)
                     else -> LatentColors.Text3
                 },
             )
@@ -425,3 +442,6 @@ private fun StreakRule(icon: @Composable () -> Unit, text: String) {
         Text(text, style = LatentTypography.sans.copy(fontSize = 15.sp), color = LatentColors.Paper)
     }
 }
+
+/** The page behind the streak sheets dims well down, like the native sheet. */
+internal val SheetScrim = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.6f)

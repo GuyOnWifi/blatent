@@ -88,6 +88,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.ui.BackChevron
+import com.blatant.latent.core.ui.BackChevronEdgeInset
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.ui.AccentPeriodText
 import com.blatant.latent.R
@@ -301,19 +303,13 @@ fun FriendsScreen(nav: NavHostController) {
             .statusBarsPadding(),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().padding(start = BackChevronEdgeInset, end = 16.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                Modifier.size(44.dp).clip(CircleShape)
-                    .clickable(role = Role.Button, onClickLabel = "Back") {
-                        if (nav.previousBackStackEntry != null) nav.popBackStack()
-                        else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Back", Modifier.size(30.dp), tint = LatentColors.Paper)
-            }
+            BackChevron(onClick = {
+                if (nav.previousBackStackEntry != null) nav.popBackStack()
+                else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
+            })
             Spacer(Modifier.width(4.dp))
             AccentPeriodText(
                 "Friends",
@@ -1014,18 +1010,11 @@ fun FriendsOfScreen(handle: String, nav: NavHostController) {
 
     Column(Modifier.fillMaxSize().background(LatentColors.Ink).statusBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(start = BackChevronEdgeInset, end = 20.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                Modifier.size(44.dp).clip(CircleShape).background(LatentColors.Control)
-                    .border(1.dp, LatentColors.Border, CircleShape)
-                    .clickable { nav.popBackStack() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(20.dp), tint = LatentColors.Paper)
-            }
-            Spacer(Modifier.width(16.dp))
+            BackChevron(onClick = { nav.popBackStack() })
+            Spacer(Modifier.width(4.dp))
             Text(
                 "@$handle's friends",
                 style = LatentTypography.serif.copy(fontSize = 24.sp),
@@ -1111,21 +1100,14 @@ fun FriendRequestsScreen(nav: NavHostController) {
     Box(Modifier.fillMaxSize().background(LatentColors.Ink)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().padding(start = BackChevronEdgeInset, end = 20.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier.size(44.dp).clip(CircleShape).background(LatentColors.Control)
-                        .border(1.dp, LatentColors.Border, CircleShape)
-                        .clickable {
-                            if (nav.previousBackStackEntry != null) nav.popBackStack()
-                            else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(20.dp), tint = LatentColors.Paper)
-                }
-                Spacer(Modifier.width(16.dp))
+                BackChevron(onClick = {
+                    if (nav.previousBackStackEntry != null) nav.popBackStack()
+                    else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
+                })
+                Spacer(Modifier.width(4.dp))
                 Text("Friend requests", style = LatentTypography.serif.copy(fontSize = 28.sp), color = LatentColors.Paper)
             }
             LazyColumn(

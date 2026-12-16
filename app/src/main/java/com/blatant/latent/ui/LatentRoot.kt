@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -110,6 +109,9 @@ object Routes {
     const val FRIEND = "friend/{handle}"
     const val EDIT = "edit/{sessionId}"
     const val SETTINGS = "settings"
+    /** Settings with an optional pane to open on (see SETTINGS_PANE_EDIT_PROFILE). */
+    const val SETTINGS_PATTERN = "settings?pane={pane}"
+    const val EDIT_PROFILE = "settings?pane=edit"
     const val WELCOME = "welcome"
     const val FRIENDS = "friends"
     const val FRIEND_REQUESTS = "friend_requests"
@@ -378,7 +380,16 @@ private fun LatentRootContent(nav: NavHostController) {
                 composable(Routes.FRIENDS_OF) { entry ->
                     FriendsOfScreen(entry.arguments?.getString("handle").orEmpty(), nav)
                 }
-                composable(Routes.SETTINGS) { SettingsScreen(nav) }
+                composable(
+                    Routes.SETTINGS_PATTERN,
+                    arguments = listOf(
+                        androidx.navigation.navArgument("pane") {
+                            type = androidx.navigation.NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                    ),
+                ) { entry -> SettingsScreen(nav, startPane = entry.arguments?.getString("pane")) }
                 // latent://welcome reopens the flow (handy for QA without signing out).
                 composable(Routes.WELCOME, deepLinks = listOf(navDeepLink { uriPattern = "latent://welcome" })) {
                     OnboardingScreen(nav)

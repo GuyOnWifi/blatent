@@ -75,6 +75,7 @@ internal fun StreakWeekStartSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = LatentColors.Surface,
         contentColor = LatentColors.Paper,
+        scrimColor = com.blatant.latent.feature.profile.SheetScrim,
         dragHandle = null,
     ) {
         Column(

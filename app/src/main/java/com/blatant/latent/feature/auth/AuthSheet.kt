@@ -20,12 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -67,6 +65,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.blatant.latent.BuildConfig
 import com.blatant.latent.R
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.ui.BackChevron
+import com.blatant.latent.core.ui.BackChevronEdgeInset
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.remote.Supabase
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -169,22 +169,10 @@ private fun AuthScreenShell(
             .imePadding(),
     ) {
         Box(Modifier.fillMaxWidth().height(56.dp)) {
-            Box(
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 8.dp)
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClickLabel = "Back", onClick = onBack),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.ArrowBack,
-                    "Back",
-                    Modifier.size(22.dp),
-                    tint = LatentColors.Paper,
-                )
-            }
+            BackChevron(
+                onClick = onBack,
+                modifier = Modifier.align(Alignment.CenterStart).padding(start = BackChevronEdgeInset),
+            )
             Image(
                 painterResource(R.drawable.wordmark),
                 contentDescription = "Latent.",

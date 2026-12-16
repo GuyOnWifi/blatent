@@ -30,7 +30,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -63,6 +62,8 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.navigation.NavHostController
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.ui.BackChevron
+import com.blatant.latent.core.ui.BackChevronEdgeInset
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.FeedComment
 import com.blatant.latent.data.FeedItem
@@ -272,11 +273,9 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
 @Composable
 private fun TopBar(onBack: () -> Unit, onShare: (() -> Unit)?, onDelete: (() -> Unit)?) {
     Box(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).height(44.dp),
+        Modifier.fillMaxWidth().padding(start = BackChevronEdgeInset, end = 16.dp, top = 8.dp, bottom = 8.dp).height(44.dp),
     ) {
-        CircleButton(onBack, Modifier.align(Alignment.CenterStart)) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = LatentColors.Paper)
-        }
+        BackChevron(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart))
         Text(
             "History.",
             style = LatentTypography.serif.copy(fontSize = 32.sp, lineHeight = 36.sp),

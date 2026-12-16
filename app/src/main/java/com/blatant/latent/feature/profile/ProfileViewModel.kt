@@ -230,29 +230,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
     }
 
     fun saveMe(displayName: String, newHandle: String, bio: String) {
-        viewModelScope.launch {
-            val cleanHandle = newHandle.trim().removePrefix("@")
-            val existing = db.profileDao().observeAllOnce().firstOrNull { it.id == ME_ID }
-            db.profileDao().upsert(
-                ProfileRow(
-                    id = ME_ID,
-                    handle = cleanHandle,
-                    displayName = displayName.trim(),
-                    avatarUrl = existing?.avatarUrl,
-                    bio = bio.trim().ifBlank { null },
-                    kudos = existing?.kudos ?: 0,
-                    friendsCount = existing?.friendsCount,
-                    allTimeSec = null,
-                    longestSec = null,
-                    createdAtSec = existing?.createdAtSec,
-                )
-            )
-            if (Supabase.enabled) {
-                ProfileRemote.currentUserId()?.let { id ->
-                    runCatching { ProfileRemote.updateMe(id, displayName.trim(), cleanHandle, bio.trim()) }
-                }
-            }
-        }
+        viewModelScope.launch { saveMyProfile(displayName, newHandle, bio) }
     }
 
     /** Null when the nudge went out, otherwise the server's answer in plain words. */
@@ -279,6 +257,35 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         const val OFFLINE_PROFILE = "Friends' profiles load from the cloud, and this build isn't connected."
         const val OFFLINE_SESSIONS = "Their sessions load from the cloud, and this build isn't connected."
         const val UNREACHABLE = "Couldn't reach Latent. Pull this page up again in a bit."
+    }
+}
+
+/**
+ * Saves your name, handle and bio to the local "me" row and, when signed in, pushes
+ * them to the server. Shared by the profile page and Settings › Edit profile.
+ */
+suspend fun saveMyProfile(displayName: String, newHandle: String, bio: String) {
+    val db = AppDatabase.instance
+    val cleanHandle = newHandle.trim().removePrefix("@")
+    val existing = db.profileDao().observeAllOnce().firstOrNull { it.id == ProfileViewModel.ME_ID }
+    db.profileDao().upsert(
+        ProfileRow(
+            id = ProfileViewModel.ME_ID,
+            handle = cleanHandle,
+            displayName = displayName.trim(),
+            avatarUrl = existing?.avatarUrl,
+            bio = bio.trim().ifBlank { null },
+            kudos = existing?.kudos ?: 0,
+            friendsCount = existing?.friendsCount,
+            allTimeSec = null,
+            longestSec = null,
+            createdAtSec = existing?.createdAtSec,
+        )
+    )
+    if (Supabase.enabled) {
+        ProfileRemote.currentUserId()?.let { id ->
+            runCatching { ProfileRemote.updateMe(id, displayName.trim(), cleanHandle, bio.trim()) }
+        }
     }
 }
 

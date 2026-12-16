@@ -19,12 +19,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -58,6 +56,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.ui.BackChevron
+import com.blatant.latent.core.ui.BackChevronEdgeInset
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
@@ -184,26 +184,11 @@ fun SearchPeopleScreen(nav: NavHostController) {
     Box(Modifier.fillMaxSize().background(LatentColors.Ink).imePadding()) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().padding(start = BackChevronEdgeInset, end = 20.dp).padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(LatentColors.Control)
-                        .border(1.dp, LatentColors.Border, CircleShape)
-                        .clickable(role = Role.Button, onClickLabel = "Back") { close() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ArrowBack,
-                        "Back",
-                        Modifier.size(20.dp),
-                        tint = LatentColors.Paper,
-                    )
-                }
-                Spacer(Modifier.width(16.dp))
+                BackChevron(onClick = { close() })
+                Spacer(Modifier.width(4.dp))
                 Text(
                     "Search people",
                     Modifier.weight(1f),

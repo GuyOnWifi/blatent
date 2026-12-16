@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -58,6 +57,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.ui.BackChevron
+import com.blatant.latent.core.ui.BackChevronEdgeInset
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
@@ -175,28 +176,16 @@ fun ChatScreen(conversationId: String, nav: NavHostController) {
 
     Box(Modifier.fillMaxSize().background(LatentColors.Ink).imePadding()) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            // Header: back circle, title, live subtitle ("N members" or @handle).
+            // Header: back chevron, title, live subtitle ("N members" or @handle).
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().padding(start = BackChevronEdgeInset, end = 20.dp).padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier.size(44.dp).clip(CircleShape).background(LatentColors.Control)
-                        .border(1.dp, LatentColors.Border, CircleShape)
-                        .clickable(role = Role.Button, onClickLabel = "Back") {
-                            if (nav.previousBackStackEntry != null) nav.popBackStack()
-                            else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ArrowBack,
-                        "Back",
-                        Modifier.size(20.dp),
-                        tint = LatentColors.Paper,
-                    )
-                }
-                Spacer(Modifier.width(14.dp))
+                BackChevron(onClick = {
+                    if (nav.previousBackStackEntry != null) nav.popBackStack()
+                    else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
+                })
+                Spacer(Modifier.width(4.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         title,

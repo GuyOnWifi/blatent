@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
@@ -83,6 +82,8 @@ import com.blatant.latent.core.LatentColors
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.core.LatentTagPalette
 import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.core.ui.BackChevron
+import com.blatant.latent.core.ui.BackChevronEdgeInset
 import com.blatant.latent.core.LocalTagStyles
 import com.blatant.latent.core.formatDuration
 import com.blatant.latent.core.formatHours
@@ -169,7 +170,6 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     var period by rememberSaveable { mutableStateOf(StatsPeriod.Week) }
     // Any day inside the selected week/month; reset to today when the period changes.
     var anchorEpochDay by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
-    var editing by remember { mutableStateOf(false) }
     var streakSheet by remember { mutableStateOf(false) }
     var pickingStreakStart by remember { mutableStateOf(false) }
     val streakStartChangedAt by com.blatant.latent.data.Prefs.streakWeekStartChangedAt
@@ -392,7 +392,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                 if (nav.previousBackStackEntry != null) nav.popBackStack()
                 else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
             },
-            onEdit = { editing = true },
+            onEdit = { nav.navigate(Routes.EDIT_PROFILE) },
             onSettings = { nav.navigate(Routes.SETTINGS) },
             onSignOut = { SignOutPrompt.show() },
         )
@@ -453,7 +453,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                     Modifier.fillMaxWidth().padding(horizontal = PagePad).padding(bottom = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ActionButton(Modifier.weight(1f), onClick = { editing = true }) {
+                    ActionButton(Modifier.weight(1f), onClick = { nav.navigate(Routes.EDIT_PROFILE) }) {
                         Text("Edit profile", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
                     }
                     Row(
@@ -624,18 +624,6 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     }
     }
 
-    if (editing) {
-        EditProfileDialog(
-            initialName = ui.displayName,
-            initialHandle = ui.handle,
-            initialBio = ui.bio.orEmpty(),
-            onDismiss = { editing = false },
-            onSave = { name, h, bio ->
-                vm.saveMe(name, h, bio)
-                editing = false
-            },
-        )
-    }
     if (streakSheet) {
         // Built here, not in the view model, so the saved week start and today's
         // local date drive the chips the same way they drive the streak count.
@@ -748,9 +736,10 @@ private fun Header(
     ) {
         // Your own profile is a root tab: nothing to go back to.
         if (!isMe) {
-            Box(Modifier.align(Alignment.CenterStart)) {
-                BareIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
-            }
+            BackChevron(
+                onClick = onBack,
+                modifier = Modifier.align(Alignment.CenterStart).offset(x = BackChevronEdgeInset - PagePad),
+            )
         }
         Text(
             if (isMe && handle.isBlank()) "your profile" else "@$handle",
@@ -1249,52 +1238,3 @@ private fun EmptyNote(text: String) {
     )
 }
 
-/** Your name, handle and bio. Saved to the local "me" row; pushed up when signed in. */
-@Composable
-private fun EditProfileDialog(
-    initialName: String,
-    initialHandle: String,
-    initialBio: String,
-    onDismiss: () -> Unit,
-    onSave: (String, String, String) -> Unit,
-) {
-    var name by remember { mutableStateOf(initialName) }
-    var handle by remember { mutableStateOf(initialHandle) }
-    var bio by remember { mutableStateOf(initialBio) }
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = LatentColors.Accent,
-        unfocusedBorderColor = LatentColors.Border,
-        cursorColor = LatentColors.Accent,
-        focusedLabelColor = LatentColors.Accent,
-        unfocusedLabelColor = LatentColors.Text3,
-    )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = LatentColors.Surface,
-        title = { Text("Edit profile", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    name, { name = it }, label = { Text("Name") }, singleLine = true, colors = fieldColors,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                )
-                OutlinedTextField(
-                    handle, { handle = it.filter { c -> c.isLetterOrDigit() || c == '_' || c == '.' }.lowercase() },
-                    label = { Text("Handle") }, prefix = { Text("@") }, singleLine = true, colors = fieldColors,
-                )
-                OutlinedTextField(
-                    bio, { bio = it.take(120) }, label = { Text("Bio") }, colors = fieldColors,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(name, handle, bio) }, enabled = handle.isNotBlank()) {
-                Text("Save", color = LatentColors.Accent)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = LatentColors.Text2) }
-        },
-    )
-}

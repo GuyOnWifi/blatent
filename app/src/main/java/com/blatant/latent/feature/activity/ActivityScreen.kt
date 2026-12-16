@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.NotificationsNone
@@ -51,6 +50,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.ui.BackChevron
+import com.blatant.latent.core.ui.BackChevronEdgeInset
 import com.blatant.latent.core.ui.AccentPeriodText
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.remote.Supabase
@@ -230,25 +231,10 @@ private fun ActivityHeader(onBack: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .padding(horizontal = BackChevronEdgeInset, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .size(44.dp)
-                .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onBack)
-                .semantics { contentDescription = "Back" },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Rounded.ChevronLeft,
-                contentDescription = null,
-                modifier = Modifier.size(32.dp),
-                tint = LatentColors.Paper,
-            )
-        }
+        BackChevron(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart))
         AccentPeriodText(
             "Activity",
             style = LatentTypography.serif.copy(fontSize = 30.sp, lineHeight = 36.sp),

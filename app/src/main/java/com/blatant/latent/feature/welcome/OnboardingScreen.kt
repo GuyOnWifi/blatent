@@ -59,7 +59,6 @@ import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.ui.Routes
 import io.github.jan.supabase.auth.auth
-import io.github.jan.supabase.auth.providers.builtin.OTP
 import kotlinx.coroutines.launch
 
 /**
@@ -108,9 +107,8 @@ private val Pages = listOf(
 
 /**
  * First launch. The landing hero with the definition, then a short paged tour
- * with the same demo clips the iPhone plays, ending on one butter button. If
- * the shared backend is configured, the last page also offers a magic link;
- * skipping it is a first-class choice, everything works on-device.
+ * with the same demo clips the iPhone plays, ending on one butter button.
+ * Skipping sign-in is a first-class choice, everything works on-device.
  */
 @Composable
 fun OnboardingScreen(nav: NavHostController) {

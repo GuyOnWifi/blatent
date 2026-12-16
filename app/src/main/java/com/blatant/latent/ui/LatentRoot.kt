@@ -220,7 +220,13 @@ fun LatentRoot(nav: NavHostController) {
         containerColor = LatentColors.Ink,
         contentColor = LatentColors.Paper,
         bottomBar = {
-            if (showBar) LatentBottomBar(nav)
+            if (showBar) {
+                LatentBottomBar(nav)
+            } else if (route == Routes.RECORD) {
+                // Hide only the pill, keeping its exact height reserved so the
+                // Record controls don't jump when a session starts/stops.
+                LatentBottomBar(nav, hidden = true)
+            }
         },
     ) { inner ->
         // Record runs its camera edge-to-edge under the floating bar, so it only
@@ -384,7 +390,7 @@ private fun goTab(nav: NavHostController, route: String?, target: String) {
  * scrolls underneath it) and deliberately draws no opaque strip behind itself.
  */
 @Composable
-private fun LatentBottomBar(nav: NavHostController) {
+private fun LatentBottomBar(nav: NavHostController, hidden: Boolean = false) {
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
 
@@ -413,16 +419,22 @@ private fun LatentBottomBar(nav: NavHostController) {
                 .fillMaxWidth()
                 .widthIn(max = 420.dp)
                 .height(TabBarPillHeight)
-                .shadow(18.dp, pillShape, clip = false)
-                .clip(pillShape)
-                .background(frost)
-                .border(1.dp, Color.White.copy(alpha = 0.14f), pillShape)
-                .padding(6.dp),
+                .then(
+                    if (hidden) Modifier
+                    else Modifier
+                        .shadow(18.dp, pillShape, clip = false)
+                        .clip(pillShape)
+                        .background(frost)
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), pillShape)
+                        .padding(6.dp)
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TabSlot(Icons.Rounded.Home, "Home", route == Routes.HOME || route == null) { go(Routes.HOME) }
-            TabSlot(Icons.Rounded.CameraAlt, "Record", route == Routes.RECORD) { go(Routes.RECORD) }
-            TabSlot(Icons.Rounded.Person, "Profile", route == Routes.PROFILE) { go(Routes.PROFILE) }
+            if (!hidden) {
+                TabSlot(Icons.Rounded.Home, "Home", route == Routes.HOME || route == null) { go(Routes.HOME) }
+                TabSlot(Icons.Rounded.CameraAlt, "Record", route == Routes.RECORD) { go(Routes.RECORD) }
+                TabSlot(Icons.Rounded.Person, "Profile", route == Routes.PROFILE) { go(Routes.PROFILE) }
+            }
         }
     }
 }

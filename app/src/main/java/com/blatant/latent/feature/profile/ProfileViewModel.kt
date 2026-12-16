@@ -43,6 +43,10 @@ data class ProfileUi(
     val unownedCount: Int = 0,
     /** Set when a friend's page can't be filled: says why, honestly. */
     val emptyReason: String? = null,
+    /** The backend's authoritative weekly streak when it answered. */
+    val streakWeeks: Int? = null,
+    /** Posts someone else tagged this person in, when the backend provides them. */
+    val taggedSessions: List<Session> = emptyList(),
 )
 
 /**
@@ -103,6 +107,9 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             loading = false,
             // only offer the claim while there is an account to claim them into
             unownedCount = if (owner != null) unowned else 0,
+            taggedSessions = me?.handle?.takeIf { it.isNotBlank() }?.let { myHandle ->
+                sessions.filter { s -> s.taggedPeople.any { it.handle.equals(myHandle, ignoreCase = true) } }
+            } ?: emptyList(),
         )
     }
 
@@ -120,13 +127,15 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
 
         val result = runCatching {
             val profile = ProfileRemote.profileByHandle(h)
-            profile to (profile?.let { ProfileRemote.sharedSessions(it.id) } ?: emptyList())
+            val sessions = profile?.let { ProfileRemote.sharedSessions(it.id) } ?: emptyList()
+            val streak = profile?.let { ProfileRemote.streakWeeks(it.id) }
+            Triple(profile, sessions, streak)
         }
-        val (profile, sessions) = result.getOrNull() ?: (null to emptyList())
+        val (profile, sessions, streak) = result.getOrNull() ?: Triple(null, emptyList(), null)
         when {
             profile != null -> {
                 db.profileDao().upsert(profile.toRow())
-                emit(friendUi(profile, sessions, loading = false))
+                emit(friendUi(profile, sessions, loading = false, streakWeeks = streak))
             }
             cached != null -> emit(
                 friendUi(cached, emptyList(), loading = false)
@@ -142,7 +151,12 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
     }
 
     /** Profile-level numbers win when the server has them; otherwise count what we can see. */
-    private fun friendUi(p: FriendProfile, sessions: List<Session>, loading: Boolean) = ProfileUi(
+    private fun friendUi(
+        p: FriendProfile,
+        sessions: List<Session>,
+        loading: Boolean,
+        streakWeeks: Int? = null,
+    ) = ProfileUi(
         isMe = false,
         handle = p.handle,
         displayName = p.displayName,
@@ -154,6 +168,12 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         longestSec = p.longestSec ?: stats.longestSession(sessions),
         sessions = sessions,
         loading = loading,
+        streakWeeks = streakWeeks,
+        // Tag relationships arrive on the session when the backend provides them;
+        // without a readable tagging endpoint this filters what we can see honestly.
+        taggedSessions = sessions.filter { s ->
+            s.taggedPeople.any { it.handle.equals(p.handle, ignoreCase = true) }
+        },
     )
 
     /** Pull your own profile row down from Supabase when signed in, so the header isn't "You". */
@@ -191,7 +211,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
     }
 
     /** Null when the nudge went out, otherwise the server's answer in plain words. */
-    suspend fun nudge(): String? = handle?.let { social.nudge(it) }
+    suspend fun nudge(message: String = ""): String? = handle?.let { social.nudge(it, message) }
 
     /**
      * Takes the sessions recorded while signed out and gives them to the

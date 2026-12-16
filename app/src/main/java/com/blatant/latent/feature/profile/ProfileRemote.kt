@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import java.time.OffsetDateTime
 
@@ -72,6 +73,24 @@ internal object ProfileRemote {
         }.getOrNull()
         return if (n != null) copy(friendsCount = n) else this
     }
+
+    /**
+     * The backend's streak number for one person, the same one the iPhone shows
+     * next to the flame (`streak_states.state.displayed`). Null when unreachable,
+     * so callers can fall back to counting locally.
+     */
+    suspend fun streakWeeks(userId: String): Int? = runCatching {
+        withNetworkTimeout {
+            Supabase.client.postgrest.rpc("streak_states", buildJsonObject {
+                put("p_user_ids", JsonArray(listOf(JsonPrimitive(userId))))
+            }).decodeList<JsonObject>().firstOrNull()?.let { row ->
+                val state = row["state"] as? JsonObject ?: return@let null
+                (state["displayed"] as? JsonPrimitive)?.intOrNull
+                    ?: (state["current"] as? JsonPrimitive)?.intOrNull
+                    ?: (state["displayed"] as? JsonPrimitive)?.content?.toIntOrNull()
+            }
+        }
+    }.getOrNull()
 
     /** What a friend chose to share: everything except Private, newest first. */
     suspend fun sharedSessions(userId: String): List<Session> = withNetworkTimeout {

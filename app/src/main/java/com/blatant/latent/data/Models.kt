@@ -54,6 +54,13 @@ data class Song(
     }
 }
 
+/** Someone tagged in a post. */
+data class TaggedPerson(
+    val handle: String,
+    val displayName: String = "",
+    val avatarUrl: String? = null,
+)
+
 /** A finished stretch of work. The atomic unit of everything in this app. */
 data class Session(
     val id: String,
@@ -72,6 +79,8 @@ data class Session(
     val sharedAtSec: Long? = null,
     /** Attached song, pushed as `post_card.song`. */
     val song: Song? = null,
+    /** People tagged in this post, shown under the person badge / "In this post". */
+    val taggedPeople: List<TaggedPerson> = emptyList(),
 )
 
 /** A person on Latent: your streak, your numbers, your grid. */

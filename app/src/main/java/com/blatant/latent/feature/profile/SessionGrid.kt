@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -56,7 +57,11 @@ import java.io.File
  * a globe when someone besides you can see it.
  */
 @Composable
-fun SessionTile(session: Session, onClick: () -> Unit) {
+fun SessionTile(
+    session: Session,
+    onClick: () -> Unit,
+    onTagClick: (() -> Unit)? = null,
+) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -67,6 +72,22 @@ fun SessionTile(session: Session, onClick: () -> Unit) {
             .clickable(onClick = onClick),
     ) {
         Poster(session, Modifier.fillMaxSize())
+
+        // A tagged post wears a small person badge; tapping it opens "In this post".
+        if (session.taggedPeople.isNotEmpty()) {
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .then(if (onTagClick != null) Modifier.clickable(onClick = onTagClick) else Modifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Person, "In this post", Modifier.size(13.dp), tint = LatentColors.Paper)
+            }
+        }
 
         // scrim so the duration reads on a bright desk lamp
         Box(

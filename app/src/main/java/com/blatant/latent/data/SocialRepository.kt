@@ -813,8 +813,9 @@ class SocialRepository(private val db: AppDatabase) {
      * Returns null when it went out, otherwise the server's answer in plain words
      * (it refuses until you've logged a session yourself that day).
      */
-    suspend fun nudge(handle: String): String? {
+    suspend fun nudge(handle: String, message: String = ""): String? {
         if (myId == null) return "Sign in to nudge friends."
+        val body = message.trim().ifBlank { "Time to lock in." }.take(100)
         val failure = runCatchingCancellable {
             val id = Supabase.client.from("profiles")
                 .select(Columns.raw("id")) { filter { eq("username", handle) }; limit(1) }
@@ -822,7 +823,7 @@ class SocialRepository(private val db: AppDatabase) {
             // the server also fires the push notification
             Supabase.client.postgrest.rpc("send_nudge", buildJsonObject {
                 put("p_recipient_id", id)
-                put("p_message", "Time to lock in.")
+                put("p_message", body)
             })
         }.exceptionOrNull()
         if (failure == null) {

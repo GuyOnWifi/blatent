@@ -725,27 +725,17 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             ) {
                 topIconsList.forEach { it() }
             }
-            270 -> {
-                // The visual top-right corner is the device's bottom-right, which
-                // is where the bottom controls live: sit just above them instead
-                // of on top of the flip / camera buttons.
-                val density = LocalDensity.current
-                val controlsTop = controlsTopPx
-                val liftDp = if (controlsTop != null && rootHeightPx > 0) {
-                    with(density) { (rootHeightPx - (controlsTop - rootTopPx)).coerceAtLeast(0f).toDp() }
-                } else {
-                    bottomInset + 100.dp
-                }
-                Row(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 6.dp, bottom = liftDp + 8.dp)
-                        .zIndex(if (showDisplayPane) 13f else 5f),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // Mirror: visual vertical order stays sliders, lock, pencil, dot.
-                    topIconsList.asReversed().forEach { it() }
-                }
+            270 -> Row(
+                // The user's visual top-left is the device's TopEnd; same corner
+                // and inset as the portrait column, glyphs turned upright.
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .topSafePadding()
+                    .padding(top = 6.dp, end = 8.dp)
+                    .zIndex(if (showDisplayPane) 13f else 5f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                topIconsList.forEach { it() }
             }
             else -> Column(
                 Modifier

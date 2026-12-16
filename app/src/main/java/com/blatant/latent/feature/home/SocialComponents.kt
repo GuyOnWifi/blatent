@@ -35,7 +35,6 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -84,7 +83,6 @@ import com.blatant.latent.core.formatClock
 import com.blatant.latent.core.formatDuration
 import com.blatant.latent.data.FeedItem
 import com.blatant.latent.data.LiveNowUser
-import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
 import com.blatant.latent.R
 import androidx.compose.ui.res.stringResource
@@ -691,47 +689,6 @@ fun SessionCard(
                         Icon(Icons.Rounded.Person, "In this post", Modifier.size(18.dp), tint = LatentColors.Paper)
                     }
                 }
-                // Audience info reads the session's existing visibility: no invented counts.
-                var audienceOpen by remember { mutableStateOf(false) }
-                Box {
-                    Box(
-                        Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { audienceOpen = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Public,
-                            contentDescription = "Audience",
-                            tint = LatentColors.Text2,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = audienceOpen,
-                        onDismissRequest = { audienceOpen = false },
-                        containerColor = LatentColors.Control,
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text(
-                                        audienceTitle(s.privacy),
-                                        style = LatentTypography.sansSemibold.copy(fontSize = 14.sp),
-                                        color = LatentColors.Paper,
-                                    )
-                                    Text(
-                                        audienceDetail(s.privacy),
-                                        style = LatentTypography.sans.copy(fontSize = 12.sp),
-                                        color = LatentColors.Text2,
-                                    )
-                                }
-                            },
-                            onClick = { audienceOpen = false },
-                        )
-                    }
-                }
                 // Own posts delete; friends' posts share or open the profile. We have no
                 // report/block endpoint, so those rows stay absent rather than dead.
                 var menu by remember { mutableStateOf(false) }
@@ -935,18 +892,6 @@ fun SessionCard(
             },
         )
     }
-}
-
-private fun audienceTitle(privacy: Privacy): String = when (privacy) {
-    Privacy.Private -> "Only you"
-    Privacy.Friends -> "Friends"
-    Privacy.Group -> "Group"
-}
-
-private fun audienceDetail(privacy: Privacy): String = when (privacy) {
-    Privacy.Private -> "Only visible to you"
-    Privacy.Friends -> "Visible to your friends"
-    Privacy.Group -> "Visible to your study group"
 }
 
 /** Hands a plain-text summary to the system share sheet; never invents a URL. */

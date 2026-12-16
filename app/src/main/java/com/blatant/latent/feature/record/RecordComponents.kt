@@ -504,65 +504,6 @@ internal val SpeedChoices = listOf(1f, 2f, 4f)
 
 internal fun speedLabel(speed: Float): String = "%.1f×".format(speed)
 
-/**
- * The little "1.0×" capture-speed pill. Tap it and it opens into the three
- * choices right where it sits; pick one and it folds back.
- */
-@Composable
-internal fun SpeedPill(
-    speed: Float,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    onPick: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    AnimatedContent(
-        targetState = expanded,
-        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
-        modifier = modifier,
-        label = "speed",
-    ) { open ->
-        if (!open) {
-            Box(
-                Modifier
-                    .clip(CircleShape)
-                    .background(LatentColors.Ink.copy(alpha = 0.72f))
-                    .border(1.dp, LatentColors.Border, CircleShape)
-                    .clickable(role = Role.Button, onClick = onToggle)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            ) {
-                Text(speedLabel(speed), color = LatentColors.Accent, style = LatentTypography.mono.copy(fontSize = 13.sp))
-            }
-        } else {
-            Row(
-                Modifier
-                    .clip(CircleShape)
-                    .background(LatentColors.Ink.copy(alpha = 0.82f))
-                    .border(1.dp, LatentColors.Border, CircleShape)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                SpeedChoices.forEach { choice ->
-                    val selected = choice == speed
-                    Box(
-                        Modifier
-                            .clip(CircleShape)
-                            .background(if (selected) LatentColors.Accent else Color.Transparent)
-                            .clickable(role = Role.Button) { onPick(choice) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                    ) {
-                        Text(
-                            speedLabel(choice),
-                            color = if (selected) LatentColors.OnAccent else LatentColors.Paper,
-                            style = LatentTypography.mono.copy(fontSize = 13.sp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 internal val ZoomChoices = listOf(1f, 2f, 5f)
 
 internal fun zoomLabel(ratio: Float): String = when (ratio) {

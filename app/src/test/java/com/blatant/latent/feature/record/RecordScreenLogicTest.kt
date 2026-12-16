@@ -1,0 +1,232 @@
+package com.blatant.latent.feature.record
+
+import android.content.pm.ActivityInfo
+import com.blatant.latent.record.ActiveSession
+import com.blatant.latent.record.POMODORO_FOCUS_SEC
+import com.blatant.latent.record.PauseReason
+import com.blatant.latent.record.PomodoroPhase
+import com.blatant.latent.record.SessionMode
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RecordScreenLogicTest {
+
+    private fun session(
+        mode: SessionMode = SessionMode.STOPWATCH,
+        running: Boolean = true,
+        accumulatedSec: Long = 0,
+        targetSec: Long? = null,
+        pauseReason: PauseReason? = null,
+    ) = ActiveSession(
+        id = "s",
+        mode = mode,
+        cameraOn = true,
+        startedAtSec = 0,
+        accumulatedSec = accumulatedSec,
+        running = running,
+        targetSec = targetSec,
+        phase = PomodoroPhase.FOCUS,
+        phaseRound = 1,
+        leftApp = false,
+        pauseReason = pauseReason,
+    )
+
+    // ---- orientation ----
+
+    @Test
+    fun snapsToNearestQuarterTurn() {
+        assertEquals(0, snapDeviceOrientation(0))
+        assertEquals(0, snapDeviceOrientation(44))
+        assertEquals(90, snapDeviceOrientation(45))
+        assertEquals(90, snapDeviceOrientation(134))
+        assertEquals(180, snapDeviceOrientation(135))
+        assertEquals(180, snapDeviceOrientation(224))
+        assertEquals(270, snapDeviceOrientation(225))
+        assertEquals(270, snapDeviceOrientation(314))
+        assertEquals(0, snapDeviceOrientation(315))
+        assertEquals(0, snapDeviceOrientation(359))
+    }
+
+    @Test
+    fun onlyActiveRecordingFollowsTheSensor() {
+        assertTrue(isActivelyRecording(running = true, resumeWindowActive = false, reviewOpen = false))
+        assertFalse(isActivelyRecording(running = false, resumeWindowActive = false, reviewOpen = false))
+        assertFalse(isActivelyRecording(running = true, resumeWindowActive = true, reviewOpen = false))
+        assertFalse(isActivelyRecording(running = true, resumeWindowActive = false, reviewOpen = true))
+        assertEquals(270, uiOrientationFor(true, 270))
+        assertEquals(0, uiOrientationFor(false, 270))
+    }
+
+    @Test
+    fun upsideDownTurnsTheActivityNotTheGlyphs() {
+        assertEquals(0, glyphOrientationFor(180))
+        assertEquals(90, glyphOrientationFor(90))
+        assertEquals(270, glyphOrientationFor(270))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT, requestedOrientationFor(180))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, requestedOrientationFor(0))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, requestedOrientationFor(90))
+        assertTrue(isSideways(90))
+        assertTrue(isSideways(270))
+        assertFalse(isSideways(0))
+        assertFalse(isSideways(180))
+    }
+
+    // ---- dimming ----
+
+    private class FakeClock(var now: Long = 0L) {
+        val sleeps = mutableListOf<Long>()
+    }
+
+    @Test
+    fun dimWaitsForIdleThenDimsSilentlyWhenNoticeAlreadyShown() = runBlocking {
+        val clock = FakeClock()
+        val countdowns = mutableListOf<Int?>()
+        val dim = runDimCycle(
+            idleMs = 5_000,
+            lastTouchMs = { 0L },
+            nowMs = { clock.now },
+            sleep = { clock.sleeps += it; clock.now += it },
+            claimNotice = { false },
+            onCountdown = { countdowns += it },
+        )
+        assertTrue(dim)
+        assertTrue(clock.now >= 5_000)
+        assertTrue(clock.sleeps.all { it == DIM_POLL_MS })
+        assertTrue(countdowns.isEmpty())
+    }
+
+    @Test
+    fun firstDimCountsDownFromFive() = runBlocking {
+        val clock = FakeClock(now = 10_000)
+        val countdowns = mutableListOf<Int?>()
+        val dim = runDimCycle(
+            idleMs = 1_000,
+            lastTouchMs = { 0L },
+            nowMs = { clock.now },
+            sleep = { clock.now += it },
+            claimNotice = { true },
+            onCountdown = { countdowns += it },
+        )
+        assertTrue(dim)
+        assertEquals(listOf(5, 4, 3, 2, 1, null), countdowns)
+    }
+
+    @Test
+    fun touchDuringCountdownCancelsTheDim() = runBlocking {
+        val clock = FakeClock(now = 10_000)
+        var lastTouch = 0L
+        val countdowns = mutableListOf<Int?>()
+        val dim = runDimCycle(
+            idleMs = 1_000,
+            lastTouchMs = { lastTouch },
+            nowMs = { clock.now },
+            sleep = {
+                clock.now += it
+                // touch lands during the second countdown second
+                if (countdowns.size == 2) lastTouch = clock.now - 100
+            },
+            claimNotice = { true },
+            onCountdown = { countdowns += it },
+        )
+        assertFalse(dim)
+        assertEquals(listOf(5, 4, null), countdowns)
+    }
+
+    @Test
+    fun autoDimRules() {
+        assertTrue(autoDimAllowed(running = true, autoDim = true, displayPaneOpen = false, neverDims = false))
+        assertFalse(autoDimAllowed(running = false, autoDim = true, displayPaneOpen = false, neverDims = false))
+        assertFalse(autoDimAllowed(running = true, autoDim = false, displayPaneOpen = false, neverDims = false))
+        assertFalse(autoDimAllowed(running = true, autoDim = true, displayPaneOpen = true, neverDims = false))
+        assertFalse(autoDimAllowed(running = true, autoDim = true, displayPaneOpen = false, neverDims = true))
+    }
+
+    @Test
+    fun dimAlphasAndBacklightInterpolate() {
+        assertEquals(1f, dimLayerAlpha(0.2f, 0f), 1e-6f)
+        assertEquals(0.2f, dimLayerAlpha(0.2f, 1f), 1e-6f)
+        assertEquals(0.6f, dimLayerAlpha(0.2f, 0.5f), 1e-6f)
+        assertEquals(0f, blackLayerAlpha(0.3f, 0f), 1e-6f)
+        assertEquals(0.7f, blackLayerAlpha(0.3f, 1f), 1e-6f)
+        assertEquals(1f, blackLayerAlpha(-1f, 1f), 1e-6f)
+        assertNull(dimBacklight(0.8f, 0.1f, 0f))
+        assertEquals(0.1f, dimBacklight(0.8f, 0.1f, 1f)!!, 1e-6f)
+        assertEquals(0.45f, dimBacklight(0.8f, 0.1f, 0.5f)!!, 1e-6f)
+    }
+
+    // ---- clock ----
+
+    @Test
+    fun clockReadsModeDefaultsBeforeASession() {
+        assertEquals(0L, clockSeconds(null, SessionMode.STOPWATCH, 600))
+        assertEquals(600L, clockSeconds(null, SessionMode.TIMER, 600))
+        assertEquals(POMODORO_FOCUS_SEC, clockSeconds(null, SessionMode.POMODORO, 600))
+        assertEquals(42L, clockSeconds(session(accumulatedSec = 42), SessionMode.TIMER, 600))
+    }
+
+    @Test
+    fun clockCaptionShowsPomodoroRound() {
+        assertEquals("ROUND 1 · FOCUS", clockCaption(null, SessionMode.POMODORO))
+        assertNull(clockCaption(null, SessionMode.STOPWATCH))
+        assertNull(clockCaption(session(), SessionMode.POMODORO))
+        assertEquals("ROUND 1 · FOCUS", clockCaption(session(mode = SessionMode.POMODORO), SessionMode.STOPWATCH))
+    }
+
+    @Test
+    fun clockScalesNeverShrink() {
+        assertEquals(1f, clockActiveScale(false, 100f, 1000f), 1e-6f)
+        assertEquals(1f, clockActiveScale(true, 0f, 1000f), 1e-6f)
+        assertEquals(2.7f, clockActiveScale(true, 100f, 1000f), 1e-5f)
+        assertEquals(1f, clockActiveScale(true, 900f, 1000f), 1e-6f)
+        assertEquals(5f, clockDimScale(100f, 1000f, 2.7f), 1e-5f)
+        assertEquals(2.7f, clockDimScale(0f, 1000f, 2.7f), 1e-6f)
+        assertEquals(3f, clockDimScale(100f, 100f, 3f), 1e-6f)
+    }
+
+    // ---- paused / 15-minute window ----
+
+    @Test
+    fun pausedSessionOpensTheResumeWindowOnce() {
+        val paused = session(running = false, pauseReason = PauseReason.LEFT_APP)
+        assertTrue(needsResumeWindow(paused, saving = false, windowActive = false))
+        assertFalse(needsResumeWindow(paused, saving = false, windowActive = true))
+        assertFalse(needsResumeWindow(paused, saving = true, windowActive = false))
+        assertFalse(needsResumeWindow(null, saving = false, windowActive = false))
+        assertFalse(needsResumeWindow(session(running = true), saving = false, windowActive = false))
+        assertFalse(needsResumeWindow(session(running = false), saving = false, windowActive = false))
+        val doneTimer = session(
+            mode = SessionMode.TIMER, running = false, accumulatedSec = 60, targetSec = 60,
+            pauseReason = PauseReason.MANUAL,
+        )
+        assertFalse(needsResumeWindow(doneTimer, saving = false, windowActive = false))
+    }
+
+    @Test
+    fun reviewCoversThePausedScreen() {
+        assertTrue(showPausedScreen(windowActive = true, reviewOpen = false))
+        assertFalse(showPausedScreen(windowActive = true, reviewOpen = true))
+        assertFalse(showPausedScreen(windowActive = false, reviewOpen = false))
+        assertTrue(showReviewScreen(windowActive = true, reviewOpen = true))
+        assertFalse(showReviewScreen(windowActive = false, reviewOpen = true))
+        assertFalse(showReviewScreen(windowActive = true, reviewOpen = false))
+    }
+
+    @Test
+    fun liveListHangsFromThePausedPillWhileTheWindowIsOpen() {
+        assertEquals(300f, liveListAnchorPx(true, 300f, 100f), 0f)
+        assertEquals(100f, liveListAnchorPx(true, null, 100f), 0f)
+        assertEquals(100f, liveListAnchorPx(false, 300f, 100f), 0f)
+    }
+
+    @Test
+    fun timerDoneOnlyForFinishedTimers() {
+        assertTrue(timerDone(session(mode = SessionMode.TIMER, accumulatedSec = 60, targetSec = 60)))
+        assertFalse(timerDone(session(mode = SessionMode.TIMER, accumulatedSec = 59, targetSec = 60)))
+        assertFalse(timerDone(session(mode = SessionMode.STOPWATCH, accumulatedSec = 60)))
+        assertFalse(timerDone(null))
+    }
+}

@@ -1,0 +1,182 @@
+package com.blatant.latent.feature.record
+
+import android.content.pm.ActivityInfo
+import com.blatant.latent.record.ActiveSession
+import com.blatant.latent.record.POMODORO_FOCUS_SEC
+import com.blatant.latent.record.SessionMode
+
+/*
+ * Pure decisions behind the Record screen: orientation, dimming, the clock and
+ * the paused (15-minute resume window) state. No Compose and no views, so each
+ * rule is unit tested in RecordScreenLogicTest.
+ */
+
+/** Length of the one-time "Dimming in N seconds" countdown. */
+internal const val DIM_COUNTDOWN_SEC = 5
+
+/** A touch this recent during the dim countdown cancels the dim entirely. */
+internal const val DIM_CANCEL_TOUCH_MS = 400L
+
+/** How often the idle wait re-checks the last touch. */
+internal const val DIM_POLL_MS = 200L
+
+/** Clock width as a share of the screen's short side: recording, and dimmed. */
+internal const val CLOCK_ACTIVE_WIDTH = 0.27f
+internal const val CLOCK_DIMMED_WIDTH = 0.50f
+
+// ---- orientation -----------------------------------------------------------
+
+/**
+ * Snaps a raw OrientationEventListener reading (0..359) to the nearest quarter
+ * turn: 0/90/180/270 clockwise from natural.
+ */
+internal fun snapDeviceOrientation(degrees: Int): Int = when (degrees) {
+    in 45..134 -> 90
+    in 135..224 -> 180
+    in 225..314 -> 270
+    else -> 0
+}
+
+/**
+ * The app is portrait-locked everywhere except while a session is actively
+ * recording: idle, paused, review and edit never turn anything.
+ */
+internal fun isActivelyRecording(running: Boolean, resumeWindowActive: Boolean, reviewOpen: Boolean): Boolean =
+    running && !resumeWindowActive && !reviewOpen
+
+/** The orientation the UI follows: the sensor while actively recording, portrait otherwise. */
+internal fun uiOrientationFor(activelyRecording: Boolean, deviceOrientation: Int): Int =
+    if (activelyRecording) deviceOrientation else 0
+
+/**
+ * Upside down (180) is handled by turning the whole activity to reverse
+ * portrait, so glyphs are not counter-rotated in that pose.
+ */
+internal fun glyphOrientationFor(uiOrientation: Int): Int =
+    if (uiOrientation == 180) 0 else uiOrientation
+
+/** Record is locked to portrait, flipping to reverse portrait only when upside down. */
+internal fun requestedOrientationFor(uiOrientation: Int): Int =
+    if (uiOrientation == 180) {
+        ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+    } else {
+        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
+
+internal fun isSideways(uiOrientation: Int): Boolean = uiOrientation == 90 || uiOrientation == 270
+
+// ---- dimming ---------------------------------------------------------------
+
+/**
+ * One idle-to-dim cycle. Waits until nothing has touched the screen for
+ * [idleMs], then (only if [claimNotice] grants the one-time hint) counts down
+ * [countdownSec] seconds through [onCountdown]. Returns true when the screen
+ * should dim, false when a touch during the countdown cancelled it.
+ *
+ * Clock and sleeping are injected so the rules can be tested without time.
+ */
+internal suspend fun runDimCycle(
+    idleMs: Long,
+    lastTouchMs: () -> Long,
+    nowMs: () -> Long,
+    sleep: suspend (Long) -> Unit,
+    claimNotice: suspend () -> Boolean,
+    onCountdown: (Int?) -> Unit,
+    countdownSec: Int = DIM_COUNTDOWN_SEC,
+): Boolean {
+    // wait until you stop touching it
+    while (nowMs() - lastTouchMs() < idleMs) {
+        sleep(DIM_POLL_MS)
+    }
+    // The "Dimming in N seconds" notice is only shown when [claimNotice] grants
+    // it (once per recording session); otherwise the dim happens silently.
+    if (claimNotice()) {
+        for (i in countdownSec downTo 1) {
+            onCountdown(i)
+            sleep(1_000)
+            // a touch during the countdown cancels the dim entirely
+            if (nowMs() - lastTouchMs() < DIM_CANCEL_TOUCH_MS) {
+                onCountdown(null)
+                return false
+            }
+        }
+        onCountdown(null)
+    }
+    return true
+}
+
+/** Auto-dim only runs while the clock runs, the pref is on, the pane is closed and dimming is possible. */
+internal fun autoDimAllowed(running: Boolean, autoDim: Boolean, displayPaneOpen: Boolean, neverDims: Boolean): Boolean =
+    running && autoDim && !displayPaneOpen && !neverDims
+
+/**
+ * Alpha of a layer that is fully lit at [progress] 0 and lands on [dimmedAlpha]
+ * at [progress] 1.
+ */
+internal fun dimLayerAlpha(dimmedAlpha: Float, progress: Float): Float =
+    1f + (dimmedAlpha - 1f) * progress
+
+/** Alpha of the full-screen black layer that dims every non-clock pixel. */
+internal fun blackLayerAlpha(nonClockAlpha: Float, progress: Float): Float =
+    progress * (1f - nonClockAlpha).coerceIn(0f, 1f)
+
+/**
+ * The window backlight while a dim fades in or out: null (no override) at
+ * [progress] 0, otherwise linear from the phone's own [from] to [to].
+ */
+internal fun dimBacklight(from: Float, to: Float, progress: Float): Float? =
+    if (progress <= 0f) null else from + (to - from) * progress
+
+// ---- clock -----------------------------------------------------------------
+
+/** What the big clock reads, before and during a session. */
+internal fun clockSeconds(session: ActiveSession?, mode: SessionMode, timerSec: Long): Long =
+    session?.displaySec ?: when (mode) {
+        SessionMode.STOPWATCH -> 0L
+        SessionMode.TIMER -> timerSec
+        SessionMode.POMODORO -> POMODORO_FOCUS_SEC
+    }
+
+/** The caption under the clock: the pomodoro phase, or round 1 before a pomodoro starts. */
+internal fun clockCaption(session: ActiveSession?, mode: SessionMode): String? =
+    session?.phaseLabel
+        ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null
+
+/** Clock scale while recording: about [CLOCK_ACTIVE_WIDTH] of the short side, never shrinking. */
+internal fun clockActiveScale(running: Boolean, clockRefWidthPx: Float, shortSidePx: Float): Float =
+    if (running && clockRefWidthPx > 0f && shortSidePx > 0f) {
+        (CLOCK_ACTIVE_WIDTH * shortSidePx / clockRefWidthPx).coerceAtLeast(1f)
+    } else 1f
+
+/** Clock scale while dimmed: about [CLOCK_DIMMED_WIDTH] of the short side, never below [activeScale]. */
+internal fun clockDimScale(clockRefWidthPx: Float, shortSidePx: Float, activeScale: Float): Float =
+    if (clockRefWidthPx > 0f && shortSidePx > 0f) {
+        (CLOCK_DIMMED_WIDTH * shortSidePx / clockRefWidthPx).coerceAtLeast(activeScale)
+    } else activeScale
+
+// ---- paused / resume window ------------------------------------------------
+
+/**
+ * A paused session always lives in the 15-minute resume window, so leaving the
+ * app or a restored-after-kill session lands on the paused screen. True when the
+ * window still has to be opened for [session].
+ */
+internal fun needsResumeWindow(session: ActiveSession?, saving: Boolean, windowActive: Boolean): Boolean =
+    session != null && !session.running && session.pauseReason != null && !session.done &&
+        !saving && !windowActive
+
+/** The paused screen shows while the window is open, unless review covers it. */
+internal fun showPausedScreen(windowActive: Boolean, reviewOpen: Boolean): Boolean =
+    windowActive && !reviewOpen
+
+/** Review only exists inside an open window. */
+internal fun showReviewScreen(windowActive: Boolean, reviewOpen: Boolean): Boolean =
+    reviewOpen && windowActive
+
+/** Where the Locked In list hangs from: the paused screen's pill while the window is open. */
+internal fun liveListAnchorPx(windowActive: Boolean, pausedPillBottomPx: Float?, pillBottomPx: Float): Float =
+    if (windowActive) pausedPillBottomPx ?: pillBottomPx else pillBottomPx
+
+/** A ringing timer: a TIMER session that has reached its target. */
+internal fun timerDone(session: ActiveSession?): Boolean =
+    session?.let { it.done && it.mode == SessionMode.TIMER } == true

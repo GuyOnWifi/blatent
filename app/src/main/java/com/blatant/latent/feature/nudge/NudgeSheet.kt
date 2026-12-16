@@ -1,5 +1,6 @@
 package com.blatant.latent.feature.nudge
 
+import com.blatant.latent.core.ui.lerpColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -541,13 +542,6 @@ fun NudgeSheet(
 }
 
 private val QuickStarts = listOf("Lock in", "You've got this", "Let's go")
-
-private fun lerpColor(a: Color, b: Color, t: Float) = Color(
-    red = a.red + (b.red - a.red) * t,
-    green = a.green + (b.green - a.green) * t,
-    blue = a.blue + (b.blue - a.blue) * t,
-    alpha = 1f,
-)
 
 /** The sender's latest clip: poster up top, tag + duration + time range below. */
 @Composable

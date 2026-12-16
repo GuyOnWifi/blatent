@@ -98,10 +98,8 @@ import com.blatant.latent.data.FeedItem
 import com.blatant.latent.data.FeedState
 import com.blatant.latent.data.LiveNowState
 import com.blatant.latent.data.LiveNowUser
-import com.blatant.latent.data.NudgePrompt
 import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.SocialRepository
-import com.blatant.latent.data.choosePrompt
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.activity.ActivityItem
@@ -321,34 +319,6 @@ fun HomeScreen(nav: NavHostController) {
             },
         )
     }
-    }
-}
-
-private fun goRecord(nav: NavHostController) {
-    nav.navigate(Routes.RECORD) {
-        popUpTo(Routes.HOME) { saveState = true }
-        launchSingleTop = true
-        restoreState = true
-    }
-}
-
-/** The ask at the top of Home: a short question, where your week stands, and a way in. */
-@Composable
-private fun PromptCard(prompt: NudgePrompt, onLockIn: () -> Unit) {
-    LatentCard(Modifier.padding(horizontal = 16.dp).padding(bottom = 14.dp)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(prompt.headline), style = LatentTypography.serif.copy(fontSize = 24.sp, lineHeight = 30.sp), color = LatentColors.Paper)
-                Spacer(Modifier.height(4.dp))
-                Text(stringResource(prompt.body), style = LatentTypography.sans.copy(fontSize = 14.sp), color = LatentColors.Text2)
-            }
-            Spacer(Modifier.width(14.dp))
-            Button(
-                onClick = onLockIn,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = LatentColors.Accent, contentColor = LatentColors.OnAccent),
-            ) { Text("Lock in", style = LatentTypography.sansSemibold) }
-        }
     }
 }
 

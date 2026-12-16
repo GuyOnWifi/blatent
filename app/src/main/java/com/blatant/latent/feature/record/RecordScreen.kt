@@ -5,17 +5,12 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.Intent
 import android.net.Uri
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
-import android.view.OrientationEventListener
-import android.view.WindowManager
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.shrinkVertically
@@ -34,29 +29,16 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.ui.res.stringResource
-import com.blatant.latent.R
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,7 +49,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,28 +58,17 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.view.WindowInsetsControllerCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.draw.drawBehind
 import java.util.concurrent.atomic.AtomicLong
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -107,37 +77,26 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.blatant.latent.core.LatentColors
-import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.LiveNowState
 import com.blatant.latent.data.Prefs
 import com.blatant.latent.data.SocialRepository
-import com.blatant.latent.record.ActiveSession
 import com.blatant.latent.record.CameraRecorder
-import com.blatant.latent.record.POMODORO_FOCUS_SEC
 import com.blatant.latent.record.RecordController
 import com.blatant.latent.record.SessionManager
 import com.blatant.latent.record.SessionMode
 import com.blatant.latent.ui.Routes
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
-/** How long you can leave the screen untouched before the dim countdown starts. */
-private const val DIM_IDLE_MS = 4_000L
-private const val DIM_COUNTDOWN_SEC = 5
 /** Dimming fades in over this long instead of switching at once. */
 private const val DIM_FADE_MS = 1_800
 /** A wake fades the dim (and the clock group's move) back out over this long. */
 private const val WAKE_FADE_MS = 450
-/** Clock width as a share of the screen's short side: recording, and dimmed. */
-private const val CLOCK_ACTIVE_WIDTH = 0.27f
-private const val CLOCK_DIMMED_WIDTH = 0.50f
 // Dim brightness is computed from the two sliders: the panel runs at the
 // brighter of them and the other group's pixels are scaled down to match.
-
-/** How long the screen settles before CameraX is allowed to bind its buffers. */
-private const val PREVIEW_WARMUP_MS = 220L
+// Pure rules (orientation, dimming, clock, resume window) live in
+// RecordScreenLogic.kt; window/sensor effects in RecordScreenEffects.kt; the
+// screen's layers in RecordScreenSections.kt; the preview in RecordCameraPreview.kt.
 
 /**
  * The focus camera. A full-bleed selfie preview with the honest clock on top;
@@ -166,7 +125,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val clockStyleId by Prefs.clockStyle.collectAsStateWithLifecycle(initialValue = ClockStyle.Classic.id)
     val clockStyle = ClockStyle.fromId(clockStyleId)
     val blockedApps by Prefs.blockedApps.collectAsStateWithLifecycle(initialValue = emptySet())
-    val zoom by CameraRecorder.zoom.collectAsStateWithLifecycle()
     val liveNow by remember { SocialRepository.shared.liveNow() }.collectAsStateWithLifecycle(initialValue = LiveNowState())
 
     var mode by rememberSaveable { mutableStateOf(SessionMode.STOPWATCH) }
@@ -200,80 +158,24 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     var pausedPillBottomPx by remember { mutableStateOf<Float?>(null) }
     // Record is locked to portrait: the layout stays fixed to the device's
     // edges while the sensor-driven counter-rotation below turns glyphs upright.
-    val rootView = LocalView.current
     val hostActivity = context.findActivity()
-    val windowOwner = LocalLifecycleOwner.current
-    DisposableEffect(hostActivity) {
-        if (hostActivity == null) return@DisposableEffect onDispose { }
-        val previous = hostActivity.requestedOrientation
-        onDispose {
-            // Restore whatever the app used before Record (Home must be right
-            // way up again even with system auto-rotate off).
-            hostActivity.requestedOrientation = previous
-        }
-    }
-
-    // Record is full-screen in every orientation: the status and navigation bars
-    // step out of the way so the preview reaches every edge, come back on a
-    // transient swipe, re-hide on resume, and restore on leaving.
-    DisposableEffect(rootView, hostActivity, windowOwner) {
-        val window = hostActivity?.window
-        if (window == null) return@DisposableEffect onDispose { }
-        val controller = WindowCompat.getInsetsController(window, rootView)
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        fun hideBars() = controller.hide(WindowInsetsCompat.Type.systemBars())
-        hideBars()
-        // Coming back from another app (or a transient swipe) must not leave the
-        // status bar sitting on top of the frame again.
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) hideBars()
-        }
-        windowOwner.lifecycle.addObserver(observer)
-        onDispose {
-            windowOwner.lifecycle.removeObserver(observer)
-            controller.show(WindowInsetsCompat.Type.systemBars())
-        }
-    }
+    RestoreOrientationOnExitEffect(hostActivity)
+    ImmersiveSystemBarsEffect(hostActivity)
 
     // Physical orientation from the sensors (works with system auto-rotate off):
     // 0/90/180/270 clockwise from natural. Drives the in-place glyph rotation and
     // the camera's target rotation without touching the running session.
-    var deviceOrientation by remember { mutableIntStateOf(0) }
+    val deviceOrientationState = remember { mutableIntStateOf(0) }
+    val deviceOrientation by deviceOrientationState
     // The app is portrait-locked everywhere except while a session is actively
     // recording: idle, paused, review and edit never turn anything, icons
     // included. The raw sensor pose still feeds the clip's start orientation.
-    val activelyRecording = session?.running == true && !resumeWin.active && !reviewOpen
-    val uiOrientation = if (activelyRecording) deviceOrientation else 0
-    // Upside down (180) is handled by turning the whole activity to reverse
-    // portrait, so glyphs are not counter-rotated in that pose.
-    val glyphOrientation = if (uiOrientation == 180) 0 else uiOrientation
+    val activelyRecording = isActivelyRecording(session?.running == true, resumeWin.active, reviewOpen)
+    val uiOrientation = uiOrientationFor(activelyRecording, deviceOrientation)
+    val glyphOrientation = glyphOrientationFor(uiOrientation)
     val uprightRotation = rememberUprightRotation(glyphOrientation)
-    DisposableEffect(hostActivity, uiOrientation) {
-        if (hostActivity == null) return@DisposableEffect onDispose { }
-        hostActivity.requestedOrientation = if (uiOrientation == 180) {
-            ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        }
-        onDispose { }
-    }
-    DisposableEffect(context) {
-        val listener = object : OrientationEventListener(context) {
-            override fun onOrientationChanged(orientation: Int) {
-                if (orientation == OrientationEventListener.ORIENTATION_UNKNOWN) return
-                val snapped = when (orientation) {
-                    in 45..134 -> 90
-                    in 135..224 -> 180
-                    in 225..314 -> 270
-                    else -> 0
-                }
-                if (snapped != deviceOrientation) deviceOrientation = snapped
-            }
-        }
-        if (listener.canDetectOrientation()) listener.enable()
-        onDispose { listener.disable() }
-    }
+    LockActivityOrientationEffect(hostActivity, uiOrientation)
+    DeviceOrientationListenerEffect(deviceOrientationState)
     // Someone new going live brings the pill back, so the switch can never hide
     // live company for good.
     LaunchedEffect(liveNow.users.isNotEmpty()) {
@@ -447,34 +349,23 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     LaunchedEffect(running, autoDim, wakeTick, dimDelaySec, showDisplayPane, neverDims) {
         dimCountdown = null
         dimmed = false
-        if (!running || !autoDim || showDisplayPane || neverDims) return@LaunchedEffect
-        // wait until you stop touching it
-        while (System.currentTimeMillis() - lastTouch.get() < dimDelaySec * 1_000L) {
-            delay(200)
-        }
-        // The "Dimming in N seconds" notice is a one-time-ever hint per install;
-        // after it has been shown the dims happen silently with no countdown.
-        val noticeSession = session?.id
-        if (noticeSession != null && Prefs.claimDimNotice(noticeSession)) {
-            for (i in DIM_COUNTDOWN_SEC downTo 1) {
-                dimCountdown = i
-                delay(1_000)
-                // a touch during the countdown cancels the dim entirely
-                if (System.currentTimeMillis() - lastTouch.get() < 400) {
-                    dimCountdown = null
-                    return@LaunchedEffect
-                }
-            }
-            dimCountdown = null
-        }
-        dimmed = true
+        if (!autoDimAllowed(running, autoDim, showDisplayPane, neverDims)) return@LaunchedEffect
+        val dim = runDimCycle(
+            idleMs = dimDelaySec * 1_000L,
+            lastTouchMs = { lastTouch.get() },
+            nowMs = { System.currentTimeMillis() },
+            sleep = { delay(it) },
+            // The "Dimming in N seconds" notice shows once per recording session.
+            claimNotice = {
+                val noticeSession = session?.id
+                noticeSession != null && Prefs.claimDimNotice(noticeSession)
+            },
+            onCountdown = { dimCountdown = it },
+        )
+        if (dim) dimmed = true
     }
 
-    val view = LocalView.current
-    DisposableEffect(recording) {
-        view.keepScreenOn = recording
-        onDispose { view.keepScreenOn = false }
-    }
+    KeepScreenOnEffect(recording)
     // The phone's own brightness: dimming never raises anything above it.
     fun systemBrightness(): Float = runCatching {
         android.provider.Settings.System.getInt(
@@ -535,77 +426,11 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val dimFading by remember { derivedStateOf { dimProgress.value > 0f } }
     val dimShown = dimmed || previewing || dimFading
 
-    DisposableEffect(Unit) {
-        onDispose {
-            context.findActivity()?.window?.let { w ->
-                w.attributes = w.attributes.apply {
-                    screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                }
-            }
-        }
-    }
-    LaunchedEffect(previewing, dimLevels.panel, sysBrightness) {
-        val window = context.findActivity()?.window ?: return@LaunchedEffect
-        fun setBrightness(value: Float) {
-            window.attributes = window.attributes.apply { screenBrightness = value }
-        }
-        // True per-pixel dimming on OLED: the panel sits at max(video, clock)
-        // (clock rescaled very dim, never above the phone's own brightness),
-        // and the black layer + relative alphas below put every non-clock
-        // pixel at Video Brightness and the clock at Clock Brightness. The
-        // preview keeps the panel as it is so the pane stays readable.
-        // The backlight follows dimProgress both ways, so a wake brings it back
-        // up as smoothly as the black layer fades.
-        if (previewing) {
-            setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
-            return@LaunchedEffect
-        }
-        val from = sysBrightness
-        val to = dimLevels.panel
-        snapshotFlow { dimProgress.value }.collect { t ->
-            if (t <= 0f) setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
-            else setBrightness(from + (to - from) * t)
-        }
-    }
+    ResetBrightnessOnExitEffect()
+    DimBacklightEffect(previewing, dimLevels.panel, sysBrightness, dimProgress)
 
     // ---- timer alarm -------------------------------------------------------
-    // A TIMER session that has reached its target rings or buzzes until touched.
-    // "Vibrate" repeats the waveform, so it keeps buzzing rather than a single tap.
-    val timerDone = session?.let { it.done && it.mode == SessionMode.TIMER } == true
-    DisposableEffect(timerDone, alarmMode, alarmStopped) {
-        if (!timerDone || alarmStopped || alarmMode == "off") return@DisposableEffect onDispose { }
-        var tone: android.media.Ringtone? = null
-        if (alarmMode == "alarm") {
-            tone = runCatching {
-                android.media.RingtoneManager.getRingtone(
-                    context,
-                    android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM),
-                )
-            }.getOrNull()
-            // Alarm usage, so it rings even with the phone in Silent, and loops
-            // until you stop it.
-            runCatching {
-                tone?.audioAttributes = android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            }
-            if (android.os.Build.VERSION.SDK_INT >= 28) runCatching { tone?.isLooping = true }
-            runCatching { tone?.play() }
-        }
-        val vibrator = runCatching {
-            androidx.core.content.ContextCompat.getSystemService(context, android.os.Vibrator::class.java)
-        }.getOrNull()
-        runCatching {
-            vibrator?.vibrate(
-                android.os.VibrationEffect.createWaveform(longArrayOf(0, 800, 400), 0),
-            )
-        }
-        onDispose {
-            runCatching { tone?.stop() }
-            runCatching { vibrator?.cancel() }
-        }
-    }
+    TimerAlarmEffect(timerDone(session), alarmMode, alarmStopped)
 
     // ---- the screen --------------------------------------------------------
     Box(
@@ -636,144 +461,25 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         if (showCamera) CameraPreview(Modifier.fillMaxSize())
 
         // a whisper of shade at top and bottom so the clock and controls read on bright scenes
-        if (showCamera) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .background(
-                        androidx.compose.ui.graphics.Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.35f), Color.Transparent)
-                        )
-                    )
-            )
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .background(
-                        androidx.compose.ui.graphics.Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.35f))
-                        )
-                    )
-            )
-        }
+        if (showCamera) RecordEdgeShade()
 
-        // Dimming is per pixel. This full-screen black layer sits above ALL
-        // non-clock UI (icons, pill, ring, controls, popout, preview) and
-        // below the clock group (lifted to z 10 while dim shows), with alpha 1 - video/max. The panel runs at
-        // max(video, clock), so non-clock pixels come out at Video Brightness
-        // (pure #000 when 0) and the clock alone is scaled by clock/max to land
-        // at Clock Brightness.
-        if (dimShown) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .zIndex(9f)
-                    .graphicsLayer {
-                        alpha = dimProgress.value * (1f - dimNonClockAlpha).coerceIn(0f, 1f)
-                    }
-                    .background(Color.Black)
-            )
-        }
+        // Per-pixel dim: black layer above all non-clock UI, below the clock group.
+        if (dimShown) DimBlackLayer(progress = { dimProgress.value }, nonClockAlpha = dimNonClockAlpha)
 
-        // Top icon group. Portrait: vertical column at top-right. Sideways:
-        // laid out as a Row along the device's top edge with each glyph turned
-        // in place (no rotating the container, so nothing pivots off screen).
-        // Upside down is reverse portrait, so it uses the portrait layout.
-        val tuneIcon: @Composable () -> Unit = {
-            OverlayIcon(
-                NativeIcons.Sliders,
-                contentDescription = if (showDisplayPane) "Hide display settings" else "Display settings",
-                onClick = { showDisplayPane = !showDisplayPane },
-                enabled = !locked,
-                size = 22,
-                tint = if (showDisplayPane) LatentColors.Accent else LatentColors.Paper,
-                uprightRotation = uprightRotation,
-            )
-        }
-        val lockIcon: @Composable () -> Unit = {
-            OverlayIcon(
-                NativeIcons.Lock,
-                contentDescription = if (locked) "Unlock controls" else "Lock controls",
-                onClick = { locked = !locked },
-                size = 22,
-                tint = if (locked) LatentColors.Accent else LatentColors.Paper,
-                uprightRotation = uprightRotation,
-            )
-        }
-        val pencilIcon: @Composable () -> Unit = {
-            OverlayIcon(
-                NativeIcons.PencilLine,
-                contentDescription = "Edit session",
-                onClick = {
-                    Toast.makeText(
-                        context,
-                        "You can add notes and edit the clip after you finish.",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                },
-                enabled = !locked,
-                size = 22,
-                uprightRotation = uprightRotation,
-            )
-        }
-        val dotIcon: @Composable () -> Unit = {
-            RecordStatusDot(
-                pillVisible = showLockedIn,
-                modifier = Modifier.onGloballyPositioned {
-                    val p = it.positionInRoot()
-                    dotCenter = Offset(p.x + it.size.width / 2f, p.y + it.size.height / 2f)
-                },
-                onClick = { showLockedIn = !showLockedIn },
-                clickLabel = if (showLockedIn) "Hide friends locked in" else "Show friends locked in",
-                uprightRotation = uprightRotation,
-            )
-        }
-        // While the display pane is open only the single highlighted sliders
-        // toggle stays in the top group (it closes the pane when tapped).
-        val topIconsList: List<@Composable () -> Unit> =
-            if (showDisplayPane) listOf(tuneIcon)
-            else listOf(tuneIcon, lockIcon, pencilIcon, dotIcon)
         // The paused screen is laid out in device portrait (its X, countdown and
         // buttons do not move), so the icons keep the portrait column there too;
         // the sideways rows would land on its X (90) or its buttons (270).
-        val iconLayout = uiOrientation
-        when (iconLayout) {
-            90 -> Row(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .topSafePadding()
-                    .padding(start = 6.dp, top = 8.dp)
-                    .zIndex(if (showDisplayPane) 13f else 5f),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                topIconsList.forEach { it() }
-            }
-            270 -> Row(
-                // The user's visual top-left is the device's TopEnd; same corner
-                // and inset as the portrait column, glyphs turned upright.
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .topSafePadding()
-                    .padding(top = 6.dp, end = 8.dp)
-                    .zIndex(if (showDisplayPane) 13f else 5f),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                topIconsList.forEach { it() }
-            }
-            else -> Column(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .topSafePadding()
-                    .padding(top = 6.dp, end = 8.dp)
-                    .zIndex(if (showDisplayPane) 13f else 5f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                topIconsList.forEach { it() }
-            }
-        }
+        RecordTopIcons(
+            uiOrientation = uiOrientation,
+            showDisplayPane = showDisplayPane,
+            locked = locked,
+            showLockedIn = showLockedIn,
+            uprightRotation = uprightRotation,
+            onToggleDisplayPane = { showDisplayPane = !showDisplayPane },
+            onToggleLock = { locked = !locked },
+            onToggleLockedIn = { showLockedIn = !showLockedIn },
+            onDotCenter = { dotCenter = it },
+        )
 
         // Clock and pill are one group: the column turns as a unit so as the
         // user sees it the pill stays directly under the timer with the portrait
@@ -799,12 +505,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         val clockKey = "${clockStyle.id}:${clockText.length}"
         val clockRefW = (clockRefWidths[clockKey] ?: clockSize.width).toFloat()
         val shortSidePx = minOf(rootWidthPx, rootHeightPx).toFloat()
-        val activeScaleTarget = if (running && clockRefW > 0f && shortSidePx > 0f) {
-            (CLOCK_ACTIVE_WIDTH * shortSidePx / clockRefW).coerceAtLeast(1f)
-        } else 1f
-        val dimScaleTarget = if (clockRefW > 0f && shortSidePx > 0f) {
-            (CLOCK_DIMMED_WIDTH * shortSidePx / clockRefW).coerceAtLeast(activeScaleTarget)
-        } else activeScaleTarget
+        val activeScaleTarget = clockActiveScale(running, clockRefW, shortSidePx)
+        val dimScaleTarget = clockDimScale(clockRefW, shortSidePx, activeScaleTarget)
         val activeScale by animateFloatAsState(
             targetValue = activeScaleTarget,
             animationSpec = tween(500, easing = FastOutSlowInEasing),
@@ -820,8 +522,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // about its centre); the rest of the group moves down by this much.
         fun belowClockShift(): Float = (clockScale() - 1f) * clockSize.height / 2f
         // Brightness of the clock and pill: fully lit, fading to Clock Brightness.
-        fun clockLayerAlpha(): Float = 1f + (dimClockAlpha - 1f) * dimProgress.value
-        fun otherLayerAlpha(): Float = 1f + (dimNonClockAlpha - 1f) * dimProgress.value
+        fun clockLayerAlpha(): Float = dimLayerAlpha(dimClockAlpha, dimProgress.value)
+        fun otherLayerAlpha(): Float = dimLayerAlpha(dimNonClockAlpha, dimProgress.value)
         val groupLiftPx = with(LocalDensity.current) { 64.dp.toPx() }
         Column(
             Modifier
@@ -849,8 +551,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         ) {
             SessionClock(
                 text = clockText,
-                caption = session?.phaseLabel
-                    ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null,
+                caption = clockCaption(session, mode),
                 modifier = Modifier
                     .onSizeChanged {
                         clockSize = it
@@ -978,12 +679,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
-        // bottom: dim toast, zoom stops, controls. The row keeps its
-        // device-fixed position; each glyph/label turns upright on the physical
-        // screen instead of the row moving across the frame.
-        val front by CameraRecorder.front.collectAsStateWithLifecycle()
-        val lensLabel = stringResource(if (front) R.string.record_flip_front else R.string.record_flip_back)
-
         val finishOrStart: () -> Unit = {
             if (recording) {
                 RecordController.finish(context)
@@ -997,231 +692,58 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             }
         }
 
-        // Locking in fades the drafts (library) and camera on/off buttons out;
-        // they fade back when the session ends. They keep their slots, so the
-        // record button and its neighbours never shift.
-        val idleAlpha by animateFloatAsState(
-            targetValue = if (recording) 0f else 1f,
-            animationSpec = tween(280, easing = FastOutSlowInEasing),
-            label = "idleControlsAlpha",
+        // bottom: zoom stops and controls
+        RecordBottomControls(
+            recording = recording,
+            running = running,
+            saving = saving,
+            locked = locked,
+            showCamera = showCamera,
+            cameraOn = cameraOn,
+            clockMode = session?.mode ?: mode,
+            bottomInset = bottomInset,
+            uprightRotation = uprightRotation,
+            onControlsTop = { controlsTopPx = it },
+            onLibrary = { nav.navigate(Routes.PROFILE) { launchSingleTop = true } },
+            onPause = { RecordController.finish(context) },
+            onClockMode = { showModeSheet = true },
+            onToggleCamera = { toggleCamera() },
+            onRecord = finishOrStart,
         )
-        val libraryControl: @Composable () -> Unit = {
-            Box(Modifier.graphicsLayer { alpha = idleAlpha }) {
-                OverlayIcon(
-                    icon = NativeIcons.Drafts,
-                    contentDescription = "Session library",
-                    // Guarded instead of disabled so the glyph fades, not greys.
-                    onClick = { if (!recording) nav.navigate(Routes.PROFILE) { launchSingleTop = true } },
-                    enabled = !locked,
-                    uprightRotation = uprightRotation,
-                )
-            }
-        }
-        val clockControl: @Composable () -> Unit = {
-            // While a session runs, the timer control is Pause: the clock model
-            // has always supported it, but nothing in the UI ever called it, so
-            // "pause" simply did not exist for the user.
-            if (recording) {
-                OverlayIcon(
-                    icon = NativeIcons.Pause,
-                    contentDescription = "Pause the clock",
-                    // Pause opens the same 15-minute paused/resume screen as stop.
-                    onClick = { RecordController.finish(context) },
-                    enabled = running && !locked,
-                    uprightRotation = uprightRotation,
-                )
-            } else {
-                OverlayIcon(
-                    icon = modeIcon(session?.mode ?: mode),
-                    contentDescription = "Clock mode",
-                    onClick = { showModeSheet = true },
-                    enabled = !locked,
-                    uprightRotation = uprightRotation,
-                )
-            }
-        }
-        val flipControl: @Composable () -> Unit = {
-            OverlayIcon(
-                icon = NativeIcons.FlipCamera,
-                contentDescription = "Switch camera, ${lensLabel.lowercase()} camera",
-                onClick = { CameraRecorder.flipLens() },
-                enabled = showCamera && !locked,
-                uprightRotation = uprightRotation,
-            )
-        }
-        val cameraControl: @Composable () -> Unit = {
-            // Fades out once a session is recording, like native.
-            Box(Modifier.graphicsLayer { alpha = idleAlpha }) {
-                OverlayIcon(
-                    icon = if (cameraOn) NativeIcons.Videocam else NativeIcons.VideocamOff,
-                    contentDescription = if (cameraOn) "Turn camera off" else "Turn camera on",
-                    onClick = { if (!recording) toggleCamera() },
-                    enabled = !locked,
-                    tint = if (cameraOn) LatentColors.Accent else LatentColors.Paper,
-                    uprightRotation = uprightRotation,
-                )
-            }
-        }
 
-        Column(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .onGloballyPositioned { controlsTopPx = it.positionInRoot().y }
-                .fillMaxWidth()
-                .padding(bottom = bottomInset + 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            AnimatedVisibility(
-                visible = running && !showCamera,
-                enter = fadeIn(),
-                exit = fadeOut(),
-            ) {
-                CameraOffPill(
-                    modifier = Modifier
-                        .padding(bottom = 14.dp)
-                        .uprightCounterRotation(uprightRotation),
-                )
-            }
-            if (showCamera) {
-                ZoomPill(
-                    ratio = zoom.ratio,
-                    minRatio = zoom.minRatio,
-                    maxRatio = zoom.maxRatio,
-                    onPick = { CameraRecorder.setZoom(it) },
-                    modifier = Modifier.padding(bottom = 12.dp),
-                    uprightRotation = uprightRotation,
-                )
-            }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Left pair: library, then clock mode (or Pause while recording).
-                Row(
-                    Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    libraryControl()
-                    clockControl()
-                }
-                RecordButton(
-                    recording = recording,
-                    enabled = !saving && !locked,
-                    onClick = finishOrStart,
-                    modifier = Modifier.uprightCounterRotation(uprightRotation),
-                )
-                // Right pair: lens flip first, then the camera toggle.
-                Row(
-                    Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    flipControl()
-                    cameraControl()
-                }
-            }
-        }
-
-        // While the Locked In list is open the rest of the screen (preview,
-        // clock, controls, icons) dims a little; the pill keeps its spot and its
-        // light through a cutout. A tap on the shade closes the list.
+        // While the Locked In list is open the rest of the screen dims a little;
+        // the pill keeps its spot and its light through a cutout.
         val listOpen = showLiveList && liveNow.users.isNotEmpty()
-        val listScrim by animateFloatAsState(
-            targetValue = if (listOpen) 1f else 0f,
-            animationSpec = tween(200),
-            label = "lockedListScrim",
+        LiveListScrim(
+            listOpen = listOpen,
+            hole = if (resumeWin.active) null else pillBounds,
+            onDismiss = { showLiveList = false },
         )
-        if (listScrim > 0f) {
-            val hole = if (resumeWin.active) null else pillBounds
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .zIndex(5.5f)
-                    .drawBehind {
-                        val shade = Color.Black.copy(alpha = 0.38f * listScrim)
-                        if (hole == null) {
-                            drawRect(shade)
-                        } else {
-                            val r = hole.height / 2f
-                            val cut = androidx.compose.ui.graphics.Path().apply {
-                                addRoundRect(
-                                    androidx.compose.ui.geometry.RoundRect(
-                                        hole,
-                                        androidx.compose.ui.geometry.CornerRadius(r, r),
-                                    )
-                                )
-                            }
-                            clipPath(cut, clipOp = androidx.compose.ui.graphics.ClipOp.Difference) {
-                                drawRect(shade)
-                            }
-                        }
-                    }
-                    .then(
-                        if (listOpen) Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { showLiveList = false } else Modifier
-                    ),
-            )
-        }
 
-        // The Locked In list, dropped from its pill and over the preview. It
-        // grows with its rows, may cover the record controls, and stops above
-        // the nav pill; past that only the rows scroll.
+        // The Locked In list, dropped from its pill and over the preview.
         if (listOpen) {
-            val density = LocalDensity.current
-            val gap = with(density) { 4.dp.roundToPx() }
-            val anchorPx = if (resumeWin.active) pausedPillBottomPx ?: pillBottomPx else pillBottomPx
-            val sideways = uiOrientation == 90 || uiOrientation == 270
-            val maxListHeight = with(density) {
-                val room = (rootHeightPx - anchorPx - gap).toDp() - bottomInset - 12.dp
-                val fit = room.coerceAtLeast(120.dp)
-                // Turned sideways the card is counter-rotated, so its height runs
-                // along the short screen edge; keep the old compact cap there.
-                if (sideways) fit.coerceAtMost(260.dp) else fit
-            }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .zIndex(6f)
-                    .offset { IntOffset(0, anchorPx.roundToInt() + gap) },
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                LockedInPopout(
-                    users = liveNow.users,
-                    maxHeight = maxListHeight,
-                    modifier = Modifier.uprightCounterRotation(uprightRotation),
-                    onSettings = {
-                        showLiveList = false
-                        nav.navigate(Routes.SETTINGS)
-                    },
-                    onHide = {
-                        // Hide does both, like the iPhone: dismiss the list and
-                        // fold the pill into the upper-right control.
-                        showLiveList = false
-                        showLockedIn = false
-                    },
-                )
-            }
+            LiveListPopout(
+                users = liveNow.users,
+                anchorPx = liveListAnchorPx(resumeWin.active, pausedPillBottomPx, pillBottomPx),
+                rootHeightPx = rootHeightPx,
+                bottomInset = bottomInset,
+                uiOrientation = uiOrientation,
+                uprightRotation = uprightRotation,
+                onSettings = {
+                    showLiveList = false
+                    nav.navigate(Routes.SETTINGS)
+                },
+                onHide = {
+                    // Hide does both, like the iPhone: dismiss the list and
+                    // fold the pill into the upper-right control.
+                    showLiveList = false
+                    showLockedIn = false
+                },
+            )
         }
 
         // dimmed: one tap anywhere wakes the screen (and does nothing else)
-        if (dimmed) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    // Above everything (icons 5, popout 6, black layer 9, clock group 10):
-                    // a tap in the dark must only wake, never hit an unseen control.
-                    .zIndex(11f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { wake() },
-            )
-        }
+        if (dimmed) DimWakeCatcher(onWake = { wake() })
 
         // Paused / stopped session (15-minute window): the recorded timelapse
         // plays full screen with the countdown, top icons, resume record button,
@@ -1229,7 +751,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // Not composed under the review screen: two video SurfaceViews stacked
         // behind the window have no reliable order, so review could show the
         // paused clip instead of its own.
-        if (resumeWin.active && !reviewOpen) {
+        if (showPausedScreen(resumeWin.active, reviewOpen)) {
             PausedRecordingScreen(
                 clipPath = resumeWin.clipPath,
                 clipVersion = resumeWin.clipVersion,
@@ -1244,7 +766,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 modifier = Modifier.zIndex(3f),
             )
         }
-        if (reviewOpen && resumeWin.active) {
+        if (showReviewScreen(resumeWin.active, reviewOpen)) {
             ReviewScreen(
                 clipPath = resumeWin.clipPath,
                 clipVersion = resumeWin.clipVersion,
@@ -1270,36 +792,12 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // A paused session always lives in the resume window, so leaving the app
         // or a restored-after-kill session lands on PausedRecordingScreen.
         val s = session
-        val needsWindow = s != null && !s.running && s.pauseReason != null && !s.done &&
-            !saving && !resumeWin.active
+        val needsWindow = needsResumeWindow(s, saving, resumeWin.active)
         LaunchedEffect(needsWindow, s?.id) {
             if (needsWindow) RecordController.ensureResumeWindow(context)
         }
 
-        if (saving) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    // Over the top icons (5) and the popout (6): nothing to tap
-                    // while the session is being written.
-                    .zIndex(7f)
-                    .background(LatentColors.Ink.copy(alpha = 0.8f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {},
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    modifier = Modifier.uprightCounterRotation(uprightRotation),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    CircularProgressIndicator(color = LatentColors.Accent, strokeWidth = 2.dp)
-                    Spacer(Modifier.height(14.dp))
-                    Text("Saving your session", style = LatentTypography.serif.copy(fontSize = 22.sp))
-                }
-            }
-        }
+        if (saving) SavingOverlay(uprightRotation)
 
         // The display panel is a compact card under the sliders icon, above the
         // clock; it takes the screen's taps while open (outside the card closes
@@ -1384,84 +882,4 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         )
     }
 
-}
-
-/** A mutable holder that never takes part in snapshot observation. */
-private class Ref<T>(var value: T)
-
-/** What the big clock reads, before and during a session. */
-private fun clockSeconds(session: ActiveSession?, mode: SessionMode, timerSec: Long): Long =
-    session?.displaySec ?: when (mode) {
-        SessionMode.STOPWATCH -> 0L
-        SessionMode.TIMER -> timerSec
-        SessionMode.POMODORO -> POMODORO_FOCUS_SEC
-    }
-
-private fun modeIcon(mode: SessionMode) = when (mode) {
-    SessionMode.STOPWATCH -> NativeIcons.Stopwatch
-    SessionMode.TIMER -> NativeIcons.Hourglass
-    SessionMode.POMODORO -> NativeIcons.Clock
-}
-
-/**
- * The live camera. CameraX itself lives in [CameraRecorder] so recording can
- * outlive this view; here we only lend it a surface while we're on screen.
- *
- * Binding is deferred by [PREVIEW_WARMUP_MS] after the screen's first frame.
- * CameraX allocates and starts filling buffers on bind, and doing that in the
- * same beat as the nav transition is what froze entering Record for ~370ms:
- * PerformTraversals stayed at 0.02ms while RenderThread waited 6-66ms on
- * SwapBuffers and 33ms on DequeueBuffer. The ink background and the controls
- * paint immediately; the preview fills in a moment later.
- */
-@Composable
-private fun CameraPreview(modifier: Modifier = Modifier) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    // Plain holder, not snapshot state: touched only from the lifecycle callback.
-    val pending = remember { Ref<Job?>(null) }
-    val previewView = remember {
-        PreviewView(context).apply {
-            // The phone is the frame: fill the screen, cropping the overflow like
-            // the iPhone does, instead of FIT_CENTER's letterbox. Aspect ratio is
-            // preserved (no stretch) and the lens stays at its 1.0x zoom.
-            scaleType = PreviewView.ScaleType.FILL_CENTER
-            // SurfaceView, not TextureView: the camera's buffers go straight to
-            // the compositor instead of through HWUI every frame. On the entry
-            // transition the TextureView path was the one stalling RenderThread
-            // on SyncStart/SwapBuffers for 20-70ms per frame.
-            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
-        }
-    }
-    DisposableEffect(lifecycle, previewView) {
-        val surface = previewView.surfaceProvider
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> {
-                    pending.value?.cancel()
-                    pending.value = scope.launch {
-                        // one laid-out frame first, then a short settle
-                        withFrameNanos { }
-                        delay(PREVIEW_WARMUP_MS)
-                        CameraRecorder.attachPreview(surface)
-                    }
-                }
-                Lifecycle.Event.ON_STOP -> {
-                    pending.value?.cancel()
-                    pending.value = null
-                    CameraRecorder.detachPreview(surface)
-                }
-                else -> Unit
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose {
-            pending.value?.cancel()
-            pending.value = null
-            lifecycle.removeObserver(observer)
-            CameraRecorder.detachPreview(surface)
-        }
-    }
-    AndroidView(factory = { previewView }, modifier = modifier)
 }

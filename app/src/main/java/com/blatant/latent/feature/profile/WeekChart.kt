@@ -1,5 +1,18 @@
 package com.blatant.latent.feature.profile
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +41,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -129,30 +144,146 @@ private val WeekLetters = listOf("S", "M", "T", "W", "T", "F", "S")
 private val ChartHeight = 150.dp
 private val AxisLabelWidth = 38.dp
 
+/** Identifies one page of the stats stepper: the scope plus the first day it covers. */
+internal data class StatsPageKey(val period: StatsPeriod, val startEpochDay: Long)
+
+/**
+ * Which way the card travels from [from] to [to]: +1 newer (slides in from the
+ * right), -1 older (from the left), 0 same page. Cycling the scope pill always
+ * reads as moving forward.
+ */
+internal fun statsDirection(from: StatsPageKey, to: StatsPageKey): Int = when {
+    from == to -> 0
+    from.period != to.period -> 1
+    to.startEpochDay > from.startEpochDay -> 1
+    else -> -1
+}
+
+/**
+ * The oldest day the stats stepper may reach: the account's created_at, or an
+ * older session if one exists (imported/credited history), never after today.
+ * With neither known it stays on today rather than letting the arrow wander.
+ */
+internal fun statsFloorDay(
+    createdAtSec: Long?,
+    oldestSessionSec: Long?,
+    today: LocalDate,
+    zone: ZoneId = ZoneId.systemDefault(),
+): LocalDate {
+    fun day(sec: Long) = Instant.ofEpochSecond(sec).atZone(zone).toLocalDate()
+    val oldest = listOfNotNull(createdAtSec?.let(::day), oldestSessionSec?.let(::day)).minOrNull()
+    return if (oldest == null || oldest.isAfter(today)) today else oldest
+}
+
+/** True while a step back stays on or after the page containing [floor]. */
+internal fun canStepBack(
+    period: StatsPeriod,
+    selectedWeekStart: LocalDate,
+    selectedMonth: YearMonth,
+    floor: LocalDate,
+    floorWeekStart: LocalDate,
+): Boolean = when (period) {
+    StatsPeriod.Week -> selectedWeekStart.isAfter(floorWeekStart)
+    StatsPeriod.Month -> selectedMonth.isAfter(YearMonth.from(floor))
+    StatsPeriod.AllTime -> false
+}
+
+/** Everything one page of the stats card draws, so an outgoing page keeps its own data while it slides away. */
+internal data class StatsPage(
+    val key: StatsPageKey,
+    val pillLabel: String,
+    val totals: StatsTotals,
+    val weekChart: WeekChartData?,
+    val month: YearMonth?,
+    val heatByDay: Map<Int, Long>,
+    val dayDetails: Map<Int, CalendarDayDetail>?,
+    val tagSplitsByDay: Map<Int, List<Pair<String, Long>>>,
+)
+
+private const val PageSlideMs = 300
+private val PageEasing = FastOutSlowInEasing
+
+/** The card's height follows the incoming page instead of snapping. */
+private fun pageSize(clip: Boolean) =
+    SizeTransform(clip = clip) { _, _ -> tween<androidx.compose.ui.unit.IntSize>(PageSlideMs, easing = PageEasing) }
+
+/** Horizontal slide in the direction of travel with a short crossfade. */
+private fun pageTransform(dir: Int, clip: Boolean = true): ContentTransform {
+    if (dir == 0) {
+        return ContentTransform(fadeIn(tween(180)), fadeOut(tween(120)), sizeTransform = pageSize(clip))
+    }
+    val enter = slideInHorizontally(tween(PageSlideMs, easing = PageEasing)) { w -> dir * w / 3 } +
+        fadeIn(tween(200, delayMillis = 60))
+    val exit = slideOutHorizontally(tween(PageSlideMs, easing = PageEasing)) { w -> -dir * w / 3 } +
+        fadeOut(tween(140))
+    return ContentTransform(enter, exit, sizeTransform = pageSize(clip))
+}
+
+/** Vertical roll for numbers: newer rolls up from below, older drops in from above. */
+private fun rollTransform(dir: Int): ContentTransform {
+    if (dir == 0) {
+        return ContentTransform(fadeIn(tween(180)), fadeOut(tween(120)), sizeTransform = pageSize(false))
+    }
+    val enter = slideInVertically(tween(260, easing = PageEasing)) { h -> dir * h / 2 } +
+        fadeIn(tween(200, delayMillis = 40))
+    val exit = slideOutVertically(tween(260, easing = PageEasing)) { h -> -dir * h / 2 } +
+        fadeOut(tween(140))
+    return ContentTransform(enter, exit, sizeTransform = pageSize(false))
+}
+
+private data class Paged<T>(val key: StatsPageKey, val value: T)
+
+/**
+ * Content that changes with the stats page. A new target mid-flight retargets
+ * the running transition instead of queueing behind it. [contentKey] decides
+ * when something visibly changed (by default, the page itself).
+ */
+@Composable
+internal fun <T> PagedContent(
+    key: StatsPageKey,
+    value: T,
+    modifier: Modifier = Modifier,
+    roll: Boolean = false,
+    clip: Boolean = true,
+    contentAlignment: Alignment = Alignment.TopStart,
+    label: String = "paged",
+    contentKey: (StatsPageKey, T) -> Any? = { k, _ -> k },
+    content: @Composable (T) -> Unit,
+) {
+    AnimatedContent(
+        targetState = Paged(key, value),
+        modifier = modifier,
+        contentAlignment = contentAlignment,
+        label = label,
+        contentKey = { contentKey(it.key, it.value) },
+        transitionSpec = {
+            val dir = statsDirection(initialState.key, targetState.key)
+            if (roll) rollTransform(dir) else pageTransform(dir, clip)
+        },
+    ) { paged -> content(paged.value) }
+}
+
 /**
  * The single profile stats card: period pill + arrows, TOTAL TIME / DAILY AVERAGE
  * / SESSION AVERAGE with the inline duration delta, then the selected period's
  * chart (stacked tag bars, month heatmap, or all-time contribution grid).
+ * The arrows and card frame stay put; the page inside slides in the direction
+ * of travel and the card's height follows.
  */
 @Composable
 internal fun ProfileStatsCard(
-    period: StatsPeriod,
-    pillLabel: String,
-    totals: StatsTotals,
-    weekChart: WeekChartData?,
-    month: YearMonth?,
-    heatByDay: Map<Int, Long>,
-    dayDetails: Map<Int, CalendarDayDetail>?,
+    page: StatsPage,
     firstLogDay: LocalDate?,
     allSessions: List<Session>,
+    canGoPrevious: Boolean,
     canGoNext: Boolean,
     onCyclePeriod: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
     tagStyles: com.blatant.latent.data.TagStyles = com.blatant.latent.data.TagStyles.Empty,
-    tagSplitsByDay: Map<Int, List<Pair<String, Long>>> = emptyMap(),
 ) {
+    val period = page.key.period
     val prevLabel = when (period) {
         StatsPeriod.Week -> "Previous week"
         StatsPeriod.Month -> "Previous month"
@@ -163,8 +294,17 @@ internal fun ProfileStatsCard(
         StatsPeriod.Month -> "Next month"
         StatsPeriod.AllTime -> "Next period"
     }
-    val previousEnabled = period != StatsPeriod.AllTime
+    val previousEnabled = period != StatsPeriod.AllTime && canGoPrevious
     val nextEnabled = period != StatsPeriod.AllTime && canGoNext
+    val prevTint by animateColorAsState(
+        if (previousEnabled) LatentColors.Text3 else LatentColors.Text3.copy(alpha = 0.25f),
+        tween(180), label = "prevTint",
+    )
+    val nextTint by animateColorAsState(
+        if (nextEnabled) LatentColors.Text3 else LatentColors.Text3.copy(alpha = 0.25f),
+        tween(180), label = "nextTint",
+    )
+    val key = page.key
 
     Column(
         modifier
@@ -176,11 +316,7 @@ internal fun ProfileStatsCard(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onPrevious, enabled = previousEnabled) {
-                Icon(
-                    Icons.Rounded.ChevronLeft,
-                    prevLabel,
-                    tint = if (previousEnabled) LatentColors.Text3 else LatentColors.Text3.copy(alpha = 0.25f),
-                )
+                Icon(Icons.Rounded.ChevronLeft, prevLabel, tint = prevTint)
             }
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 Row(
@@ -192,27 +328,31 @@ internal fun ProfileStatsCard(
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        pillLabel,
-                        style = LatentTypography.sansSemibold.copy(fontSize = 14.sp),
-                        color = LatentColors.Paper,
-                        maxLines = 1,
-                    )
+                    PagedContent(
+                        key, page.pillLabel,
+                        contentAlignment = Alignment.Center,
+                        label = "pill",
+                        contentKey = { _, text -> text },
+                    ) { text ->
+                        Text(
+                            text,
+                            style = LatentTypography.sansSemibold.copy(fontSize = 14.sp),
+                            color = LatentColors.Paper,
+                            maxLines = 1,
+                        )
+                    }
                     Spacer(Modifier.width(6.dp))
                     Icon(Icons.Rounded.Sync, null, Modifier.size(13.dp), tint = LatentColors.Text2)
                 }
             }
             IconButton(onClick = onNext, enabled = nextEnabled) {
-                Icon(
-                    Icons.Rounded.ChevronRight,
-                    nextLabel,
-                    tint = if (nextEnabled) LatentColors.Text3 else LatentColors.Text3.copy(alpha = 0.25f),
-                )
+                Icon(Icons.Rounded.ChevronRight, nextLabel, tint = nextTint)
             }
         }
 
         Spacer(Modifier.height(4.dp))
 
+        val totals = page.totals
         Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(
@@ -222,17 +362,21 @@ internal fun ProfileStatsCard(
                     maxLines = 1,
                 )
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    formatSpan(totals.totalSec),
-                    style = LatentTypography.serif.copy(fontSize = 36.sp, lineHeight = 40.sp),
-                    color = LatentColors.Paper,
-                    maxLines = 1,
-                )
+                RollingSpan(key, totals.totalSec, 36.sp, 40.sp, "total")
                 val delta = totals.deltaSec
                 val comparison = totals.comparison
-                if (delta != null && comparison != null) {
-                    Spacer(Modifier.height(6.dp))
-                    DeltaLine(delta, comparison)
+                PagedContent(
+                    key, if (delta != null && comparison != null) delta to comparison else null,
+                    roll = true,
+                    label = "delta",
+                    contentKey = { _, v -> v },
+                ) { v ->
+                    if (v != null) {
+                        Column {
+                            Spacer(Modifier.height(6.dp))
+                            DeltaLine(v.first, v.second)
+                        }
+                    }
                 }
             }
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
@@ -243,12 +387,7 @@ internal fun ProfileStatsCard(
                     maxLines = 1,
                 )
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    formatSpan(totals.dailyAvgSec),
-                    style = LatentTypography.serif.copy(fontSize = 25.sp, lineHeight = 29.sp),
-                    color = LatentColors.Paper,
-                    maxLines = 1,
-                )
+                RollingSpan(key, totals.dailyAvgSec, 25.sp, 29.sp, "daily")
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "SESSION AVERAGE",
@@ -257,43 +396,67 @@ internal fun ProfileStatsCard(
                     maxLines = 1,
                 )
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    formatSpan(totals.sessionAvgSec),
-                    style = LatentTypography.serif.copy(fontSize = 25.sp, lineHeight = 29.sp),
-                    color = LatentColors.Paper,
-                    maxLines = 1,
-                )
+                RollingSpan(key, totals.sessionAvgSec, 25.sp, 29.sp, "session")
             }
         }
 
-        when (period) {
-            StatsPeriod.Week -> {
-                Spacer(Modifier.height(18.dp))
-                weekChart?.let { WeekBarChart(it) }
-            }
-            StatsPeriod.Month -> {
-                Spacer(Modifier.height(10.dp))
-                month?.let { m ->
-                    MonthCalendarBody(
-                        month = m,
-                        secondsByDay = heatByDay,
-                        levelOf = StatsRepository::heatLevel,
-                        legend = PersonalHeat,
-                        firstLogDay = firstLogDay,
-                        dayDetails = dayDetails,
-                        modifier = Modifier.fillMaxWidth(),
-                        tagStyles = tagStyles,
-                        tagSplitsByDay = tagSplitsByDay,
-                    )
+        PagedContent(key, page, Modifier.fillMaxWidth(), label = "chart") { p ->
+            Column(Modifier.fillMaxWidth()) {
+                when (p.key.period) {
+                    StatsPeriod.Week -> {
+                        Spacer(Modifier.height(18.dp))
+                        p.weekChart?.let { WeekBarChart(it) }
+                    }
+                    StatsPeriod.Month -> {
+                        Spacer(Modifier.height(10.dp))
+                        p.month?.let { m ->
+                            MonthCalendarBody(
+                                month = m,
+                                secondsByDay = p.heatByDay,
+                                levelOf = StatsRepository::heatLevel,
+                                legend = PersonalHeat,
+                                firstLogDay = firstLogDay,
+                                dayDetails = p.dayDetails,
+                                modifier = Modifier.fillMaxWidth(),
+                                tagStyles = tagStyles,
+                                tagSplitsByDay = p.tagSplitsByDay,
+                            )
+                        }
+                    }
+                    StatsPeriod.AllTime -> {
+                        Spacer(Modifier.height(14.dp))
+                        AllTimeContributionGrid(allSessions, Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(10.dp))
+                        HeatLegend(PersonalHeat, 4, Modifier.align(Alignment.End))
+                    }
                 }
             }
-            StatsPeriod.AllTime -> {
-                Spacer(Modifier.height(14.dp))
-                AllTimeContributionGrid(allSessions, Modifier.fillMaxWidth())
-                Spacer(Modifier.height(10.dp))
-                HeatLegend(PersonalHeat, 4, Modifier.align(Alignment.End))
-            }
         }
+    }
+}
+
+/** A duration figure that rolls to its new value in the direction of travel. */
+@Composable
+private fun RollingSpan(
+    key: StatsPageKey,
+    seconds: Long,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    lineHeight: androidx.compose.ui.unit.TextUnit,
+    label: String,
+) {
+    PagedContent(
+        key, formatSpan(seconds),
+        roll = true,
+        clip = false,
+        label = label,
+        contentKey = { _, text -> text },
+    ) { text ->
+        Text(
+            text,
+            style = LatentTypography.serif.copy(fontSize = fontSize, lineHeight = lineHeight),
+            color = LatentColors.Paper,
+            maxLines = 1,
+        )
     }
 }
 
@@ -328,6 +491,9 @@ private fun DeltaLine(deltaSec: Long, comparison: String) {
 @Composable
 private fun WeekBarChart(data: WeekChartData) {
     val tagStyles = LocalTagStyles.current
+    // Each page's bars rise from the baseline as it slides in.
+    val grow = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { grow.animateTo(1f, tween(420, easing = FastOutSlowInEasing)) }
     val maxValue = maxOf(data.maxDaySec, data.avgSec, 1L)
     val maxHours = maxValue / 3600.0
     val stepH = when {
@@ -349,6 +515,7 @@ private fun WeekBarChart(data: WeekChartData) {
                 Canvas(Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
+                    val g = grow.value
                     val slotW = w / 7f
                     val barW = slotW * 0.56f
                     val corner = 4.dp.toPx()
@@ -374,8 +541,8 @@ private fun WeekBarChart(data: WeekChartData) {
                             val x = dayIndex * slotW + (slotW - barW) / 2f
                             var cursor = h
                             segments.forEachIndexed { segIndex, seg ->
-                                if (segIndex > 0) cursor -= gapPx
-                                val rawH = (seg.seconds.toFloat() / axisTopSec) * h
+                                if (segIndex > 0) cursor -= gapPx * g
+                                val rawH = (seg.seconds.toFloat() / axisTopSec) * h * g
                                 val segH = rawH.coerceAtMost(cursor.coerceAtLeast(0f))
                                 if (segH > 0f) {
                                     val top = cursor - segH
@@ -395,9 +562,9 @@ private fun WeekBarChart(data: WeekChartData) {
                     }
 
                     if (data.avgSec > 0L) {
-                        val y = h * (1f - (data.avgSec.toFloat() / axisTopSec).coerceIn(0f, 1f))
+                        val y = h * (1f - (data.avgSec.toFloat() / axisTopSec).coerceIn(0f, 1f) * g)
                         drawLine(
-                            color = LatentColors.Text2,
+                            color = LatentColors.Text2.copy(alpha = g),
                             start = Offset(0f, y),
                             end = Offset(w, y),
                             strokeWidth = 1.25.dp.toPx(),
@@ -460,6 +627,7 @@ internal fun TagDonutCard(
     totalSec: Long,
     periodLabel: String,
     modifier: Modifier = Modifier,
+    pageKey: StatsPageKey? = null,
 ) {
     Column(
         modifier
@@ -469,8 +637,26 @@ internal fun TagDonutCard(
             .border(1.dp, LatentColors.Border, RoundedCornerShape(24.dp))
             .padding(horizontal = 16.dp, vertical = 16.dp),
     ) {
+        val key = pageKey ?: StatsPageKey(StatsPeriod.AllTime, 0L)
+        PagedContent(
+            key, DonutPage(slices, totalSec, periodLabel),
+            Modifier.fillMaxWidth(),
+            label = "donut",
+        ) { page -> DonutPageBody(page) }
+    }
+}
+
+private data class DonutPage(val slices: List<TagSlice>, val totalSec: Long, val periodLabel: String)
+
+@Composable
+private fun DonutPageBody(page: DonutPage) {
+    val slices = page.slices
+    val totalSec = page.totalSec
+    val sweepIn = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { sweepIn.animateTo(1f, tween(480, easing = FastOutSlowInEasing)) }
+    Column(Modifier.fillMaxWidth()) {
         Text(
-            "TIME BY TAG · ${periodLabel.uppercase(Locale.getDefault())}",
+            "TIME BY TAG · ${page.periodLabel.uppercase(Locale.getDefault())}",
             style = LatentTypography.mono.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
             color = LatentColors.Text2,
             maxLines = 1,
@@ -480,20 +666,22 @@ internal fun TagDonutCard(
             Box(Modifier.size(184.dp), contentAlignment = Alignment.Center) {
                 val tagStyles = LocalTagStyles.current
                 Canvas(Modifier.fillMaxSize()) {
+                    if (totalSec <= 0L) return@Canvas
                     val strokePx = 26.dp.toPx()
                     val side = minOf(size.width, size.height) - strokePx
                     val topLeft = Offset((size.width - side) / 2f, (size.height - side) / 2f)
                     val arcSize = Size(side, side)
                     val gapDeg = if (slices.size > 1) 2.5f else 0f
+                    val p = sweepIn.value
                     var start = -90f
                     slices.forEach { slice ->
                         val fraction = slice.seconds.toFloat() / totalSec.toFloat()
-                        val sweep = fraction * 360f
+                        val sweep = fraction * 360f * p
                         val color = LatentTagPalette.colorFor(slice.tag, tagStyles)
                         drawArc(
                             color = color,
                             startAngle = start + gapDeg / 2f,
-                            sweepAngle = (sweep - gapDeg).coerceAtLeast(0.5f),
+                            sweepAngle = (sweep - gapDeg).coerceAtLeast(0.5f * p),
                             useCenter = false,
                             topLeft = topLeft,
                             size = arcSize,

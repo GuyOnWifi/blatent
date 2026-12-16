@@ -259,6 +259,7 @@ internal object ProfileRemote {
             displayName = str("display_name") ?: str("username") ?: "",
             avatarUrl = str("avatar_url"),
             bio = str("bio"),
+            createdAtSec = epochSec("created_at"),
         )
     }
 

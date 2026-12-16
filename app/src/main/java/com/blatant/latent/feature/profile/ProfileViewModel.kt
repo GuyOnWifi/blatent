@@ -52,6 +52,8 @@ data class ProfileUi(
     val taggedSessions: List<Session> = emptyList(),
     /** Server tag colours and chip order; empty keeps the local palette/order. */
     val tagStyles: TagStyles = TagStyles.Empty,
+    /** profiles.created_at (epoch seconds): the oldest week/month the stats stepper reaches. */
+    val createdAtSec: Long? = null,
 )
 
 /**
@@ -110,6 +112,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
                 displayName = me?.displayName?.takeIf { it.isNotBlank() } ?: "You",
                 avatarUrl = me?.avatarUrl,
                 bio = me?.bio,
+                createdAtSec = me?.createdAtSec,
                 // kudos you've collected, summed off your own sessions
                 kudos = sessions.sumOf { it.kudosCount },
                 friendsCount = me?.friendsCount,
@@ -149,7 +152,9 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             Triple(profile, sessions, streak to styles)
         }
         val loaded = result.getOrNull()
-        val profile = loaded?.first
+        val profile = loaded?.first?.let { p ->
+            if (p.createdAtSec == null && cached?.createdAtSec != null) p.copy(createdAtSec = cached.createdAtSec) else p
+        }
         val sessions = loaded?.second.orEmpty()
         val streak = loaded?.third?.first
         val styles = loaded?.third?.second ?: TagStyles.Empty
@@ -184,6 +189,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         displayName = p.displayName,
         avatarUrl = p.avatarUrl,
         bio = p.bio,
+        createdAtSec = p.createdAtSec,
         kudos = sessions.sumOf { it.kudosCount }.takeIf { it > 0 } ?: p.kudos,
         friendsCount = p.friendsCount,
         allTimeSec = p.allTimeSec ?: stats.totalOf(sessions),
@@ -205,7 +211,12 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         if (!Supabase.enabled) return
         val id = ProfileRemote.currentUserId() ?: return
         runCatching { ProfileRemote.profileById(id) }.getOrNull()?.let {
-            db.profileDao().upsert(it.toRow().copy(id = ME_ID))
+            // Keep the cached created_at if this answer somehow lacks it, so the
+            // stats stepper never briefly loses its floor.
+            val cachedCreated = db.profileDao().observeAllOnce().firstOrNull { r -> r.id == ME_ID }?.createdAtSec
+            db.profileDao().upsert(
+                it.toRow().copy(id = ME_ID, createdAtSec = it.createdAtSec ?: cachedCreated)
+            )
         }
     }
 
@@ -224,6 +235,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
                     friendsCount = existing?.friendsCount,
                     allTimeSec = null,
                     longestSec = null,
+                    createdAtSec = existing?.createdAtSec,
                 )
             )
             if (Supabase.enabled) {
@@ -267,9 +279,11 @@ private suspend fun com.blatant.latent.data.local.ProfileDao.observeAllOnce(): L
 private fun ProfileRow.toProfile() = FriendProfile(
     id = id, handle = handle, displayName = displayName, avatarUrl = avatarUrl, bio = bio,
     kudos = kudos, friendsCount = friendsCount, allTimeSec = allTimeSec, longestSec = longestSec,
+    createdAtSec = createdAtSec,
 )
 
 private fun FriendProfile.toRow() = ProfileRow(
     id = id, handle = handle, displayName = displayName, avatarUrl = avatarUrl, bio = bio,
     kudos = kudos, friendsCount = friendsCount, allTimeSec = allTimeSec, longestSec = longestSec,
+    createdAtSec = createdAtSec,
 )

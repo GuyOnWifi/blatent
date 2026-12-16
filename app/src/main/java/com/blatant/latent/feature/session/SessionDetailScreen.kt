@@ -340,7 +340,9 @@ private fun DetailCard(
     val source: Uri? = s.videoLocalPath?.let { File(it) }?.takeIf { it.exists() }?.let(Uri::fromFile)
         ?: s.videoRemoteUrl?.let(Uri::parse)
     var playing by remember(s.id) { mutableStateOf(false) }
-    var muted by remember(s.id) { mutableStateOf(false) }
+    // One speaker switch for songs across the app: muting here carries to the feed.
+    val muted = SongMute.muted
+    val resumed = rememberResumed()
     // Autoplay once a source exists (the signed URL can arrive after the first
     // paint); a tap to stop is remembered so we don't restart it behind the user.
     var stoppedByUser by remember(s.id) { mutableStateOf(false) }
@@ -356,7 +358,7 @@ private fun DetailCard(
         onProfile = onProfile,
         fullBleed = true,
         mutedState = muted,
-        onToggleMute = { muted = !muted },
+        onToggleMute = { SongMute.toggle() },
         posterOverlay = {
             // iOS floats the newest comments over the clip as speech bubbles, so the
             // video reads as something people are reacting to. We show the two most
@@ -366,12 +368,12 @@ private fun DetailCard(
             }
             if (playing && source != null) {
                 VideoSurface(source, muted = muted, modifier = Modifier.fillMaxSize())
-
-                // the poster's chosen 15 s window, looping alongside the clip
-                SongAudio(item.song, volume = if (muted) 0f else 0.4f)
             }
         },
     )
+    // The poster's chosen window, looping while this screen is resumed, whether or
+    // not the clip is playing (and for posts with no clip at all).
+    SongAudio(item.song ?: s.song, muted = muted, active = resumed, key = s.id)
 }
 
 /**

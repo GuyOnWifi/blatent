@@ -154,6 +154,8 @@ data class ProfileRow(
     val friendsCount: Int?,
     val allTimeSec: Long?,
     val longestSec: Long?,
+    /** profiles.created_at in epoch seconds, cached so the stats stepper knows its floor offline. */
+    val createdAtSec: Long? = null,
 )
 
 @Dao
@@ -170,7 +172,7 @@ interface ProfileDao {
 
 @Database(
     entities = [SessionRow::class, ProfileRow::class],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -219,9 +221,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v5 adds [ProfileRow.createdAtSec] (profiles.created_at). */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE profiles ADD COLUMN createdAtSec INTEGER")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "latent.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }

@@ -331,6 +331,33 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             StatsPeriod.AllTime -> "All time"
         }
     }
+    // The stepper's floor: the week/month holding the account's created_at, or an
+    // older imported/credited session. created_at is cached in Room, so the arrow
+    // never briefly lets you past it while the profile refreshes.
+    val oldestSessionSec = remember(ui.sessions) { ui.sessions.minOfOrNull { it.startedAtSec } }
+    val floorDay = remember(ui.createdAtSec, oldestSessionSec, today) {
+        statsFloorDay(ui.createdAtSec, oldestSessionSec, today)
+    }
+    val floorWeekStart = stats.weekStartOf(floorDay)
+    val canGoPrevious = canStepBack(period, selectedWeekStart, selectedMonth, floorDay, floorWeekStart)
+    val pageKey = StatsPageKey(
+        period,
+        when (period) {
+            StatsPeriod.Week -> selectedWeekStart.toEpochDay()
+            StatsPeriod.Month -> selectedMonth.atDay(1).toEpochDay()
+            StatsPeriod.AllTime -> 0L
+        },
+    )
+    val statsPage = StatsPage(
+        key = pageKey,
+        pillLabel = pillLabel,
+        totals = periodTotals,
+        weekChart = weekChart.takeIf { period == StatsPeriod.Week },
+        month = selectedMonth.takeIf { period == StatsPeriod.Month },
+        heatByDay = heat,
+        dayDetails = dayDetails,
+        tagSplitsByDay = tagSplitsByDay,
+    )
     val canGoNext = when (period) {
         StatsPeriod.Week -> selectedWeekStart.isBefore(currentWeekStart)
         StatsPeriod.Month -> selectedMonth.isBefore(YearMonth.from(today))
@@ -355,11 +382,6 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             onSettings = { nav.navigate(Routes.SETTINGS) },
             onSignOut = { SignOutPrompt.show() },
         )
-        if (showPage) {
-            Box(Modifier.fillMaxWidth().background(LatentColors.Ink)) {
-                ViewToggle(view, showTagged = taggedSessions.isNotEmpty()) { view = it }
-            }
-        }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(bottom = tabBarClearance()),
@@ -425,6 +447,16 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             }
         }
 
+        // Native order: identity, actions, THEN the Stats / Grid (/ Tagged) tabs,
+        // which stick under the top bar once scrolled to.
+        if (showPage) {
+            stickyHeader("tabs") {
+                Box(Modifier.fillMaxWidth().background(LatentColors.Ink)) {
+                    ViewToggle(view, showTagged = taggedSessions.isNotEmpty()) { view = it }
+                }
+            }
+        }
+
         // Sessions recorded signed out live on this phone only. Offer to link
         // them here rather than showing them (or uploading them) unasked.
         if (ui.isMe && ui.unownedCount > 0) {
@@ -458,17 +490,11 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                         val showDonut = periodTotals.totalSec > 0L && periodTagTotals.isNotEmpty()
                         item("stats") {
                             ProfileStatsCard(
-                                period = period,
-                                pillLabel = pillLabel,
-                                totals = periodTotals,
-                                weekChart = weekChart,
-                                month = selectedMonth.takeIf { period == StatsPeriod.Month },
-                                heatByDay = heat,
-                                dayDetails = dayDetails,
+                                page = statsPage,
                                 tagStyles = ui.tagStyles,
-                                tagSplitsByDay = tagSplitsByDay,
                                 firstLogDay = firstLogDay,
                                 allSessions = validSessions,
+                                canGoPrevious = canGoPrevious,
                                 canGoNext = canGoNext,
                                 onCyclePeriod = {
                                     period = when (period) {
@@ -479,7 +505,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                                     anchorEpochDay = LocalDate.now().toEpochDay()
                                 },
                                 onPrevious = {
-                                    when (period) {
+                                    if (canGoPrevious) when (period) {
                                         StatsPeriod.Week -> anchorEpochDay -= 7
                                         StatsPeriod.Month -> {
                                             anchorEpochDay = YearMonth.from(anchorDay)
@@ -515,6 +541,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                                     slices = periodTagTotals,
                                     totalSec = periodTotals.totalSec,
                                     periodLabel = pillLabel,
+                                    pageKey = pageKey,
                                     modifier = Modifier
                                         .padding(horizontal = PagePad)
                                         .padding(top = 12.dp, bottom = 24.dp),

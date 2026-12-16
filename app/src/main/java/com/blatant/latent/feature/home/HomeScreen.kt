@@ -1,9 +1,7 @@
 package com.blatant.latent.feature.home
 
 import androidx.compose.ui.unit.IntOffset
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.Lifecycle
+import com.blatant.latent.feature.session.playablePreview
 import androidx.compose.ui.draw.rotate
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -205,46 +203,42 @@ fun HomeScreen(nav: NavHostController) {
     val listState = rememberLazyListState()
     LaunchedEffect(groupsTab) { listState.scrollToItem(0) }
 
-    // Feed autoplay: one clip at a time, the one with the most pixels on screen,
-    // and only while Home is actually resumed. Audio starts muted.
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var feedResumed by remember {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-    }
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, event ->
-            feedResumed = event == Lifecycle.Event.ON_RESUME
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-    }
-    var feedMuted by rememberSaveable { mutableStateOf(true) }
+    // Feed autoplay: one post at a time, the one with the most pixels on screen,
+    // and only while Home is actually resumed. That post's clip plays on its card
+    // and its song (if any) plays from a single feed-level player below, so posts
+    // without a clip still get their song. Scrolling it off, leaving Home or
+    // backgrounding the app stops both.
+    val feedResumed = com.blatant.latent.feature.session.rememberResumed()
+    val feedMuted = com.blatant.latent.feature.session.SongMute.muted
     val playableIds = remember(feed.items) {
-        feed.items.filter { it.session.videoLocalPath != null || it.session.videoRemoteUrl != null }
+        feed.items.filter {
+            it.session.videoLocalPath != null || it.session.videoRemoteUrl != null ||
+                (it.song ?: it.session.song).playablePreview() != null
+        }
             .map { it.session.id }
             .toSet()
     }
     val autoPlayId by remember(listState, playableIds) {
         derivedStateOf {
             val info = listState.layoutInfo
-            val viewport = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
-            var bestId: String? = null
-            var bestVisible = 0
-            info.visibleItemsInfo.forEach { vi ->
-                val key = vi.key as? String ?: return@forEach
-                if (key !in playableIds) return@forEach
-                val top = maxOf(vi.offset, info.viewportStartOffset)
-                val bottom = minOf(vi.offset + vi.size, info.viewportEndOffset)
-                val visible = (bottom - top).coerceAtLeast(0)
-                if (visible > bestVisible) {
-                    bestVisible = visible
-                    bestId = key
-                }
-            }
-            // "Mostly visible" means at least half the card, so a sliver never plays.
-            if (bestId != null && bestVisible * 2 >= viewport) bestId else null
+            mostVisibleKey(
+                info.visibleItemsInfo.map { Triple(it.key, it.offset, it.size) },
+                info.viewportStartOffset,
+                info.viewportEndOffset,
+                playableIds,
+            )
         }
     }
+    val showingFeed = !groupsTab && typed.isEmpty() && signedIn == true
+    val activeItem = remember(autoPlayId, feed.items) {
+        autoPlayId?.let { id -> feed.items.firstOrNull { it.session.id == id } }
+    }
+    com.blatant.latent.feature.session.SongAudio(
+        song = activeItem?.let { it.song ?: it.session.song },
+        muted = feedMuted,
+        active = feedResumed && showingFeed,
+        key = activeItem?.session?.id,
+    )
 
     // Tapping the comment icon opens the Comments sheet over the feed, the way
     // iOS does, instead of jumping to the full History page.
@@ -379,7 +373,7 @@ fun HomeScreen(nav: NavHostController) {
                         modifier = Modifier.padding(bottom = 18.dp),
                         autoPlay = isMinePlaying,
                         mutedState = feedMuted,
-                        onToggleMute = { feedMuted = !feedMuted },
+                        onToggleMute = { com.blatant.latent.feature.session.SongMute.toggle() },
                     )
                 }
             }
@@ -1122,4 +1116,32 @@ fun EmptyFeedCard(body: String, action: String?, onAction: () -> Unit) {
             }
         }
     }
+}
+
+/**
+ * Feed autoplay pick: of the visible rows `(key, offset, size)` whose key is in
+ * [eligible], the one with the most pixels inside the viewport, provided it covers at
+ * least half the viewport, so a sliver never plays. Null when nothing qualifies.
+ */
+internal fun mostVisibleKey(
+    visible: List<Triple<Any, Int, Int>>,
+    viewportStart: Int,
+    viewportEnd: Int,
+    eligible: Set<String>,
+): String? {
+    val viewport = (viewportEnd - viewportStart).coerceAtLeast(1)
+    var bestId: String? = null
+    var bestVisible = 0
+    visible.forEach { (k, offset, size) ->
+        val key = k as? String ?: return@forEach
+        if (key !in eligible) return@forEach
+        val top = maxOf(offset, viewportStart)
+        val bottom = minOf(offset + size, viewportEnd)
+        val shown = (bottom - top).coerceAtLeast(0)
+        if (shown > bestVisible) {
+            bestVisible = shown
+            bestId = key
+        }
+    }
+    return if (bestId != null && bestVisible * 2 >= viewport) bestId else null
 }

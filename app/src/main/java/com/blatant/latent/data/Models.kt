@@ -137,6 +137,8 @@ data class FriendProfile(
     val friendsCount: Int? = null,
     val allTimeSec: Long? = null,
     val longestSec: Long? = null,
+    /** When the account was made (profiles.created_at), epoch seconds. Floors the stats date stepper. */
+    val createdAtSec: Long? = null,
 )
 
 /** Someone locked in right now. The red-ringed avatars. */

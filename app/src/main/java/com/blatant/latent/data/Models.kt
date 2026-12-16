@@ -111,6 +111,16 @@ data class FeedComment(
     val authorAvatarUrl: String?,
     val body: String,
     val createdAtSec: Long,
+    /** The profile's display name; falls back to the handle when the embed is hidden. */
+    val authorDisplayName: String = "",
+    val authorId: String = "",
+    /** Set when this comment is a reply to another comment in the thread. */
+    val parentCommentId: String? = null,
+    /** `comment_kudos` count and whether the signed-in user is one of them. */
+    val likeCount: Int = 0,
+    val likedByMe: Boolean = false,
+    /** An inline GIF/image attached to the comment, when the row carries one. */
+    val gifUrl: String? = null,
 )
 
 /** One row of the study-group leaderboard: hours plus what they were for. */

@@ -106,11 +106,16 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val signedIn = rememberSignedIn() == true
+    var showComments by remember(sessionId) { mutableStateOf(false) }
+    var replyTo by remember(sessionId) { mutableStateOf<FeedComment?>(null) }
     // Sharing goes through the editor, which builds a story for the session's
     // owner. On someone else's post there is nothing honest to share, so the
     // glyph is absent rather than opening an editor that fabricates a 00:00 story.
     val myId = if (Supabase.enabled) runCatching { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull() else null
     val item = found?.item
+    val authorName = item?.author?.let { a ->
+        a.displayName.substringBefore(' ').ifBlank { a.handle }
+    }
     // Ownership must not wait for the network. A row that exists on this phone is
     // yours, and that is a local database read — gating the ⋯ on `item` made the
     // menu appear seconds late, after the remote fetch answered.
@@ -133,19 +138,19 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
         }
     }) else null
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(LatentColors.Ink)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
-    ) {
-        TopBar(
-            onBack = { nav.popBackStack() },
-            onShare = share,
-            onDelete = delete,
-        )
+    Box(Modifier.fillMaxSize().background(LatentColors.Ink)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            TopBar(
+                onBack = { nav.popBackStack() },
+                onShare = share,
+                onDelete = delete,
+            )
         LazyColumn(Modifier.weight(1f), state = listState) {
             item(key = "card") {
                 val box = found
@@ -180,7 +185,7 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                     else -> DetailCard(
                         item = box.item,
                         comments = comments?.items.orEmpty(),
-                        onComments = { scope.launch { listState.animateScrollToItem(1) } },
+                        onComments = { showComments = true },
                         onProfile = { h -> nav.navigate(Routes.friend(h)) },
                     )
                 }
@@ -224,15 +229,43 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                     )
                 }
             }
-            items(loaded.orEmpty(), key = { it.id }) { CommentRow(it) }
+            items(loaded.orEmpty(), key = { it.id }) { c ->
+                CommentListItem(
+                    c = c,
+                    onToggleLike = {
+                        when {
+                            !Supabase.enabled -> Unit
+                            !signedIn -> AuthPrompt.show()
+                            else -> scope.launch { repo.toggleCommentKudos(c.id) }
+                        }
+                    },
+                    onReply = { replyTo = c },
+                    onProfile = { h -> nav.navigate(Routes.friend(h)) },
+                )
+            }
             item { Spacer(Modifier.height(16.dp)) }
         }
-        CommentInput(
+        CommentComposer(
+            recipientName = authorName,
+            replyTo = replyTo,
+            onCancelReply = { replyTo = null },
             enabled = signedIn,
             canPost = Supabase.enabled,
             onSignIn = { AuthPrompt.show() },
-            onSend = { body -> repo.addComment(sessionId, body) },
+            onSend = { body, parentId -> repo.addComment(sessionId, body, parentId) },
         )
+        }
+        if (showComments) {
+            CommentsSheet(
+                sessionId = sessionId,
+                recipientName = authorName,
+                onDismiss = { showComments = false },
+                onProfile = { h ->
+                    showComments = false
+                    nav.navigate(Routes.friend(h))
+                },
+            )
+        }
     }
 }
 
@@ -381,143 +414,9 @@ private fun VideoSurface(uri: Uri, muted: Boolean, modifier: Modifier) {
     )
 }
 
-@Composable
-private fun CommentRow(c: FeedComment) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-        Avatar(c.authorAvatarUrl, c.authorHandle.ifBlank { "Someone" }, 34.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    // RLS hides a stranger's profile row, so an embedded author can
-                    // arrive empty. Say "Someone" rather than a bare "@".
-                    if (c.authorHandle.isBlank()) "Someone" else "@${c.authorHandle}",
-                    style = LatentTypography.sans.copy(fontSize = 13.sp),
-                    color = LatentColors.Text3,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    relativeTime(c.createdAtSec),
-                    style = LatentTypography.mono.copy(fontSize = 10.sp),
-                    color = LatentColors.Text3,
-                )
-            }
-            Spacer(Modifier.height(2.dp))
-            Text(c.body, style = LatentTypography.sans, color = LatentColors.Paper)
-        }
-    }
-}
-
-@Composable
-private fun CommentInput(
-    enabled: Boolean,
-    canPost: Boolean,
-    onSignIn: () -> Unit,
-    onSend: suspend (String) -> Boolean,
-) {
-    var text by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val send = {
-        if (text.isNotBlank() && !sending && canPost) {
-            val body = text
-            sending = true
-            scope.launch {
-                // Only clear the draft once the server has the comment. It used to
-                // clear first, so a failed send silently ate what you wrote. On
-                // failure we now say so instead of just greying out the button.
-                if (onSend(body)) {
-                    text = ""
-                    error = null
-                } else {
-                    error = "Couldn't send. Try again."
-                }
-                sending = false
-            }
-        }
-    }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(LatentColors.Ink)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(LatentColors.Control)
-                    .clickable(enabled = !enabled, onClick = onSignIn)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            ) {
-                if (text.isEmpty()) {
-                    Text(
-                        when {
-                            !canPost -> "Comments are unavailable in this build"
-                            enabled -> "Add a comment…"
-                            else -> "Sign in to comment"
-                        },
-                        style = LatentTypography.sans,
-                        // On Control, Text3 is only 3.0:1 — this hint is the only label
-                        // the field has.
-                        color = LatentColors.Text2,
-                    )
-                }
-                BasicTextField(
-                    value = text,
-                    onValueChange = { text = it; error = null },
-                    enabled = enabled && canPost,
-                    textStyle = LatentTypography.sans.copy(color = LatentColors.Paper),
-                    cursorBrush = SolidColor(LatentColors.Accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { send() }),
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            val ready = enabled && canPost && text.isNotBlank() && !sending
-            Box(
-                Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(if (ready) LatentColors.Accent else LatentColors.Control)
-                    .clickable(enabled = ready) { send() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.Send,
-                    contentDescription = "Send",
-                    tint = if (ready) LatentColors.OnAccent else LatentColors.Text3,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-        if (!canPost) {
-            Text(
-                "This build can't post comments.",
-                style = LatentTypography.sans.copy(fontSize = 12.sp),
-                color = LatentColors.Text3,
-                modifier = Modifier.padding(start = 8.dp, top = 6.dp),
-            )
-        } else {
-            error?.let {
-                Text(
-                    it,
-                    style = LatentTypography.sans.copy(fontSize = 12.sp),
-                    color = LatentColors.Text2,
-                    modifier = Modifier.padding(start = 8.dp, top = 6.dp),
-                )
-            }
-        }
-    }
-}
-
 /**
  * The newest comments, floating over the clip the way the iPhone shows them:
- * a dark rounded card, small @handle above, the words in body size. The first
+ * a dark rounded card, the display name above, the words in body size. The first
  * sits higher and the second lower so they don't stack into a wall.
  */
 @Composable
@@ -545,18 +444,18 @@ private fun BoxScope.CommentBubbles(comments: List<FeedComment>) {
                         .border(1.5.dp, LatentColors.Accent.copy(alpha = 0.85f), CircleShape)
                         .padding(3.dp),
                 ) {
-                    Avatar(c.authorAvatarUrl, c.authorHandle.ifBlank { "Someone" }, 40.dp)
+                    Avatar(c.authorAvatarUrl, commentAuthorName(c), 40.dp)
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        if (c.authorHandle.isBlank()) "Someone" else "@${c.authorHandle}",
+                        commentAuthorName(c),
                         style = LatentTypography.sans.copy(fontSize = 13.sp),
                         color = LatentColors.Text3,
                         maxLines = 1,
                     )
                     Text(
-                        c.body,
+                        c.body.ifBlank { if (c.gifUrl != null) "GIF" else "" },
                         style = LatentTypography.sansSemibold.copy(fontSize = 16.sp, lineHeight = 21.sp),
                         color = LatentColors.Paper,
                         maxLines = 2,

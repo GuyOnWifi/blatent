@@ -1,0 +1,585 @@
+package com.blatant.latent.feature.session
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.data.FeedComment
+import com.blatant.latent.data.SocialRepository
+import com.blatant.latent.data.local.AppDatabase
+import com.blatant.latent.data.local.ProfileRow
+import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.feature.auth.AuthPrompt
+import com.blatant.latent.feature.auth.rememberSignedIn
+import com.blatant.latent.feature.home.Avatar
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/** The eight quick reactions above the composer, in the iPhone's order. */
+private val QUICK_REACTIONS = listOf("❤️", "🙌", "🔥", "👏", "🥹", "😍", "😮", "😂")
+
+/** Native always uses the display name; only an empty hidden embed falls back. */
+fun commentAuthorName(c: FeedComment): String =
+    c.authorDisplayName.takeIf { it.isNotBlank() }
+        ?: c.authorHandle.takeIf { it.isNotBlank() }
+        ?: "Someone"
+
+/** "now", "9h", "3d", "Mar 4" — the compact stamp next to a commenter's name. */
+fun commentRelativeTime(epochSec: Long): String {
+    if (epochSec <= 0) return ""
+    val now = System.currentTimeMillis()
+    val diff = (now - epochSec * 1000L).coerceAtLeast(0L)
+    val minute = 60_000L
+    val hour = 60 * minute
+    val day = 24 * hour
+    return when {
+        diff < minute -> "now"
+        diff < hour -> "${diff / minute}m"
+        diff < day -> "${diff / hour}h"
+        diff < 7 * day -> "${diff / day}d"
+        diff < 14 * day -> "1w"
+        else -> DateTimeFormatter.ofPattern("MMM d", Locale.US)
+            .format(Instant.ofEpochSecond(epochSec).atZone(ZoneId.systemDefault()))
+    }
+}
+
+/**
+ * The Comments bottom sheet native shows over the feed (and the post page).
+ * A reusable overlay: the feed passes the session's author for the composer
+ * placeholder, the detail screen reuses the same rows and composer inline.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CommentsSheet(
+    sessionId: String,
+    recipientName: String?,
+    onDismiss: () -> Unit,
+    onProfile: ((String) -> Unit)? = null,
+) {
+    val repo = SocialRepository.shared
+    val comments by remember(sessionId) { repo.comments(sessionId) }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val signedIn = rememberSignedIn() == true
+    val scope = rememberCoroutineScope()
+    var replyTo by remember(sessionId) { mutableStateOf<FeedComment?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = LatentColors.Ink,
+        contentColor = LatentColors.Paper,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.86f)
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            Text(
+                "Comments",
+                style = LatentTypography.sansSemibold.copy(fontSize = 17.sp),
+                color = LatentColors.Paper,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 2.dp, bottom = 12.dp),
+            )
+            Box(Modifier.fillMaxWidth().height(1.dp).background(LatentColors.Border))
+
+            val loaded = comments?.items
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
+                when {
+                    comments == null -> item(key = "comments-loading") {
+                        Text(
+                            "Loading comments…",
+                            style = LatentTypography.sans.copy(fontSize = 14.sp),
+                            color = LatentColors.Text2,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        )
+                    }
+                    comments?.failed == true && loaded.isNullOrEmpty() -> item(key = "comments-failed") {
+                        Text(
+                            "Couldn't load comments.",
+                            style = LatentTypography.sans.copy(fontSize = 14.sp),
+                            color = LatentColors.Text2,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        )
+                    }
+                    comments?.loaded == true && loaded?.isEmpty() == true -> item(key = "no-comments") {
+                        Text(
+                            if (signedIn) "No comments yet. Say something kind."
+                            else "Comments appear here once you sign in.",
+                            style = LatentTypography.sans.copy(fontSize = 14.sp),
+                            color = LatentColors.Text2,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+                items(loaded.orEmpty(), key = { it.id }) { c ->
+                    CommentListItem(
+                        c = c,
+                        onToggleLike = {
+                            when {
+                                !Supabase.enabled -> Unit
+                                !signedIn -> AuthPrompt.show()
+                                else -> scope.launch { repo.toggleCommentKudos(c.id) }
+                            }
+                        },
+                        onReply = { replyTo = c },
+                        onProfile = onProfile,
+                    )
+                }
+            }
+
+            CommentComposer(
+                recipientName = recipientName,
+                replyTo = replyTo,
+                onCancelReply = { replyTo = null },
+                enabled = signedIn,
+                canPost = Supabase.enabled,
+                onSignIn = { AuthPrompt.show() },
+                onSend = { body, parentId -> repo.addComment(sessionId, body, parentId) },
+            )
+        }
+    }
+}
+
+/** One comment: avatar, display name + short stamp, body/GIF, Reply link, heart count. */
+@Composable
+fun CommentListItem(
+    c: FeedComment,
+    onToggleLike: () -> Unit,
+    onReply: () -> Unit,
+    onProfile: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val repo = SocialRepository.shared
+    val mine by repo.myCommentKudos.collectAsState()
+    val given by remember(c.id) { derivedStateOf { c.id in mine } }
+    val serverGiven = remember(c.id, c.likeCount, c.likedByMe) { c.likedByMe }
+    val count = (c.likeCount + (if (given) 1 else 0) - (if (serverGiven) 1 else 0)).coerceAtLeast(0)
+    val name = commentAuthorName(c)
+    val stamp = remember(c.createdAtSec) { commentRelativeTime(c.createdAtSec) }
+    val openProfile: (() -> Unit)? = if (onProfile != null && c.authorHandle.isNotBlank()) {
+        { onProfile(c.authorHandle) }
+    } else {
+        null
+    }
+
+    Row(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Avatar(
+            c.authorAvatarUrl,
+            name,
+            36.dp,
+            Modifier.then(
+                if (openProfile != null) {
+                    Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = openProfile)
+                } else Modifier
+            ),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    name,
+                    style = LatentTypography.sansSemibold.copy(fontSize = 14.sp),
+                    color = LatentColors.Paper,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .then(
+                            if (openProfile != null) {
+                                Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = openProfile)
+                            } else Modifier
+                        ),
+                )
+                if (stamp.isNotBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        stamp,
+                        style = LatentTypography.sans.copy(fontSize = 12.sp),
+                        color = LatentColors.Text3,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (c.body.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    c.body,
+                    style = LatentTypography.sans.copy(fontSize = 15.sp, lineHeight = 20.sp),
+                    color = LatentColors.Paper,
+                )
+            }
+            c.gifUrl?.let { url ->
+                Spacer(Modifier.height(6.dp))
+                AsyncImage(
+                    model = url,
+                    contentDescription = "GIF",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .widthIn(max = 220.dp)
+                        .heightIn(min = 80.dp, max = 220.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Reply",
+                style = LatentTypography.sans.copy(fontSize = 12.sp),
+                color = LatentColors.Text2,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button, onClick = onReply)
+                    .padding(vertical = 2.dp, horizontal = 2.dp),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.width(40.dp),
+        ) {
+            CommentHeart(given, onToggleLike)
+            Text(
+                "$count",
+                style = LatentTypography.sans.copy(fontSize = 12.sp),
+                color = LatentColors.Text2,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommentHeart(given: Boolean, onToggle: () -> Unit) {
+    val scale = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    Box(
+        Modifier
+            .size(36.dp)
+            .clickable(
+                role = Role.Button,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
+                onToggle()
+                scope.launch {
+                    scale.animateTo(1.35f, tween(90))
+                    scale.animateTo(
+                        1f,
+                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                    )
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (given) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+            contentDescription = if (given) "Remove like" else "Like comment",
+            tint = if (given) LatentColors.Accent else LatentColors.Paper,
+            modifier = Modifier.size(19.dp).scale(scale.value),
+        )
+    }
+}
+
+@Composable
+private fun rememberMe(): ProfileRow? {
+    val flow = remember {
+        AppDatabase.instance.profileDao().observeAll().map { rows -> rows.firstOrNull { it.id == "me" } }
+    }
+    val me by flow.collectAsStateWithLifecycle(initialValue = null)
+    return me
+}
+
+/**
+ * The composer native uses: your avatar, a pill ("Add a comment for nick…")
+ * with GIF inside it, the eight quick reactions above, and a reply chip when
+ * you tapped Reply on a comment.
+ */
+@Composable
+fun CommentComposer(
+    recipientName: String?,
+    replyTo: FeedComment?,
+    onCancelReply: () -> Unit,
+    enabled: Boolean,
+    canPost: Boolean,
+    onSignIn: () -> Unit,
+    onSend: suspend (body: String, parentId: String?) -> Boolean,
+) {
+    var text by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var showGif by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val me = rememberMe()
+    val myName = me?.displayName?.takeIf { it.isNotBlank() } ?: "You"
+    val placeholder = when {
+        !canPost -> "Comments are unavailable in this build"
+        !enabled -> "Sign in to comment"
+        !recipientName.isNullOrBlank() -> "Add a comment for ${recipientName.trim()}…"
+        else -> "Add a comment…"
+    }
+    val send = {
+        if (text.isNotBlank() && !sending && canPost) {
+            val body = text
+            val parentId = replyTo?.id
+            sending = true
+            scope.launch {
+                if (onSend(body, parentId)) {
+                    text = ""
+                    error = null
+                    onCancelReply()
+                } else {
+                    error = "Couldn't send. Try again."
+                }
+                sending = false
+            }
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(LatentColors.Ink)
+            .padding(top = 4.dp),
+    ) {
+        replyTo?.let { target ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Replying to ${commentAuthorName(target)}",
+                    style = LatentTypography.sans.copy(fontSize = 12.sp),
+                    color = LatentColors.Text2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "Cancel",
+                    style = LatentTypography.sansSemibold.copy(fontSize = 12.sp),
+                    color = LatentColors.Accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onCancelReply)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            QUICK_REACTIONS.forEach { emoji ->
+                Text(
+                    emoji,
+                    style = LatentTypography.sans.copy(fontSize = 22.sp),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            when {
+                                !enabled -> onSignIn()
+                                canPost -> {
+                                    text += emoji
+                                    error = null
+                                }
+                            }
+                        }
+                        .padding(5.dp),
+                )
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Avatar(me?.avatarUrl, myName, 32.dp)
+            Spacer(Modifier.width(10.dp))
+            Row(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(LatentColors.Control)
+                    .clickable(enabled = !enabled, onClick = onSignIn)
+                    .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                    if (text.isEmpty()) {
+                        Text(
+                            placeholder,
+                            style = LatentTypography.sans.copy(fontSize = 15.sp),
+                            color = LatentColors.Text2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = text,
+                        onValueChange = { text = it; error = null },
+                        enabled = enabled && canPost,
+                        textStyle = LatentTypography.sans.copy(fontSize = 15.sp, color = LatentColors.Paper),
+                        cursorBrush = SolidColor(LatentColors.Accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { send() }),
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(LatentColors.Surface)
+                        .border(1.dp, LatentColors.Border, RoundedCornerShape(10.dp))
+                        .clickable {
+                            if (!enabled) onSignIn() else showGif = true
+                        }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "GIF",
+                        style = LatentTypography.sansSemibold.copy(fontSize = 11.sp),
+                        color = LatentColors.Paper,
+                    )
+                }
+            }
+            if (enabled && canPost && text.isNotBlank()) {
+                Spacer(Modifier.width(8.dp))
+                val ready = !sending
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (ready) LatentColors.Accent else LatentColors.Control)
+                        .clickable(enabled = ready) { send() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Send",
+                        tint = if (ready) LatentColors.OnAccent else LatentColors.Text3,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        if (!canPost) {
+            Text(
+                "This build can't post comments.",
+                style = LatentTypography.sans.copy(fontSize = 12.sp),
+                color = LatentColors.Text3,
+                modifier = Modifier.padding(start = 58.dp, bottom = 4.dp),
+            )
+        } else {
+            error?.let {
+                Text(
+                    it,
+                    style = LatentTypography.sans.copy(fontSize = 12.sp),
+                    color = LatentColors.Text2,
+                    modifier = Modifier.padding(start = 58.dp, bottom = 4.dp),
+                )
+            }
+        }
+    }
+
+    if (showGif) {
+        AlertDialog(
+            onDismissRequest = { showGif = false },
+            containerColor = LatentColors.Surface,
+            title = {
+                Text(
+                    "GIFs",
+                    style = LatentTypography.serif.copy(fontSize = 22.sp, lineHeight = 28.sp),
+                    color = LatentColors.Paper,
+                )
+            },
+            text = {
+                Text(
+                    "GIF search isn't connected in this build yet. GIFs already posted in a thread still show inline.",
+                    style = LatentTypography.sans,
+                    color = LatentColors.Text2,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showGif = false }) {
+                    Text("Close", color = LatentColors.Accent)
+                }
+            },
+        )
+    }
+}

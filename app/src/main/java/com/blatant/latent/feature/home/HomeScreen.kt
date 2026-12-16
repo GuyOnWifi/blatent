@@ -86,6 +86,7 @@ import com.blatant.latent.feature.friends.FriendsRepository
 import com.blatant.latent.feature.friends.Person
 import com.blatant.latent.feature.messages.MessagesRepository
 import com.blatant.latent.feature.group.GroupsTab
+import com.blatant.latent.feature.session.CommentsSheet
 import com.blatant.latent.ui.Copy
 import com.blatant.latent.ui.Routes
 import com.blatant.latent.ui.tabBarClearance
@@ -161,8 +162,12 @@ fun HomeScreen(nav: NavHostController) {
     val listState = rememberLazyListState()
     LaunchedEffect(groupsTab) { listState.scrollToItem(0) }
 
+    // Tapping the comment icon opens the Comments sheet over the feed, the way
+    // iOS does, instead of jumping to the full History page.
+    var commentsFor by remember { mutableStateOf<Pair<String, String>?>(null) }
+    Box(Modifier.fillMaxSize().background(LatentColors.Ink)) {
     LazyColumn(
-        Modifier.fillMaxSize().background(LatentColors.Ink).statusBarsPadding().imePadding(),
+        Modifier.fillMaxSize().statusBarsPadding().imePadding(),
         state = listState,
         contentPadding = PaddingValues(bottom = tabBarClearance()),
         verticalArrangement = Arrangement.spacedBy(0.dp),
@@ -281,13 +286,28 @@ fun HomeScreen(nav: NavHostController) {
                     SessionCard(
                         item = item,
                         onOpen = { nav.navigate(Routes.session(item.session.id)) },
-                        onComments = { nav.navigate(Routes.session(item.session.id)) },
+                        onComments = {
+                            val name = item.author.displayName.substringBefore(' ').ifBlank { item.author.handle }
+                            commentsFor = item.session.id to name
+                        },
                         onProfile = { h -> nav.navigate(Routes.friend(h)) },
                         modifier = Modifier.padding(bottom = 18.dp),
                     )
                 }
             }
         }
+    }
+    commentsFor?.let { (sessionId, name) ->
+        CommentsSheet(
+            sessionId = sessionId,
+            recipientName = name,
+            onDismiss = { commentsFor = null },
+            onProfile = { h ->
+                commentsFor = null
+                nav.navigate(Routes.friend(h))
+            },
+        )
+    }
     }
 }
 

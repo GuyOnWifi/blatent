@@ -4,6 +4,7 @@ import com.blatant.latent.data.remote.runCatchingCancellable
 
 import com.blatant.latent.analytics.Analytics
 import com.blatant.latent.data.local.AppDatabase
+import com.blatant.latent.data.remote.CommentKudos
 import com.blatant.latent.data.remote.KudosCounts
 import com.blatant.latent.data.remote.MediaUrls
 import com.blatant.latent.data.remote.Supabase
@@ -137,12 +138,18 @@ class SocialRepository(private val db: AppDatabase) {
     /** Session ids you've given kudos to. Updated optimistically on tap. */
     val myKudos: StateFlow<Set<String>> = _myKudos.asStateFlow()
 
+    private val _myCommentKudos = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Comment ids you've liked in `comment_kudos`. Updated optimistically on tap. */
+    val myCommentKudos: StateFlow<Set<String>> = _myCommentKudos.asStateFlow()
+
     /**
      * Forget this account's optimistic local state. Sign-out calls it, so the next
      * account's first paint doesn't inherit the last one's filled hearts.
      */
     fun clearLocal() {
         _myKudos.value = emptySet()
+        _myCommentKudos.value = emptySet()
     }
 
     /** The last feed that loaded, so Home paints before the network answers. */
@@ -554,7 +561,7 @@ class SocialRepository(private val db: AppDatabase) {
                 last = first
                 emit(CommentsState(last, loaded = true))
             }
-            changes("comments-$sessionId", listOf("comments")).collect {
+            changes("comments-$sessionId", listOf("comments", "comment_kudos")).collect {
                 val next = fetchComments(sessionId)
                 if (next == null) {
                     emit(CommentsState(last, loaded = true, failed = true))
@@ -569,26 +576,82 @@ class SocialRepository(private val db: AppDatabase) {
     /** Null when the server didn't answer; an empty list is a real "no comments yet". */
     private suspend fun fetchComments(sessionId: String): List<FeedComment>? = runCatchingCancellable {
         withNetworkTimeout {
-            Supabase.client.from("comments")
-                .select(Columns.raw("id, body, created_at, author_id, author:profiles!author_id(username, avatar_url)")) {
+            val rows = Supabase.client.from("comments")
+                // `*` keeps optional columns (a GIF attachment, if the row has one)
+                // without naming columns this client doesn't know about yet.
+                .select(Columns.raw("*, author:profiles!author_id(username, display_name, avatar_url)")) {
                     filter { eq("session_id", sessionId) }
                     order("created_at", Order.ASCENDING)
                 }
                 .decodeList<JsonObject>()
-                .map { row ->
-                    FeedComment(
-                        id = row.str("id") ?: UUID.randomUUID().toString(),
-                        authorHandle = row.obj("author")?.str("username") ?: "",
-                        authorAvatarUrl = row.obj("author")?.str("avatar_url"),
-                        body = row.str("body") ?: "",
-                        createdAtSec = row.epochSec("created_at") ?: 0,
-                    )
-                }
+            val ids = rows.mapNotNull { it.str("id")?.takeIf(String::isNotBlank) }.distinct()
+            val kudos = if (ids.isNotEmpty()) CommentKudos.fetch(ids) else CommentKudos.Summary()
+            val me = myId
+            if (me != null && ids.isNotEmpty()) {
+                _myCommentKudos.update { mine -> mine - ids.toSet() + kudos.mine }
+            }
+            rows.map { row ->
+                val id = row.str("id")?.takeIf(String::isNotBlank) ?: UUID.randomUUID().toString()
+                val author = row.obj("author")
+                val handle = author?.str("username")
+                    ?: row.str("author_username")
+                    ?: ""
+                val display = author?.str("display_name")?.takeIf(String::isNotBlank)
+                    ?: row.str("author_display_name")?.takeIf(String::isNotBlank)
+                    ?: row.str("author_name")?.takeIf(String::isNotBlank)
+                    ?: handle
+                val gif = row.str("gif_url")?.takeIf(String::isNotBlank)
+                    ?: row.str("media_url")?.takeIf(String::isNotBlank)
+                    ?: row.str("image_url")?.takeIf(String::isNotBlank)
+                    ?: row.str("attachment_url")?.takeIf(String::isNotBlank)
+                FeedComment(
+                    id = id,
+                    authorHandle = handle,
+                    authorDisplayName = display,
+                    authorAvatarUrl = author?.str("avatar_url"),
+                    authorId = row.str("author_id") ?: author?.str("id") ?: "",
+                    body = row.str("body") ?: "",
+                    createdAtSec = row.epochSec("created_at") ?: 0,
+                    parentCommentId = row.str("parent_comment_id")?.takeIf(String::isNotBlank),
+                    likeCount = kudos.counts[id] ?: 0,
+                    likedByMe = id in kudos.mine,
+                    gifUrl = gif,
+                )
+            }
         }
     }.getOrNull()
 
+    private val commentKudosLocks = mutableMapOf<String, Mutex>()
+    private val commentKudosLocksGuard = Mutex()
+
+    private suspend fun commentKudosLock(commentId: String): Mutex =
+        commentKudosLocksGuard.withLock { commentKudosLocks.getOrPut(commentId) { Mutex() } }
+
+    /**
+     * Flips a comment's heart in `comment_kudos`. The flag moves immediately;
+     * the REST write follows, serialised per comment, and the flag is put back
+     * if the backend refuses the write so a missing table can't look liked.
+     */
+    suspend fun toggleCommentKudos(commentId: String) {
+        if (commentId.isBlank() || !Supabase.enabled) return
+        val me = myId ?: return
+        val token = runCatchingCancellable {
+            Supabase.client.auth.currentSessionOrNull()?.accessToken
+        }.getOrNull() ?: return
+        _myCommentKudos.update { if (commentId in it) it - commentId else it + commentId }
+        var wrote = false
+        commentKudosLock(commentId).withLock {
+            val intent = commentId in _myCommentKudos.value
+            wrote = CommentKudos.setLiked(token, me, commentId, intent)
+            if (!wrote && (commentId in _myCommentKudos.value) == intent) {
+                _myCommentKudos.update { if (intent) it - commentId else it + commentId }
+            }
+        }
+        if (wrote) localChanges.tryEmit(Unit)
+    }
+
     /** Returns true when the comment made it to the server. */
-    suspend fun addComment(sessionId: String, body: String): Boolean {
+    suspend fun addComment(sessionId: String, body: String, parentId: String? = null): Boolean {
         if (!Supabase.enabled || body.isBlank()) return false
         val me = myId ?: return false
         val ok = runCatchingCancellable {
@@ -596,6 +659,7 @@ class SocialRepository(private val db: AppDatabase) {
                 put("session_id", sessionId)
                 put("author_id", me)
                 put("body", body.trim())
+                if (!parentId.isNullOrBlank()) put("parent_comment_id", parentId)
             })
         }.isSuccess
         localChanges.tryEmit(Unit)

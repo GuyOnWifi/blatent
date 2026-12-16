@@ -452,8 +452,17 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                     ActionButton(Modifier.weight(1f), onClick = { editing = true }) {
                         Text("Edit profile", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
                     }
-                    ActionButton(Modifier.weight(1f), onClick = { nav.navigate(Routes.FRIENDS) }) {
-                        Text("Add friends", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(LatentColors.Accent)
+                            .clickable(onClick = { nav.navigate(Routes.FRIENDS) }),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Add friends", style = LatentTypography.sansSemibold, color = LatentColors.OnAccent)
                     }
                 }
             }

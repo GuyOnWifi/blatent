@@ -342,6 +342,11 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             onSettings = { nav.navigate(Routes.SETTINGS) },
             onSignOut = { SignOutPrompt.show() },
         )
+        if (showPage) {
+            Box(Modifier.fillMaxWidth().background(LatentColors.Ink)) {
+                ViewToggle(view) { view = it }
+            }
+        }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(bottom = tabBarClearance()),
@@ -403,13 +408,6 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                     ActionButton(Modifier.weight(1f), onClick = { nav.navigate(Routes.FRIENDS) }) {
                         Text("Add friends", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
                     }
-                }
-            }
-        }
-        if (showPage) {
-            item("toggle") {
-                Box(Modifier.fillMaxWidth().background(LatentColors.Ink)) {
-                    ViewToggle(view) { view = it }
                 }
             }
         }

@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -79,12 +81,15 @@ import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.core.LatentTagPalette
 import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.core.LocalTagStyles
 import com.blatant.latent.core.formatDuration
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
 import com.blatant.latent.data.TaggedPerson
 import com.blatant.latent.data.TagSlice
+import com.blatant.latent.data.TagStyles
 import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.friends.FriendsRepository
 import com.blatant.latent.feature.friends.Person
@@ -157,7 +162,8 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     var streakSheet by remember { mutableStateOf(false) }
 
     val stats = vm.stats
-    val tags = remember(ui.sessions) { stats.tagsByWeight(ui.sessions) }
+    val weightedTags = remember(ui.sessions) { stats.tagsByWeight(ui.sessions) }
+    val tags = remember(weightedTags, ui.tagStyles) { ui.tagStyles.orderTags(weightedTags) }
     // Subtags count in the tag they sit inside; the nesting is yours alone, so friends' pages ignore it.
     val rules by com.blatant.latent.data.Prefs.tagRules.collectAsStateWithLifecycle(initialValue = com.blatant.latent.data.TagRules())
     val filtered = remember(ui.sessions, tagFilter, rules, ui.isMe) {
@@ -308,6 +314,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     val reading = ui.loading && ui.sessions.isEmpty() && ui.displayName.isBlank() && ui.emptyReason == null
     val showPage = ui.hasProfile && !reading
 
+    CompositionLocalProvider(LocalTagStyles provides ui.tagStyles) {
     Column(Modifier.fillMaxSize().background(LatentColors.Ink)) {
         Header(
             handle = ui.handle,
@@ -419,7 +426,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                 item("chart-empty") { EmptyNote("@${ui.handle} hasn't shared a session yet.") }
             } else {
                 if (view != ProfileView.Tagged) {
-                    item("tags") { TagChips(tags, tagFilter) { tagFilter = it } }
+                    item("tags") { TagChips(tags, ui.tagStyles, tagFilter) { tagFilter = it } }
                 }
                 when (view) {
                     ProfileView.Chart -> {
@@ -535,6 +542,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             }
         }
         }
+    }
     }
 
     if (editing) {
@@ -1021,7 +1029,7 @@ private fun ViewToggle(view: ProfileView, onChange: (ProfileView) -> Unit) {
 }
 
 @Composable
-private fun TagChips(tags: List<String>, selected: String?, onSelect: (String?) -> Unit) {
+private fun TagChips(tags: List<String>, styles: TagStyles, selected: String?, onSelect: (String?) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -1034,24 +1042,36 @@ private fun TagChips(tags: List<String>, selected: String?, onSelect: (String?) 
         Chip("All", selected == null) { onSelect(null) }
         tags.forEach { t ->
             val label = emoji[t]?.let { "$it  $t" } ?: t
-            Chip(label, selected == t) { onSelect(if (selected == t) null else t) }
+            Chip(
+                label = label,
+                active = selected == t,
+                dotColor = LatentTagPalette.colorFor(t, styles),
+            ) { onSelect(if (selected == t) null else t) }
         }
     }
 }
 
 @Composable
-private fun Chip(label: String, active: Boolean, onClick: () -> Unit) {
-    Text(
-        label,
+private fun Chip(label: String, active: Boolean, dotColor: Color? = null, onClick: () -> Unit) {
+    Row(
         Modifier
             .clip(RoundedCornerShape(50))
             .background(if (active) LatentColors.Paper else LatentColors.Control)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        style = LatentTypography.sans.copy(fontSize = 14.sp),
-        color = if (active) LatentColors.Ink else LatentColors.Paper,
-        maxLines = 1,
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (dotColor != null) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            label,
+            style = LatentTypography.sans.copy(fontSize = 14.sp),
+            color = if (active) LatentColors.Ink else LatentColors.Paper,
+            maxLines = 1,
+        )
+    }
 }
 
 /** Grid view's "N in this view" line and All / Public visibility dropdown. */

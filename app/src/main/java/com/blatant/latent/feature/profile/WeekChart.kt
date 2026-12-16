@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTagPalette
 import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.core.LocalTagStyles
 import com.blatant.latent.data.Session
 import com.blatant.latent.data.StatsRepository
 import com.blatant.latent.data.TagSlice
@@ -322,6 +323,7 @@ private fun DeltaLine(deltaSec: Long, comparison: String) {
 
 @Composable
 private fun WeekBarChart(data: WeekChartData) {
+    val tagStyles = LocalTagStyles.current
     val maxValue = maxOf(data.maxDaySec, data.avgSec, 1L)
     val maxHours = maxValue / 3600.0
     val stepH = when {
@@ -373,7 +375,7 @@ private fun WeekBarChart(data: WeekChartData) {
                                 val segH = rawH.coerceAtMost(cursor.coerceAtLeast(0f))
                                 if (segH > 0f) {
                                     val top = cursor - segH
-                                    val color = seg.tag?.let(LatentTagPalette::forTag) ?: LatentColors.Text3
+                                    val color = LatentTagPalette.colorFor(seg.tag, tagStyles)
                                     // Each tag segment is its own rounded pill with a small gap.
                                     val radius = minOf(corner, segH / 2f)
                                     drawRoundRect(
@@ -482,7 +484,7 @@ internal fun TagDonutCard(
                     slices.forEach { slice ->
                         val fraction = slice.seconds.toFloat() / totalSec.toFloat()
                         val sweep = fraction * 360f
-                        val color = slice.tag?.let(LatentTagPalette::forTag) ?: LatentColors.Text3
+                        val color = LatentTagPalette.colorFor(slice.tag, LocalTagStyles.current)
                         drawArc(
                             color = color,
                             startAngle = start + gapDeg / 2f,
@@ -505,7 +507,7 @@ internal fun TagDonutCard(
         }
         Column(Modifier.fillMaxWidth()) {
             slices.forEach { slice ->
-                val color = slice.tag?.let(LatentTagPalette::forTag) ?: LatentColors.Text3
+                val color = LatentTagPalette.colorFor(slice.tag, LocalTagStyles.current)
                 val pct = if (totalSec > 0) ((slice.seconds.toDouble() / totalSec) * 100.0).roundToInt() else 0
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 6.dp),

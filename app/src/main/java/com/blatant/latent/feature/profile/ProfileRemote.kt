@@ -3,6 +3,7 @@ package com.blatant.latent.feature.profile
 import com.blatant.latent.data.FriendProfile
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
+import com.blatant.latent.data.TagStyles
 import com.blatant.latent.data.remote.MediaUrls
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.data.remote.withNetworkTimeout
@@ -31,8 +32,9 @@ import java.time.OffsetDateTime
  *
  * Live schema: profiles(id, username, display_name, avatar_url, bio); sessions
  * (owner_id, visibility, duration_secs, ...); friendships(requester_id,
- * addressee_id, status); rpc friend_counts(p_user_ids). The profiles table has
- * no stat columns, so totals are counted from the sessions we can see.
+ * addressee_id, status); rpc friend_counts(p_user_ids) and tag_styles_v3 (tag
+ * colours and chip order). The profiles table has no stat columns, so totals
+ * are counted from the sessions we can see.
  */
 internal object ProfileRemote {
 
@@ -61,6 +63,39 @@ internal object ProfileRemote {
             .firstOrNull()
             ?.toProfile()
             ?.withFriendCount()
+    }
+
+    /**
+     * The profile's tag colours and ordering. The live RPC takes the profile's
+     * user id under one of a few names (or defaults to the signed-in user), so
+     * try those forms and degrade to an empty sheet if none answers; the UI
+     * then keeps its local palette and weight order.
+     */
+    suspend fun tagStyles(userId: String?): TagStyles {
+        if (!Supabase.enabled) return TagStyles.Empty
+        return runCatching {
+            withNetworkTimeout {
+                val candidates = buildList {
+                    if (!userId.isNullOrBlank()) {
+                        add(buildJsonObject { put("p_user_id", userId) })
+                        add(buildJsonObject { put("p_owner_id", userId) })
+                        add(buildJsonObject { put("p_user_ids", JsonArray(listOf(JsonPrimitive(userId)))) })
+                    }
+                    add(buildJsonObject {})
+                }
+                var element: JsonElement? = null
+                for (args in candidates) {
+                    val answer = runCatching {
+                        Supabase.client.postgrest.rpc("tag_styles_v3", args).decodeAsOrNull<JsonElement>()
+                    }.getOrNull()
+                    if (answer != null && answer !is JsonNull) {
+                        element = answer
+                        break
+                    }
+                }
+                TagStyles.parse(element)
+            }
+        }.getOrDefault(TagStyles.Empty)
     }
 
     private suspend fun FriendProfile.withFriendCount(): FriendProfile {

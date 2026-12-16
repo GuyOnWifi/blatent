@@ -52,6 +52,7 @@ import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.formatDuration
 import com.blatant.latent.data.StatsRepository
 import com.blatant.latent.data.TagSlice
+import com.blatant.latent.data.TagStyles
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -114,6 +115,10 @@ fun ProfileCalendar(
     firstLogDay: LocalDate? = null,
     /** When non-null, a day tap opens the tag-breakdown popover instead of a single line. */
     dayDetails: Map<Int, CalendarDayDetail>? = null,
+    /** Server tag colours for the selected day's per-tag rows. */
+    tagStyles: TagStyles = TagStyles.Empty,
+    /** Seconds per tag for each day-of-month, shown under the selected day. */
+    tagSplitsByDay: Map<Int, List<Pair<String, Long>>> = emptyMap(),
 ) {
     // "Now" is read once per month, not on every recomposition of every cell.
     val current = remember(month) { YearMonth.now() }
@@ -244,10 +249,10 @@ internal fun MonthCalendarBody(
             }
         }
 
-        if (dayDetails == null) {
-            selected?.let { day ->
-                val date = month.atDay(day)
-                val sec = secondsByDay[day] ?: 0L
+        if (dayDetails == null) selected?.let { day ->
+            val date = month.atDay(day)
+            val sec = secondsByDay[day] ?: 0L
+            Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                 Text(
                     when {
                         sec > 0 -> stringResource(
@@ -258,11 +263,39 @@ internal fun MonthCalendarBody(
                         firstLogDay == null || date.isBefore(firstLogDay) -> stringResource(R.string.heat_before_first)
                         else -> stringResource(R.string.heat_empty_day)
                     },
-                    Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    Modifier.fillMaxWidth(),
                     style = LatentTypography.sans.copy(fontSize = 14.sp),
                     color = LatentColors.Text2,
                     textAlign = TextAlign.Center,
                 )
+                val splits = tagSplitsByDay[day].orEmpty()
+                if (sec > 0 && splits.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    splits.forEach { (tag, tagSec) ->
+                        val color = if (tag == "Untagged") LatentColors.Text3
+                        else LatentTagPalette.colorFor(tag, tagStyles)
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                tag,
+                                Modifier.weight(1f),
+                                style = LatentTypography.sans.copy(fontSize = 13.sp),
+                                color = LatentColors.Paper,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                formatDuration(tagSec),
+                                style = LatentTypography.mono.copy(fontSize = 11.sp),
+                                color = LatentColors.Text2,
+                            )
+                        }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(4.dp))

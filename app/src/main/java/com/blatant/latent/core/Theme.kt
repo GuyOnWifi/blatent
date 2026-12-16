@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.blatant.latent.R
+import com.blatant.latent.data.TagStyles
 
 /*
  * The Latent palette. Mirrors Sources/DesignSystem/Theme.swift on iOS:
@@ -49,7 +50,20 @@ object LatentTagPalette {
         // stable hash so a tag always keeps its color
         return all[((tag.hashCode() % all.size) + all.size) % all.size]
     }
+
+    /**
+     * A tag's server-defined colour from [styles], falling back to the local
+     * hash palette for tags the backend didn't style (or when the RPC failed).
+     */
+    fun colorFor(tag: String?, styles: TagStyles, fallback: Color = LatentColors.Text3): Color {
+        if (tag == null) return fallback
+        styles.argb(tag)?.let { return Color(it) }
+        return forTag(tag)
+    }
 }
+
+/** Tag styles fetched for the profile on screen, available to its charts and legends. */
+val LocalTagStyles = staticCompositionLocalOf { TagStyles.Empty }
 
 object LatentTypography {
     val serif = TextStyle(

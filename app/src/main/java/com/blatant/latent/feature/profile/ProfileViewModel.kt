@@ -7,9 +7,11 @@ import com.blatant.latent.data.Session
 import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.StatsRepository
+import com.blatant.latent.data.TagStyles
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.local.ProfileRow
 import com.blatant.latent.data.remote.Supabase
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +51,8 @@ data class ProfileUi(
     val streakWeeks: Int? = null,
     /** Posts someone else tagged this person in, when the backend provides them. */
     val taggedSessions: List<Session> = emptyList(),
+    /** Server tag colours and chip order; empty keeps the local palette/order. */
+    val tagStyles: TagStyles = TagStyles.Empty,
 )
 
 /**
@@ -62,6 +66,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
     private val sessionRepo = SessionRepository(db)
     private val social = SocialRepository(db)
     val stats = StatsRepository(db)
+    private val _tagStyles = MutableStateFlow(TagStyles.Empty)
 
     val state: StateFlow<ProfileUi> =
         (if (handle == null) mine() else friend(handle))
@@ -73,48 +78,56 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             // used to leave the header blank until a cold start, because this ran
             // exactly once, at construction.
             viewModelScope.launch {
-                Supabase.userId.collect {
-                    if (it != null) {
+                Supabase.userId.collect { owner ->
+                    if (owner != null) {
+                        viewModelScope.launch {
+                            _tagStyles.value = ProfileRemote.tagStyles(owner)
+                        }
                         refreshMe()
                         // sign-in / opening your profile: pull your cloud history
                         // (also re-signs poster links, which expire in 15 min)
                         runCatching { sessionRepo.syncOwnHistory() }
+                    } else {
+                        _tagStyles.value = TagStyles.Empty
                     }
                 }
             }
         }
     }
 
-    private fun mine() = combine(
-        sessionRepo.sessions,
-        db.profileDao().observeAll().map { rows -> rows.firstOrNull { it.id == ME_ID } },
-        com.blatant.latent.data.Prefs.tagRules,
-        sessionRepo.unownedCount,
-        Supabase.userId,
-    ) { sessions, me, rules, unowned, owner ->
-        ProfileUi(
-            isMe = true,
-            // Blank until the "me" row lands: the header says "your profile",
-            // never the placeholder "@you".
-            handle = me?.handle?.takeIf { it.isNotBlank() } ?: "",
-            displayName = me?.displayName?.takeIf { it.isNotBlank() } ?: "You",
-            avatarUrl = me?.avatarUrl,
-            bio = me?.bio,
-            // kudos you've collected, summed off your own sessions
-            kudos = sessions.sumOf { it.kudosCount },
-            friendsCount = me?.friendsCount,
-            allTimeSec = stats.allTimeOf(sessions, rules),
-            longestSec = stats.longestSession(sessions),
-            streakWeeks = stats.streakWeeks(sessions),
-            streakWeek = StreakWeek.of(sessions),
-            sessions = sessions,
-            loading = false,
-            // only offer the claim while there is an account to claim them into
-            unownedCount = if (owner != null) unowned else 0,
-            taggedSessions = me?.handle?.takeIf { it.isNotBlank() }?.let { myHandle ->
-                sessions.filter { s -> s.taggedPeople.any { it.handle.equals(myHandle, ignoreCase = true) } }
-            } ?: emptyList(),
-        )
+    private fun mine(): Flow<ProfileUi> {
+        val base = combine(
+            sessionRepo.sessions,
+            db.profileDao().observeAll().map { rows -> rows.firstOrNull { it.id == ME_ID } },
+            com.blatant.latent.data.Prefs.tagRules,
+            sessionRepo.unownedCount,
+            Supabase.userId,
+        ) { sessions, me, rules, unowned, owner ->
+            ProfileUi(
+                isMe = true,
+                // Blank until the "me" row lands: the header says "your profile",
+                // never the placeholder "@you".
+                handle = me?.handle?.takeIf { it.isNotBlank() } ?: "",
+                displayName = me?.displayName?.takeIf { it.isNotBlank() } ?: "You",
+                avatarUrl = me?.avatarUrl,
+                bio = me?.bio,
+                // kudos you've collected, summed off your own sessions
+                kudos = sessions.sumOf { it.kudosCount },
+                friendsCount = me?.friendsCount,
+                allTimeSec = stats.allTimeOf(sessions, rules),
+                longestSec = stats.longestSession(sessions),
+                sessions = sessions,
+                loading = false,
+                // only offer the claim while there is an account to claim them into
+                unownedCount = if (owner != null) unowned else 0,
+                streakWeeks = stats.streakWeeks(sessions),
+                streakWeek = StreakWeek.of(sessions),
+                taggedSessions = me?.handle?.takeIf { it.isNotBlank() }?.let { myHandle ->
+                    sessions.filter { s -> s.taggedPeople.any { it.handle.equals(myHandle, ignoreCase = true) } }
+                } ?: emptyList(),
+            )
+        }
+        return combine(base, _tagStyles) { ui, styles -> ui.copy(tagStyles = styles) }
     }
 
     private fun friend(h: String) = flow {
@@ -133,13 +146,18 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             val profile = ProfileRemote.profileByHandle(h)
             val sessions = profile?.let { ProfileRemote.sharedSessions(it.id) } ?: emptyList()
             val streak = profile?.let { ProfileRemote.streakWeeks(it.id) }
-            Triple(profile, sessions, streak)
+            val styles = profile?.let { ProfileRemote.tagStyles(it.id) } ?: TagStyles.Empty
+            Triple(profile, sessions, streak to styles)
         }
-        val (profile, sessions, streak) = result.getOrNull() ?: Triple(null, emptyList(), null)
+        val loaded = result.getOrNull()
+        val profile = loaded?.first
+        val sessions = loaded?.second.orEmpty()
+        val streak = loaded?.third?.first
+        val styles = loaded?.third?.second ?: TagStyles.Empty
         when {
             profile != null -> {
                 db.profileDao().upsert(profile.toRow())
-                emit(friendUi(profile, sessions, loading = false, streakWeeks = streak))
+                emit(friendUi(profile, sessions, loading = false, streakWeeks = streak, tagStyles = styles))
             }
             cached != null -> emit(
                 friendUi(cached, emptyList(), loading = false)
@@ -160,6 +178,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         sessions: List<Session>,
         loading: Boolean,
         streakWeeks: Int? = null,
+        tagStyles: TagStyles = TagStyles.Empty,
     ) = ProfileUi(
         isMe = false,
         handle = p.handle,
@@ -180,6 +199,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         taggedSessions = sessions.filter { s ->
             s.taggedPeople.any { it.handle.equals(p.handle, ignoreCase = true) }
         },
+        tagStyles = tagStyles,
     )
 
     /** Pull your own profile row down from Supabase when signed in, so the header isn't "You". */

@@ -229,4 +229,37 @@ class RecordScreenLogicTest {
         assertFalse(timerDone(session(mode = SessionMode.STOPWATCH, accumulatedSec = 60)))
         assertFalse(timerDone(null))
     }
+
+    @Test fun sidewaysTopIconsReadSlidersFirstFromTheUsersTop() {
+        val icons = listOf("sliders", "lock", "pencil", "dot")
+        assertEquals(icons, sidewaysTopIconOrder(90, icons))
+        assertEquals(listOf("dot", "pencil", "lock", "sliders"), sidewaysTopIconOrder(270, icons))
+        assertEquals(icons, sidewaysTopIconOrder(0, icons))
+    }
+
+    @Test fun sidewaysClockGroupHangsFromTheUsersTopEdge() {
+        assertEquals(-1f, sidewaysShiftSign(90), 0f)
+        assertEquals(1f, sidewaysShiftSign(270), 0f)
+        assertEquals(0f, sidewaysShiftSign(0), 0f)
+        // 1000px wide, 300px group, clock grown 20px, 50px gap: centre 280px off.
+        assertEquals(280f, sidewaysRestOffsetPx(1000f, 300f, 20f, 50f), 0f)
+        assertEquals(0f, sidewaysRestOffsetPx(100f, 300f, 20f, 50f), 0f)
+    }
+
+    @Test fun sidewaysListDropsBelowThePillAndFitsTheRoomLeft() {
+        val at90 = sidewaysListPlacement(90, 200f, 260f, 900f, 1000f, 10f, 20f, 100f)
+        assertEquals(320f, at90.centerX, 0f) // its top edge at 270, past the pill
+        assertEquals(900f, at90.centerY, 0f)
+        assertEquals(710f, at90.roomPx, 0f)
+        val at270 = sidewaysListPlacement(270, 740f, 800f, 900f, 1000f, 10f, 20f, 100f)
+        assertEquals(680f, at270.centerX, 0f) // its top edge at 730, past the pill
+        assertEquals(710f, at270.roomPx, 0f)
+    }
+
+    @Test fun sidewaysCancelTakesTheFadedSlotByTheControls() {
+        assertEquals(CancelSlot.Library, sidewaysCancelSlot(90))
+        assertEquals(CancelSlot.Camera, sidewaysCancelSlot(270))
+        assertEquals(CancelSlot.None, sidewaysCancelSlot(0))
+        assertEquals(CancelSlot.None, sidewaysCancelSlot(180))
+    }
 }

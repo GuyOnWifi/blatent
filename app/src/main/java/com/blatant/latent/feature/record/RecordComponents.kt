@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
@@ -862,10 +863,12 @@ private fun LockedInRow(user: LiveNowUser, now: androidx.compose.runtime.State<L
 
 @Composable
 private fun Hairline() {
+    // A single physical pixel at low contrast: a faint divider, not a rule.
+    val px = with(LocalDensity.current) { 1f.toDp() }
     Box(
         Modifier
             .fillMaxWidth()
-            .height(1.dp)
-            .background(LatentColors.Border.copy(alpha = 0.6f)),
+            .height(px)
+            .background(LatentColors.Paper.copy(alpha = 0.08f)),
     )
 }

@@ -1,6 +1,7 @@
 package com.blatant.latent.feature.record
 
 import android.content.pm.ActivityInfo
+import androidx.compose.ui.unit.dp
 import com.blatant.latent.record.ActiveSession
 import com.blatant.latent.record.POMODORO_FOCUS_SEC
 import com.blatant.latent.record.SessionMode
@@ -64,6 +65,85 @@ internal fun requestedOrientationFor(uiOrientation: Int): Int =
     }
 
 internal fun isSideways(uiOrientation: Int): Boolean = uiOrientation == 90 || uiOrientation == 270
+
+/** Gap between the user's top edge and the clock when the phone is sideways. */
+internal val SIDEWAYS_CLOCK_TOP = 28.dp
+
+/**
+ * Which way (device x) the clock group slides to reach the user's top edge:
+ * at 90 the user's top is the device's left edge, at 270 its right edge.
+ */
+internal fun sidewaysShiftSign(glyphOrientation: Int): Float = when (glyphOrientation) {
+    90 -> -1f
+    270 -> 1f
+    else -> 0f
+}
+
+/**
+ * Distance (device x, unsigned) from the screen centre to the clock group's
+ * centre so that, turned sideways, the group's top edge as the user sees it
+ * (including [clockGrowthPx], what the scaled clock pokes out above its box)
+ * sits [topGapPx] below the user's top edge. Never negative.
+ */
+internal fun sidewaysRestOffsetPx(
+    rootWidthPx: Float,
+    groupHeightPx: Float,
+    clockGrowthPx: Float,
+    topGapPx: Float,
+): Float = (rootWidthPx / 2f - topGapPx - clockGrowthPx - groupHeightPx / 2f).coerceAtLeast(0f)
+
+/**
+ * Sideways, the Locked In list drops below the pill as the user sees it: along
+ * device +x at 90, device -x at 270. Returns the card's centre (device px,
+ * root-relative) for a card whose height (user vertical) is [cardHeightPx],
+ * and the room (px) left for it between the pill and the user's bottom edge.
+ */
+internal fun sidewaysListPlacement(
+    uiOrientation: Int,
+    pillLeft: Float,
+    pillRight: Float,
+    pillCenterY: Float,
+    rootWidthPx: Float,
+    gapPx: Float,
+    marginPx: Float,
+    cardHeightPx: Float,
+): SidewaysListPlacement = if (uiOrientation == 270) {
+    SidewaysListPlacement(
+        centerX = pillLeft - gapPx - cardHeightPx / 2f,
+        centerY = pillCenterY,
+        roomPx = (pillLeft - gapPx - marginPx).coerceAtLeast(0f),
+    )
+} else {
+    SidewaysListPlacement(
+        centerX = pillRight + gapPx + cardHeightPx / 2f,
+        centerY = pillCenterY,
+        roomPx = (rootWidthPx - pillRight - gapPx - marginPx).coerceAtLeast(0f),
+    )
+}
+
+/** Which bottom-row slot the sideways X (cancel) takes while recording. */
+internal enum class CancelSlot { None, Library, Camera }
+
+/**
+ * At 90 the library slot (device left) is the user's top-left; at 270 the
+ * camera slot (device right) is the user's top-right. Both corners sit by the
+ * record controls and opposite the top icons. Portrait has no X here.
+ */
+internal fun sidewaysCancelSlot(uiOrientation: Int): CancelSlot = when (uiOrientation) {
+    90 -> CancelSlot.Library
+    270 -> CancelSlot.Camera
+    else -> CancelSlot.None
+}
+
+internal data class SidewaysListPlacement(val centerX: Float, val centerY: Float, val roomPx: Float)
+
+/**
+ * Top icons sideways, in device-x order. At 90 device x runs down the user's
+ * screen, so the portrait order reads top to bottom as is; at 270 it runs up,
+ * so the row is reversed to keep sliders, lock, pencil, dot from the top.
+ */
+internal fun <T> sidewaysTopIconOrder(uiOrientation: Int, icons: List<T>): List<T> =
+    if (uiOrientation == 270) icons.asReversed() else icons
 
 // ---- dimming ---------------------------------------------------------------
 

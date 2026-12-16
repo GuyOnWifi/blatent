@@ -525,25 +525,38 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         fun clockLayerAlpha(): Float = dimLayerAlpha(dimClockAlpha, dimProgress.value)
         fun otherLayerAlpha(): Float = dimLayerAlpha(dimNonClockAlpha, dimProgress.value)
         val groupLiftPx = with(LocalDensity.current) { 64.dp.toPx() }
+        // Sideways the group hangs from the user's top edge (the device's left
+        // edge at 90, its right edge at 270) instead of the screen's middle.
+        val sidewaysTopPx = with(LocalDensity.current) { SIDEWAYS_CLOCK_TOP.toPx() }
+        val sideSign by animateFloatAsState(
+            targetValue = sidewaysShiftSign(glyphOrientation),
+            animationSpec = tween(250, easing = FastOutSlowInEasing),
+            label = "clockSideways",
+        )
         Column(
             Modifier
                 .align(Alignment.Center)
-                .offset(y = (-64).dp)
                 .zIndex(if (dimShown) 10f else 0f)
                 .onSizeChanged { groupHeightPx = it.height }
                 .graphicsLayer {
-                    // Slide (in screen space) so the clock's centre lands on
-                    // the screen's centre. The clock's centre relative to the
-                    // group centre is turned with the group.
+                    // Resting spot: portrait sits 64dp above centre; sideways
+                    // the group's top (clock grown to its scale) sits
+                    // SIDEWAYS_CLOCK_TOP below the user's top edge.
+                    val side = kotlin.math.abs(sideSign)
+                    val restX = sideSign * sidewaysRestOffsetPx(
+                        rootWidthPx.toFloat(), groupHeightPx.toFloat(), belowClockShift(), sidewaysTopPx,
+                    )
+                    val restY = -groupLiftPx * (1f - side)
+                    // Dimmed: slide (in screen space) so the clock's centre
+                    // lands on the screen's centre. The clock's centre relative
+                    // to the group centre is turned with the group.
                     val t = dimLayout.value
-                    if (t > 0f) {
-                        val local = clockSize.height / 2f - groupHeightPx / 2f
-                        val rad = Math.toRadians(uprightRotation.value.toDouble())
-                        val dx = -local * kotlin.math.sin(rad).toFloat()
-                        val dy = local * kotlin.math.cos(rad).toFloat()
-                        translationX = -dx * t
-                        translationY = (groupLiftPx - dy) * t
-                    }
+                    val local = clockSize.height / 2f - groupHeightPx / 2f
+                    val rad = Math.toRadians(uprightRotation.value.toDouble())
+                    val dimX = local * kotlin.math.sin(rad).toFloat()
+                    val dimY = -local * kotlin.math.cos(rad).toFloat()
+                    translationX = restX + (dimX - restX) * t
+                    translationY = restY + (dimY - restY) * t
                 }
                 .graphicsLayer { rotationZ = uprightRotation.value }
                 .padding(horizontal = 24.dp),
@@ -709,6 +722,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             onClockMode = { showModeSheet = true },
             onToggleCamera = { toggleCamera() },
             onRecord = finishOrStart,
+            uiOrientation = uiOrientation,
+            onCancel = { showCancelSheet = true },
         )
 
         // While the Locked In list is open the rest of the screen dims a little;
@@ -729,6 +744,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 bottomInset = bottomInset,
                 uiOrientation = uiOrientation,
                 uprightRotation = uprightRotation,
+                pillBounds = if (resumeWin.active) null else pillBounds,
+                rootWidthPx = rootWidthPx,
                 onSettings = {
                     showLiveList = false
                     nav.navigate(Routes.SETTINGS)

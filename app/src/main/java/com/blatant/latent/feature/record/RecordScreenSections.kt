@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -179,6 +180,8 @@ internal fun BoxScope.RecordTopIcons(
     val topIconsList: List<@Composable () -> Unit> =
         if (showDisplayPane) listOf(tuneIcon)
         else listOf(tuneIcon, lockIcon, pencilIcon, dotIcon)
+    // Sideways rows run along device x; see sidewaysTopIconOrder for why 270 flips.
+    val sidewaysIcons = sidewaysTopIconOrder(uiOrientation, topIconsList)
     val z = if (showDisplayPane) 13f else 5f
     when (uiOrientation) {
         90 -> Row(
@@ -189,7 +192,7 @@ internal fun BoxScope.RecordTopIcons(
                 .zIndex(z),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            topIconsList.forEach { it() }
+            sidewaysIcons.forEach { it() }
         }
         270 -> Row(
             // The user's visual top-left is the device's TopEnd; same corner
@@ -201,7 +204,7 @@ internal fun BoxScope.RecordTopIcons(
                 .zIndex(z),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            topIconsList.forEach { it() }
+            sidewaysIcons.forEach { it() }
         }
         else -> Column(
             Modifier
@@ -238,6 +241,8 @@ internal fun BoxScope.RecordBottomControls(
     onClockMode: () -> Unit,
     onToggleCamera: () -> Unit,
     onRecord: () -> Unit,
+    uiOrientation: Int = 0,
+    onCancel: () -> Unit = {},
 ) {
     val zoom by CameraRecorder.zoom.collectAsStateWithLifecycle()
     val front by CameraRecorder.front.collectAsStateWithLifecycle()
@@ -251,8 +256,24 @@ internal fun BoxScope.RecordBottomControls(
         animationSpec = tween(280, easing = FastOutSlowInEasing),
         label = "idleControlsAlpha",
     )
+    // Sideways while recording, the X (cancel) takes the faded slot that sits in
+    // the user's top corner by the record controls: the library slot at 90, the
+    // camera slot at 270 (the top icons hold the opposite top corner).
+    val cancelSlot = if (recording) sidewaysCancelSlot(uiOrientation) else CancelSlot.None
+    val cancelControl: @Composable () -> Unit = {
+        Box(Modifier.graphicsLayer { alpha = 1f - idleAlpha }) {
+            OverlayIcon(
+                icon = NativeIcons.Close,
+                contentDescription = "Cancel recording",
+                onClick = onCancel,
+                enabled = !locked,
+                uprightRotation = uprightRotation,
+            )
+        }
+    }
     val libraryControl: @Composable () -> Unit = {
-        Box(Modifier.graphicsLayer { alpha = idleAlpha }) {
+        if (cancelSlot == CancelSlot.Library) cancelControl()
+        else Box(Modifier.graphicsLayer { alpha = idleAlpha }) {
             OverlayIcon(
                 icon = NativeIcons.Drafts,
                 contentDescription = "Session library",
@@ -295,7 +316,8 @@ internal fun BoxScope.RecordBottomControls(
     }
     val cameraControl: @Composable () -> Unit = {
         // Fades out once a session is recording, like native.
-        Box(Modifier.graphicsLayer { alpha = idleAlpha }) {
+        if (cancelSlot == CancelSlot.Camera) cancelControl()
+        else Box(Modifier.graphicsLayer { alpha = idleAlpha }) {
             OverlayIcon(
                 icon = if (cameraOn) NativeIcons.Videocam else NativeIcons.VideocamOff,
                 contentDescription = if (cameraOn) "Turn camera off" else "Turn camera on",
@@ -420,6 +442,12 @@ internal fun LiveListScrim(listOpen: Boolean, hole: Rect?, onDismiss: () -> Unit
  * The Locked In list, dropped from its pill ([anchorPx], root-relative) and over
  * the preview. It grows with its rows, may cover the record controls, and stops
  * above the nav pill; past that only the rows scroll.
+ *
+ * Sideways the card is counter-rotated, so "below the pill" as the user sees it
+ * runs along device x: the card hangs off the pill's [pillBounds] edge on the
+ * user's bottom side, centred on the pill, and its height is capped to the room
+ * between the pill and the user's bottom edge, so it never covers the pill or
+ * the clock above it.
  */
 @Composable
 internal fun LiveListPopout(
@@ -431,16 +459,58 @@ internal fun LiveListPopout(
     uprightRotation: State<Float>,
     onSettings: () -> Unit,
     onHide: () -> Unit,
+    pillBounds: Rect? = null,
+    rootWidthPx: Int = 0,
 ) {
     val density = LocalDensity.current
     val gap = with(density) { 4.dp.roundToPx() }
-    val sideways = isSideways(uiOrientation)
+    if (isSideways(uiOrientation) && pillBounds != null && rootWidthPx > 0) {
+        val marginPx = with(density) { 12.dp.toPx() }
+        val room = sidewaysListPlacement(
+            uiOrientation = uiOrientation,
+            pillLeft = pillBounds.left,
+            pillRight = pillBounds.right,
+            pillCenterY = pillBounds.center.y,
+            rootWidthPx = rootWidthPx.toFloat(),
+            gapPx = gap.toFloat(),
+            marginPx = marginPx,
+            cardHeightPx = 0f,
+        ).roomPx
+        val maxListHeight = with(density) { room.toDp() }.coerceAtLeast(96.dp)
+        Box(Modifier.fillMaxSize().zIndex(6f)) {
+            LockedInPopout(
+                users = users,
+                maxHeight = maxListHeight,
+                modifier = Modifier
+                    .layout { measurable, constraints ->
+                        val card = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                        val at = sidewaysListPlacement(
+                            uiOrientation = uiOrientation,
+                            pillLeft = pillBounds.left,
+                            pillRight = pillBounds.right,
+                            pillCenterY = pillBounds.center.y,
+                            rootWidthPx = rootWidthPx.toFloat(),
+                            gapPx = gap.toFloat(),
+                            marginPx = marginPx,
+                            cardHeightPx = card.height.toFloat(),
+                        )
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            card.place(
+                                (at.centerX - card.width / 2f).roundToInt(),
+                                (at.centerY - card.height / 2f).roundToInt(),
+                            )
+                        }
+                    }
+                    .uprightCounterRotation(uprightRotation),
+                onSettings = onSettings,
+                onHide = onHide,
+            )
+        }
+        return
+    }
     val maxListHeight = with(density) {
         val room = (rootHeightPx - anchorPx - gap).toDp() - bottomInset - 12.dp
-        val fit = room.coerceAtLeast(120.dp)
-        // Turned sideways the card is counter-rotated, so its height runs
-        // along the short screen edge; keep the old compact cap there.
-        if (sideways) fit.coerceAtMost(260.dp) else fit
+        room.coerceAtLeast(120.dp)
     }
     Box(
         Modifier

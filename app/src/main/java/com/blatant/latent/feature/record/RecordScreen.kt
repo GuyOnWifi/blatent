@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
@@ -21,7 +22,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.res.stringResource
 import com.blatant.latent.R
 import androidx.compose.foundation.layout.Column
@@ -36,18 +36,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AppBlocking
 import androidx.compose.material.icons.rounded.AvTimer
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.HourglassBottom
-import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -85,8 +85,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
-import com.blatant.latent.core.formatClock
+import com.blatant.latent.data.LiveNowState
 import com.blatant.latent.data.Prefs
+import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.record.ActiveSession
 import com.blatant.latent.record.CameraRecorder
 import com.blatant.latent.record.POMODORO_FOCUS_SEC
@@ -127,13 +128,13 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val speed by Prefs.speed.collectAsStateWithLifecycle(initialValue = 1f)
     val blockedApps by Prefs.blockedApps.collectAsStateWithLifecycle(initialValue = emptySet())
     val zoom by CameraRecorder.zoom.collectAsStateWithLifecycle()
+    val liveNow by remember { SocialRepository.shared.liveNow() }.collectAsStateWithLifecycle(initialValue = LiveNowState())
 
     var mode by rememberSaveable { mutableStateOf(SessionMode.STOPWATCH) }
     var timerSec by rememberSaveable { mutableLongStateOf(25L * 60) }
     var showModeSheet by rememberSaveable { mutableStateOf(false) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
-    var speedOpen by remember { mutableStateOf(false) }
-    var confirmClose by remember { mutableStateOf(false) }
+    var locked by rememberSaveable { mutableStateOf(false) }
 
     // ---- permissions -------------------------------------------------------
     var camGranted by remember { mutableStateOf(CameraRecorder.hasPermission(context)) }
@@ -255,6 +256,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val running = session?.running == true
     val showCamera = cameraOn && camGranted
 
+    LaunchedEffect(recording) {
+        if (!recording) locked = false
+    }
+
     // ---- keep awake, and dim when idle ------------------------------------
     // The timestamp lives in a plain holder, NOT in composition state: writing it
     // from a pointer handler used to recompose this whole screen on every press,
@@ -357,72 +362,95 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
-        // top bar: close, clock, moon
+        // top right column: adjust, lock, edit, record dot
         Column(
             Modifier
-                .fillMaxWidth()
-                // LatentRoot's Scaffold already pads us below the status bar
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .align(Alignment.TopEnd)
+                .padding(top = 6.dp, end = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                OverlayIcon(
-                    Icons.Rounded.Close,
-                    contentDescription = if (recording) "End session" else "Close",
-                    onClick = {
-                        if (recording) confirmClose = true
-                        else if (!nav.popBackStack()) nav.navigate(Routes.HOME)
-                    },
-                )
-                OverlayIcon(
-                    Icons.Rounded.NightsStay,
-                    contentDescription = "Focus settings",
-                    onClick = { showSettingsSheet = true },
-                    size = 22,
-                    sparkle = true,
-                )
-            }
+            OverlayIcon(
+                Icons.Rounded.Tune,
+                contentDescription = "Focus settings",
+                onClick = { showSettingsSheet = true },
+                enabled = !locked,
+                size = 22,
+            )
+            OverlayIcon(
+                Icons.Rounded.Lock,
+                contentDescription = if (locked) "Unlock controls" else "Lock controls",
+                onClick = { locked = !locked },
+                size = 22,
+                tint = if (locked) LatentColors.Accent else LatentColors.Paper,
+            )
+            OverlayIcon(
+                Icons.Rounded.Edit,
+                contentDescription = "Edit session",
+                onClick = {
+                    Toast.makeText(
+                        context,
+                        "You can add notes and edit the clip after you finish.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                enabled = !locked,
+                size = 22,
+            )
+            RecordStatusDot(recording)
+        }
+
+        // Clock in the middle of the screen, with the live friends pill under it.
+        Column(
+            Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             SessionClock(
-                text = formatClock(clockSeconds(session, mode, timerSec)),
+                text = formatRecordClock(clockSeconds(session, mode, timerSec)),
                 caption = session?.phaseLabel
                     ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null,
-                modifier = Modifier.padding(top = 0.dp),
             )
-
-            Spacer(Modifier.height(18.dp))
+            if (liveNow.users.isNotEmpty()) {
+                Spacer(Modifier.height(18.dp))
+                LockedInPill(
+                    users = liveNow.users,
+                    onClick = { nav.navigate(Routes.FRIENDS) },
+                )
+            }
 
             // Camera denied: say why the preview is missing, and make it fixable
             // right here. Without this the screen is just ink and a clock.
             if (cameraOnPref && !camGranted) {
+                Spacer(Modifier.height(16.dp))
                 StatusChip(
                     icon = Icons.Rounded.VideocamOff,
                     title = "Camera off",
                     subtitle = "Tap to allow filming",
                     modifier = Modifier
-                        .padding(top = 2.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .clickable(role = Role.Button, onClick = ::requestCamera),
                 )
             }
-
-            // floating status cards, staggered like the iPhone
-            AnimatedVisibility(
-                visible = running && (silenced || blockedApps.isNotEmpty()),
-                enter = fadeIn() + slideInHorizontally { -it / 3 },
-                exit = fadeOut() + slideOutHorizontally { -it / 3 },
-                modifier = Modifier
-                    .align(Alignment.Start)
-                    .padding(start = 8.dp),
-            ) {
-                StatusChip(
-                    icon = Icons.Rounded.AppBlocking,
-                    title = "Apps blocked",
-                    subtitle = if (silenced) "notifications off" else "leaving pauses the clock",
-                )
-            }
         }
 
-        // bottom: dim toast, speed pill, controls
+        // floating status cards, staggered like the iPhone
+        AnimatedVisibility(
+            visible = running && (silenced || blockedApps.isNotEmpty()),
+            enter = fadeIn() + slideInHorizontally { -it / 3 },
+            exit = fadeOut() + slideOutHorizontally { -it / 3 },
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 16.dp, top = 10.dp),
+        ) {
+            StatusChip(
+                icon = Icons.Rounded.AppBlocking,
+                title = "Apps blocked",
+                subtitle = if (silenced) "notifications off" else "leaving pauses the clock",
+            )
+        }
+
+        // bottom: dim toast, zoom stops, controls
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -445,52 +473,54 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 CameraOffPill(modifier = Modifier.padding(bottom = 14.dp))
             }
             if (showCamera) {
-                SpeedPill(
-                    speed = speed,
-                    expanded = speedOpen,
-                    onToggle = { speedOpen = !speedOpen },
-                    onPick = { s ->
-                        speedOpen = false
-                        scope.launch { Prefs.setSpeed(s) }
-                    },
-                    modifier = Modifier.padding(bottom = 10.dp),
-                )
                 ZoomPill(
                     ratio = zoom.ratio,
                     minRatio = zoom.minRatio,
                     maxRatio = zoom.maxRatio,
                     onPick = { CameraRecorder.setZoom(it) },
-                    modifier = Modifier.padding(bottom = 14.dp),
+                    modifier = Modifier.padding(bottom = 12.dp),
                 )
             }
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 40.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // While a session runs, the left control is Pause: the clock model
-                // has always supported it, but nothing in the UI ever called it, so
-                // "pause" simply did not exist for the user.
-                if (recording) {
+                // Left pair: library, then clock mode (or Pause while recording).
+                Row(
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     OverlayIcon(
-                        icon = Icons.Rounded.Pause,
-                        contentDescription = "Pause the clock",
-                        onClick = { SessionManager.pause() },
-                        enabled = running,
+                        icon = Icons.Rounded.Collections,
+                        contentDescription = "Session library",
+                        onClick = { nav.navigate(Routes.PROFILE) { launchSingleTop = true } },
+                        enabled = !locked,
                     )
-                } else {
-                    OverlayIcon(
-                        icon = modeIcon(session?.mode ?: mode),
-                        contentDescription = "Clock mode",
-                        onClick = { showModeSheet = true },
-                        enabled = !recording,
-                    )
+                    // While a session runs, the timer control is Pause: the clock model
+                    // has always supported it, but nothing in the UI ever called it, so
+                    // "pause" simply did not exist for the user.
+                    if (recording) {
+                        OverlayIcon(
+                            icon = Icons.Rounded.Pause,
+                            contentDescription = "Pause the clock",
+                            onClick = { SessionManager.pause() },
+                            enabled = running && !locked,
+                        )
+                    } else {
+                        OverlayIcon(
+                            icon = modeIcon(session?.mode ?: mode),
+                            contentDescription = "Clock mode",
+                            onClick = { showModeSheet = true },
+                            enabled = !locked,
+                        )
+                    }
                 }
                 RecordButton(
                     recording = recording,
-                    enabled = !saving,
+                    enabled = !saving && !locked,
                     onClick = {
                         if (recording) {
                             RecordController.finish(context)
@@ -504,25 +534,30 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                         }
                     },
                 )
-                // The lens you're on, named under the flip control: "Front" or "Back".
+                // Right pair: lens flip first, then the camera toggle (hidden once a
+                // session is recording, like native).
                 val front by CameraRecorder.front.collectAsStateWithLifecycle()
                 val lensLabel = stringResource(if (front) R.string.record_flip_front else R.string.record_flip_back)
-                // iOS has no "Front"/"Back" caption here — just the flip glyph.
                 Row(
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    // No camera on/off button on the record screen: the lens flip is
-                    // the only control here. The Camera preference in Focus settings
-                    // still starts a session without filming.
                     OverlayIcon(
                         icon = Icons.Rounded.Cameraswitch,
-                        // name the action and the current state once; the caption
-                        // below repeats the state for the eye only
                         contentDescription = "Switch camera, ${lensLabel.lowercase()} camera",
                         onClick = { CameraRecorder.flipLens() },
-                        enabled = showCamera,
+                        enabled = showCamera && !locked,
                     )
+                    if (!recording) {
+                        OverlayIcon(
+                            icon = if (cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                            contentDescription = if (cameraOn) "Turn camera off" else "Turn camera on",
+                            onClick = { toggleCamera() },
+                            enabled = !locked,
+                            tint = if (cameraOn) LatentColors.Accent else LatentColors.Paper,
+                        )
+                    }
                 }
             }
         }
@@ -566,7 +601,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             ) {
                 PausedCard(
                     title = if (s.pauseReason == PauseReason.LEFT_APP) "You left Latent" else "Paused",
-                    clock = formatClock(s.displaySec),
+                    clock = formatRecordClock(s.displaySec),
                     footnote = null,
                     leftAtSec = if (s.pauseReason == PauseReason.LEFT_APP) s.pausedAtSec else null,
                     onResume = { RecordController.resume(context) },
@@ -637,33 +672,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         )
     }
 
-    if (confirmClose) {
-        AlertDialog(
-            onDismissRequest = { confirmClose = false },
-            containerColor = LatentColors.Surface,
-            titleContentColor = LatentColors.Paper,
-            textContentColor = LatentColors.Text2,
-            title = { Text("End this session?", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
-            text = { Text("Finish saves what you've done so far. Discard throws it away.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmClose = false
-                    RecordController.finish(context)
-                }) { Text("Finish", color = LatentColors.Accent) }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = {
-                        confirmClose = false
-                        RecordController.discard(context)
-                    }) { Text("Discard", color = LatentColors.Recording) }
-                    TextButton(onClick = { confirmClose = false }) {
-                        Text("Keep going", color = LatentColors.Paper)
-                    }
-                }
-            },
-        )
-    }
 }
 
 /** A mutable holder that never takes part in snapshot observation. */

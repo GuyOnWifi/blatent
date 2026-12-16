@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -55,8 +56,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
@@ -64,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.data.LiveNowUser
+import com.blatant.latent.feature.home.Avatar
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -71,7 +77,7 @@ import kotlin.math.sin
 /** Soft drop shadow so warm-white type stays legible over any camera scene. */
 internal val ScrimShadow = Shadow(Color.Black.copy(alpha = 0.45f), Offset(0f, 2f), blurRadius = 14f)
 
-/** The big session clock: Gambarino, warm white, H:MM:SS. */
+/** The big session clock: Gambarino, warm white, M:SS under an hour then H:MM:SS. */
 @Composable
 internal fun SessionClock(text: String, caption: String?, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -96,7 +102,16 @@ internal fun SessionClock(text: String, caption: String?, modifier: Modifier = M
     }
 }
 
-/** A bare Paper icon over the preview, with a generous touch target. */
+/** Minutes:seconds under an hour ("0:00"), then hours ("1:02:03"), as on native. */
+internal fun formatRecordClock(totalSeconds: Long): String {
+    val t = totalSeconds.coerceAtLeast(0)
+    val h = t / 3600
+    val m = (t % 3600) / 60
+    val s = t % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+/** A bare icon over the preview, with a generous touch target. */
 @Composable
 internal fun OverlayIcon(
     icon: ImageVector,
@@ -105,6 +120,7 @@ internal fun OverlayIcon(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     size: Int = 24,
+    tint: Color = LatentColors.Paper,
     sparkle: Boolean = false,
 ) {
     Box(
@@ -114,12 +130,12 @@ internal fun OverlayIcon(
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        val tint = LatentColors.Paper.copy(alpha = if (enabled) 1f else 0.35f)
+        val iconTint = tint.copy(alpha = if (enabled) 1f else 0.35f)
         Box(Modifier.size(size.dp)) {
             Icon(
                 icon,
                 contentDescription = contentDescription,
-                tint = tint,
+                tint = iconTint,
                 modifier = Modifier.fillMaxSize(),
             )
             if (sparkle) {
@@ -145,6 +161,92 @@ internal fun OverlayIcon(
                     drawPath(star, tint)
                 }
             }
+        }
+    }
+}
+
+/**
+ * The live "… locked in" pill under the clock: a red dot, a few overlapping
+ * faces, and who is recording with you right now.
+ */
+@Composable
+internal fun LockedInPill(
+    users: List<LiveNowUser>,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+) {
+    if (users.isEmpty()) return
+    val first = users.first()
+    val firstName = first.displayName.trim().substringBefore(' ').ifBlank { first.handle }
+    val label = if (users.size == 1) "$firstName locked in" else "$firstName + ${users.size - 1} locked in"
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(LatentColors.Ink.copy(alpha = 0.55f))
+            .border(1.dp, LatentColors.Border, CircleShape)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(LatentColors.Recording))
+        Spacer(Modifier.width(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            users.take(3).forEach { user ->
+                Avatar(
+                    url = user.avatarUrl,
+                    name = user.displayName.ifBlank { user.handle },
+                    size = 22.dp,
+                    modifier = Modifier.border(1.dp, LatentColors.Ink, CircleShape),
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            label,
+            color = LatentColors.Paper,
+            style = LatentTypography.sans.copy(fontSize = 13.sp),
+            maxLines = 1,
+        )
+        Spacer(Modifier.width(2.dp))
+        Icon(
+            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = LatentColors.Paper.copy(alpha = 0.55f),
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+/** The top-right record indicator: a thin ring with the red dot inside. */
+@Composable
+internal fun RecordStatusDot(recording: Boolean, modifier: Modifier = Modifier) {
+    val dotAlpha = if (recording) {
+        val pulse = rememberInfiniteTransition(label = "recordDot")
+        val alpha by pulse.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.45f,
+            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+            label = "dotAlpha",
+        )
+        alpha
+    } else 1f
+    Box(
+        modifier
+            .size(48.dp)
+            .semantics { contentDescription = if (recording) "Recording" else "Not recording" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(28.dp)) {
+            val radius = size.minDimension / 2f
+            drawCircle(
+                color = LatentColors.Paper.copy(alpha = 0.55f),
+                radius = radius - 1.dp.toPx(),
+                style = Stroke(width = 1.4.dp.toPx()),
+            )
+            drawCircle(
+                color = LatentColors.Recording.copy(alpha = dotAlpha),
+                radius = radius * 0.42f,
+            )
         }
     }
 }
@@ -281,10 +383,9 @@ internal fun SpeedPill(
     }
 }
 
-internal val ZoomChoices = listOf(0.5f, 1f, 2f, 5f)
+internal val ZoomChoices = listOf(1f, 2f, 5f)
 
 internal fun zoomLabel(ratio: Float): String = when (ratio) {
-    0.5f -> "0.5"
     1f -> "1.0×"
     2f -> "2"
     5f -> "5"
@@ -292,7 +393,7 @@ internal fun zoomLabel(ratio: Float): String = when (ratio) {
 }
 
 /**
- * The floating zoom pill: 0.5 1.0× 2 5, with the current rung highlighted.
+ * The zoom stops as plain labels — 1.0×  2  5 — with the current stop in butter.
  * Choices the lens cannot reach snap to the nearest ratio it supports.
  */
 @Composable
@@ -311,11 +412,7 @@ internal fun ZoomPill(
         } ?: 1f
     }
     Row(
-        modifier
-            .clip(CircleShape)
-            .background(LatentColors.Ink.copy(alpha = 0.72f))
-            .border(1.dp, LatentColors.Border, CircleShape)
-            .padding(4.dp),
+        modifier,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -324,7 +421,6 @@ internal fun ZoomPill(
             Box(
                 Modifier
                     .clip(CircleShape)
-                    .background(if (isSelected) LatentColors.Paper.copy(alpha = 0.16f) else Color.Transparent)
                     .clickable(role = Role.Button) { onPick(choice) }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
@@ -332,7 +428,7 @@ internal fun ZoomPill(
                 Text(
                     zoomLabel(choice),
                     color = if (isSelected) LatentColors.Accent else LatentColors.Paper,
-                    style = LatentTypography.mono.copy(fontSize = 12.sp),
+                    style = LatentTypography.mono.copy(fontSize = 13.sp),
                 )
             }
         }
@@ -366,14 +462,13 @@ internal fun CameraOffPill(modifier: Modifier = Modifier) {
 }
 
 /**
- * The record button: a butter rounded square inside a ring of short radial
- * dashes. Idle it waits; recording, the square tightens and the ring turns
+ * The record button: a butter circle inside a ring of short radial dashes.
+ * Idle it fills the ring; recording, it tightens a little and the ring turns
  * slowly, like a second hand.
  */
 @Composable
 internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val square by animateDpAsState(if (recording) 44.dp else 56.dp, label = "square")
-    val corner by animateDpAsState(if (recording) 13.dp else 18.dp, label = "corner")
+    val diameter by animateDpAsState(if (recording) 56.dp else 72.dp, label = "diameter")
     Box(
         modifier
             .size(96.dp)
@@ -405,9 +500,9 @@ internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> U
         }
         Box(
             Modifier
-                .size(square)
-                .shadow(10.dp, RoundedCornerShape(corner), spotColor = LatentColors.Accent)
-                .background(LatentColors.Accent, RoundedCornerShape(corner))
+                .size(diameter)
+                .shadow(10.dp, CircleShape, spotColor = LatentColors.Accent)
+                .background(LatentColors.Accent, CircleShape)
         )
     }
 }

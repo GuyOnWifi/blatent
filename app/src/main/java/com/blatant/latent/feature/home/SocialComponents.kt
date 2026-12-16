@@ -334,8 +334,8 @@ private val clockFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 /** "9:50 pm – 3:02 am": when the stretch of work actually happened. */
 fun timeRange(startSec: Long, durationSec: Long): String {
     val zone = ZoneId.systemDefault()
-    val a = Instant.ofEpochSecond(startSec).atZone(zone).format(clockFmt).lowercase(Locale.US)
-    val b = Instant.ofEpochSecond(startSec + durationSec).atZone(zone).format(clockFmt).lowercase(Locale.US)
+    val a = Instant.ofEpochSecond(startSec).atZone(zone).format(clockFmt)
+    val b = Instant.ofEpochSecond(startSec + durationSec).atZone(zone).format(clockFmt)
     return "$a – $b"
 }
 
@@ -436,17 +436,11 @@ private fun BoxScope.PostStamp(
     Column(modifier) {
         if (showFocus) {
             tag?.trim()?.takeIf(String::isNotEmpty)?.let { label ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (tagColor != null) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(tagColor))
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Text(
-                        label.uppercase(Locale.US),
-                        style = LatentTypography.sansSemibold.copy(fontSize = 12.sp, letterSpacing = 1.6.sp),
-                        color = LatentColors.Paper.copy(alpha = 0.9f),
-                    )
-                }
+                Text(
+                    label.uppercase(Locale.US),
+                    style = LatentTypography.sansSemibold.copy(fontSize = 12.sp, letterSpacing = 1.6.sp),
+                    color = LatentColors.Paper.copy(alpha = 0.9f),
+                )
                 Spacer(Modifier.height(4.dp))
             }
         }
@@ -848,12 +842,20 @@ fun SessionCard(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                    contentDescription = if (muted) "Unmute" else "Mute",
-                    tint = LatentColors.Paper,
-                    modifier = Modifier.size(20.dp),
-                )
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.38f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = if (muted) "Unmute" else "Mute",
+                        tint = LatentColors.Paper,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
             }
         }
 
@@ -887,7 +889,9 @@ fun SessionCard(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                Text("${s.commentCount}", style = LatentTypography.sans, color = LatentColors.Paper)
+                if (s.commentCount > 0) {
+                    Text("${s.commentCount}", style = LatentTypography.sans, color = LatentColors.Paper)
+                }
                 Spacer(Modifier.weight(1f))
                 Box(
                     Modifier

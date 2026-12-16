@@ -130,8 +130,11 @@ class SessionService : Service() {
                 s.done -> finishSession()
                 // the 15-minute resume window deadline passed: save it
                 rw.active && rw.sessionId == s.id && System.currentTimeMillis() >= rw.deadlineMs -> finishSession()
-                // "your session waits 15 minutes for you to come back"
-                s.leftApp && SessionManager.pausedForSec() >= LEFT_APP_GRACE_SEC -> finishSession()
+                // "your session waits 15 minutes for you to come back": the grace
+                // applies to a manual Pause just as much as leaving the app. The
+                // stop/resume window has its own persisted deadline above.
+                (s.leftApp || (s.pauseReason == PauseReason.MANUAL && !rw.active)) &&
+                    SessionManager.pausedForSec() >= LEFT_APP_GRACE_SEC -> finishSession()
             }
         }
     }

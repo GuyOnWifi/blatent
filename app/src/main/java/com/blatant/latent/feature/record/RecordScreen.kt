@@ -927,7 +927,11 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     title = if (s.pauseReason == PauseReason.LEFT_APP) "You left Latent" else "Paused",
                     clock = formatRecordClock(s.displaySec),
                     footnote = null,
-                    leftAtSec = if (s.pauseReason == PauseReason.LEFT_APP) s.pausedAtSec else null,
+                    // Both ways of pausing share the same 15-minute grace: the
+                    // native FAQ promises "Pause whenever you need to. Your session
+                    // waits 15 minutes for you to come back", so a manual Pause
+                    // shows the live countdown and auto-saves as a draft too.
+                    leftAtSec = s.pausedAtSec,
                     onResume = { RecordController.resume(context) },
                     onFinish = { RecordController.finish(context) },
                     modifier = Modifier

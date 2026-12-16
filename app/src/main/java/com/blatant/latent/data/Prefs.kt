@@ -31,6 +31,7 @@ object Prefs {
     private val AUTO_DIM = booleanPreferencesKey("auto_dim")
     private val NOTIFICATIONS = booleanPreferencesKey("notifications_on")
     private val SPEED = stringPreferencesKey("speed")
+    private val CLOCK_STYLE = stringPreferencesKey("clock_style")
     private val DEFAULT_PRIVACY = stringPreferencesKey("default_privacy")
     private val BLOCKED_APPS = stringPreferencesKey("blocked_apps")
     private val TAGS = stringPreferencesKey("tags")
@@ -108,6 +109,11 @@ object Prefs {
     val speed: Flow<Float> by lazy {
         store.data.map { it[SPEED]?.toFloatOrNull() ?: 1f }
     }
+
+    /** Which clock face the Record screen shows ("classic", "digital", "ring", "date"). */
+    val clockStyle: Flow<String> by lazy {
+        store.data.map { it[CLOCK_STYLE] ?: "classic" }
+    }
     val defaultPrivacy: Flow<Privacy> by lazy {
         store.data.map { Privacy.fromWire(it[DEFAULT_PRIVACY]) }
     }
@@ -150,6 +156,7 @@ object Prefs {
     suspend fun setBlockedAccounts(handles: Set<String>) =
         store.edit { it[BLOCKED_ACCOUNTS] = handles.joinToString(",") }
     suspend fun setSpeed(speed: Float) = store.edit { it[SPEED] = speed.toString() }
+    suspend fun setClockStyle(id: String) = store.edit { it[CLOCK_STYLE] = id }
     suspend fun setDefaultPrivacy(privacy: Privacy) = store.edit { it[DEFAULT_PRIVACY] = privacy.wire }
     suspend fun setBlockedApps(apps: Set<String>) = store.edit { it[BLOCKED_APPS] = apps.joinToString(",") }
     suspend fun setTags(tags: List<String>) = store.edit { it[TAGS] = tags.joinToString(",") }

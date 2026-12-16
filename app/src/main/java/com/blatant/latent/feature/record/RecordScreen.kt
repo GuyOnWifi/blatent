@@ -126,6 +126,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val cameraOnPref by Prefs.cameraOn.collectAsStateWithLifecycle(initialValue = true)
     val autoDim by Prefs.autoDim.collectAsStateWithLifecycle(initialValue = true)
     val speed by Prefs.speed.collectAsStateWithLifecycle(initialValue = 1f)
+    val clockStyleId by Prefs.clockStyle.collectAsStateWithLifecycle(initialValue = ClockStyle.Classic.id)
+    val clockStyle = ClockStyle.fromId(clockStyleId)
     val blockedApps by Prefs.blockedApps.collectAsStateWithLifecycle(initialValue = emptySet())
     val zoom by CameraRecorder.zoom.collectAsStateWithLifecycle()
     val liveNow by remember { SocialRepository.shared.liveNow() }.collectAsStateWithLifecycle(initialValue = LiveNowState())
@@ -410,6 +412,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 text = formatRecordClock(clockSeconds(session, mode, timerSec)),
                 caption = session?.phaseLabel
                     ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null,
+                style = clockStyle,
             )
             if (liveNow.users.isNotEmpty()) {
                 Spacer(Modifier.height(18.dp))
@@ -632,10 +635,15 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         ModeSheet(
             mode = mode,
             timerSec = timerSec,
+            clockStyle = clockStyleId,
             onPick = { m, t ->
                 mode = m
                 timerSec = t
+            },
+            onClockStyle = { id -> scope.launch { Prefs.setClockStyle(id) } },
+            onOpenFocusSettings = {
                 showModeSheet = false
+                showSettingsSheet = true
             },
             onDismiss = { showModeSheet = false },
         )

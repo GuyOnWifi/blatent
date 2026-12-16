@@ -77,21 +77,98 @@ import kotlin.math.sin
 /** Soft drop shadow so warm-white type stays legible over any camera scene. */
 internal val ScrimShadow = Shadow(Color.Black.copy(alpha = 0.45f), Offset(0f, 2f), blurRadius = 14f)
 
+/** The four clock faces offered by the Session clock sheet. */
+internal enum class ClockStyle(val id: String, val label: String) {
+    Classic("classic", "Classic clock"),
+    Digital("digital", "Digital clock"),
+    Ring("ring", "Ring clock"),
+    Date("date", "Date clock");
+
+    companion object {
+        fun fromId(id: String?): ClockStyle = entries.firstOrNull { it.id == id } ?: Classic
+    }
+}
+
 /** The big session clock: Gambarino, warm white, M:SS under an hour then H:MM:SS. */
 @Composable
-internal fun SessionClock(text: String, caption: String?, modifier: Modifier = Modifier) {
+private fun ClockText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        color = LatentColors.Paper,
+        style = style.copy(shadow = ScrimShadow, textAlign = TextAlign.Center),
+        modifier = modifier,
+    )
+}
+
+/** The big session clock: warm white on the preview, in the chosen style. */
+@Composable
+internal fun SessionClock(
+    text: String,
+    caption: String?,
+    modifier: Modifier = Modifier,
+    style: ClockStyle = ClockStyle.Classic,
+) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = text,
-            color = LatentColors.Paper,
-            style = LatentTypography.serif.copy(
-                fontSize = 68.sp,
-                lineHeight = 74.sp,
-                letterSpacing = (-1).sp,
-                shadow = ScrimShadow,
-                textAlign = TextAlign.Center,
-            ),
-        )
+        when (style) {
+            ClockStyle.Classic -> ClockText(
+                text = text,
+                style = LatentTypography.serif.copy(
+                    fontSize = 68.sp,
+                    lineHeight = 74.sp,
+                    letterSpacing = (-1).sp,
+                ),
+            )
+            ClockStyle.Digital -> ClockText(
+                text = text,
+                style = LatentTypography.mono.copy(
+                    fontSize = 48.sp,
+                    lineHeight = 60.sp,
+                    letterSpacing = 7.sp,
+                ),
+            )
+            ClockStyle.Ring -> Box(contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(190.dp)) {
+                    drawCircle(
+                        color = LatentColors.Paper.copy(alpha = 0.42f),
+                        style = Stroke(width = 2.5.dp.toPx()),
+                    )
+                }
+                ClockText(
+                    text = text,
+                    style = LatentTypography.serif.copy(
+                        fontSize = 52.sp,
+                        lineHeight = 58.sp,
+                        letterSpacing = (-1).sp,
+                    ),
+                )
+            }
+            ClockStyle.Date -> {
+                val today = remember {
+                    java.text.SimpleDateFormat("EEEE, MMMM d", java.util.Locale.getDefault())
+                        .format(java.util.Date())
+                }
+                Text(
+                    text = today,
+                    color = LatentColors.Paper.copy(alpha = 0.82f),
+                    style = LatentTypography.sans.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        letterSpacing = 0.3.sp,
+                        shadow = ScrimShadow,
+                        textAlign = TextAlign.Center,
+                    ),
+                )
+                Spacer(Modifier.height(2.dp))
+                ClockText(
+                    text = text,
+                    style = LatentTypography.sansSemibold.copy(
+                        fontSize = 50.sp,
+                        lineHeight = 56.sp,
+                        letterSpacing = (-1).sp,
+                    ),
+                )
+            }
+        }
         if (caption != null) {
             Text(
                 text = caption.uppercase(),

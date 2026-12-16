@@ -22,11 +22,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AppBlocking
-import androidx.compose.material.icons.rounded.AvTimer
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.DoNotDisturbOn
-import androidx.compose.material.icons.rounded.HourglassBottom
-import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -48,7 +45,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.blatant.latent.core.LatentColors
@@ -68,20 +69,31 @@ internal fun presetLabel(sec: Long): String {
     }
 }
 
+private fun modeDescription(mode: SessionMode): String = when (mode) {
+    SessionMode.STOPWATCH -> "Counts up from 0:00. Stop whenever you're done."
+    SessionMode.TIMER -> "Counts down from your goal. Ends when you reach it."
+    SessionMode.POMODORO -> "Focus 25 minutes, break 5, round after round. Breaks don't count as work."
+}
+
 /**
- * Pick how the clock behaves: a free-running stopwatch, a timer with a goal,
- * or pomodoro rounds with the breaks built in.
+ * The Session clock sheet: pick one of four clock faces, then choose how the
+ * clock behaves — a free-running stopwatch, a timer with a goal, or pomodoro
+ * rounds with the breaks built in. Picks apply immediately; swipe down to close.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ModeSheet(
     mode: SessionMode,
     timerSec: Long,
+    clockStyle: String,
     onPick: (SessionMode, Long) -> Unit,
+    onClockStyle: (String) -> Unit,
+    onOpenFocusSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var picked by remember { mutableStateOf(mode) }
     var target by remember { mutableStateOf(timerSec) }
+    var pickedStyle by remember { mutableStateOf(ClockStyle.fromId(clockStyle)) }
     var custom by remember { mutableStateOf(if (timerSec in TimerPresets) "" else (timerSec / 60).toString()) }
     var customOpen by remember { mutableStateOf(timerSec !in TimerPresets) }
 
@@ -97,24 +109,112 @@ internal fun ModeSheet(
                 .padding(bottom = 16.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
-            Text("How should the clock run?", style = LatentTypography.serif.copy(fontSize = 26.sp))
+            Text(
+                "Session clock",
+                style = LatentTypography.serif.copy(fontSize = 26.sp),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Spacer(Modifier.height(16.dp))
 
-            ModeRow(
-                icon = Icons.Rounded.AvTimer,
-                title = "Stopwatch",
-                caption = "Counts up for as long as you work.",
-                selected = picked == SessionMode.STOPWATCH,
-                onClick = { picked = SessionMode.STOPWATCH },
-            )
-            Spacer(Modifier.height(10.dp))
-            ModeRow(
-                icon = Icons.Rounded.HourglassBottom,
-                title = "Timer",
-                caption = "Set a goal; the session ends itself when you reach it.",
-                selected = picked == SessionMode.TIMER,
-                onClick = { picked = SessionMode.TIMER },
+            // Four clock faces, previewed with a fixed 0:00 like the native tiles.
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                ClockStyle.entries.forEach { style ->
+                    val isSelected = style == pickedStyle
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(88.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(LatentColors.Control)
+                            .border(
+                                1.5.dp,
+                                if (isSelected) LatentColors.Paper else Color.Transparent,
+                                RoundedCornerShape(16.dp),
+                            )
+                            .semantics {
+                                contentDescription = style.label
+                                selected = isSelected
+                            }
+                            .clickable(role = Role.RadioButton) {
+                                pickedStyle = style
+                                onClockStyle(style.id)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ClockStylePreview(style)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClick = onOpenFocusSettings)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    "Set Video Brightness to 0 to show it in the middle while dimmed",
+                    style = SheetCaption,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = LatentColors.Text3,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Stopwatch / Timer / Pomodoro segmented switch.
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(LatentColors.Control)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                ModeSegment(
+                    label = "Stopwatch",
+                    selected = picked == SessionMode.STOPWATCH,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        picked = SessionMode.STOPWATCH
+                        onPick(SessionMode.STOPWATCH, target)
+                    },
+                )
+                ModeSegment(
+                    label = "Timer",
+                    selected = picked == SessionMode.TIMER,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        picked = SessionMode.TIMER
+                        onPick(SessionMode.TIMER, target)
+                    },
+                )
+                ModeSegment(
+                    label = "Pomodoro",
+                    selected = picked == SessionMode.POMODORO,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        picked = SessionMode.POMODORO
+                        onPick(SessionMode.POMODORO, target)
+                    },
+                )
+            }
+
+            if (picked == SessionMode.TIMER) {
                 Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),
@@ -128,6 +228,7 @@ internal fun ModeSheet(
                                 picked = SessionMode.TIMER
                                 customOpen = false
                                 target = sec
+                                onPick(SessionMode.TIMER, sec)
                             },
                         )
                     }
@@ -142,7 +243,10 @@ internal fun ModeSheet(
                         value = custom,
                         onValueChange = { v ->
                             custom = v.filter(Char::isDigit).take(3)
-                            custom.toLongOrNull()?.takeIf { it > 0 }?.let { target = it * 60 }
+                            custom.toLongOrNull()?.takeIf { it > 0 }?.let {
+                                target = it * 60
+                                onPick(SessionMode.TIMER, target)
+                            }
                         },
                         singleLine = true,
                         label = { Text("Minutes") },
@@ -159,69 +263,88 @@ internal fun ModeSheet(
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            ModeRow(
-                icon = Icons.Rounded.Timer,
-                title = "Pomodoro",
-                caption = "Focus 25 minutes, break 5, round after round. Breaks don't count as work.",
-                selected = picked == SessionMode.POMODORO,
-                onClick = { picked = SessionMode.POMODORO },
-            )
 
-            Spacer(Modifier.height(20.dp))
-            PillButton(
-                label = "Done",
-                primary = true,
-                onClick = { onPick(picked, target) },
-                modifier = Modifier.fillMaxWidth(),
+            Spacer(Modifier.height(24.dp))
+            Text(
+                modeDescription(picked),
+                style = SheetCaption.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
             )
         }
     }
 }
 
 @Composable
-private fun ModeRow(
-    icon: ImageVector,
-    title: String,
-    caption: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    extra: (@Composable () -> Unit)? = null,
-) {
-    val shape = RoundedCornerShape(18.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(LatentColors.Control)
-            .border(1.dp, if (selected) LatentColors.Accent else LatentColors.Border, shape)
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .background(
-                        if (selected) LatentColors.Accent else LatentColors.Surface,
-                        RoundedCornerShape(12.dp),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = if (selected) LatentColors.OnAccent else LatentColors.Paper,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = LatentTypography.sansSemibold, color = LatentColors.Paper)
-                Text(caption, style = SheetCaption)
-            }
+private fun ClockStylePreview(style: ClockStyle) {
+    when (style) {
+        ClockStyle.Classic -> Text(
+            "0:00",
+            color = LatentColors.Paper,
+            style = LatentTypography.serif.copy(fontSize = 24.sp, lineHeight = 28.sp),
+        )
+        ClockStyle.Digital -> Text(
+            "00:00",
+            color = LatentColors.Paper,
+            style = LatentTypography.mono.copy(
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                letterSpacing = 3.sp,
+            ),
+        )
+        ClockStyle.Ring -> Box(
+            Modifier
+                .size(42.dp)
+                .border(1.5.dp, LatentColors.Paper.copy(alpha = 0.55f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "0:00",
+                color = LatentColors.Paper,
+                style = LatentTypography.serif.copy(fontSize = 12.sp, lineHeight = 14.sp),
+            )
         }
-        if (selected && extra != null) extra()
+        ClockStyle.Date -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "Tuesday, December 15",
+                color = LatentColors.Text2,
+                style = LatentTypography.sans.copy(fontSize = 5.sp, lineHeight = 7.sp),
+                maxLines = 1,
+            )
+            Text(
+                "0:00",
+                color = LatentColors.Paper,
+                style = LatentTypography.sansSemibold.copy(
+                    fontSize = 21.sp,
+                    lineHeight = 24.sp,
+                    letterSpacing = (-0.5).sp,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModeSegment(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .height(36.dp)
+            .clip(CircleShape)
+            .background(if (selected) LatentColors.Paper.copy(alpha = 0.18f) else Color.Transparent)
+            .semantics { this.selected = selected }
+            .clickable(role = Role.RadioButton, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (selected) LatentColors.Paper else LatentColors.Text2,
+            style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
+        )
     }
 }
 

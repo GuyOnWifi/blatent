@@ -700,16 +700,27 @@ internal fun PausedCard(
     onResume: () -> Unit,
     onFinish: () -> Unit,
     modifier: Modifier = Modifier,
-    /** When you left the app: the wall-clock second it paused, for the 15-minute countdown. */
+    /** When the clock stopped: the wall-clock second it paused, for the 15-minute countdown. */
     leftAtSec: Long? = null,
+    /** Paused seconds already spent earlier in this session; one shared grace budget. */
+    pausedBeforeSec: Long = 0L,
 ) {
     // iOS counts down the grace window live: "14:50 left to resume" over "before it
     // automatically ends as a draft". Ticks locally; nothing else recomposes.
-    var left by remember(leftAtSec) { mutableStateOf(leftAtSec?.let { com.blatant.latent.record.LEFT_APP_GRACE_SEC - (System.currentTimeMillis() / 1000 - it) } ?: 0L) }
+    // The budget is per session, so earlier pauses count against it too.
+    var left by remember(leftAtSec, pausedBeforeSec) {
+        mutableStateOf(
+            leftAtSec?.let {
+                (com.blatant.latent.record.LEFT_APP_GRACE_SEC - pausedBeforeSec -
+                    (System.currentTimeMillis() / 1000 - it)).coerceAtLeast(0)
+            } ?: 0L
+        )
+    }
     if (leftAtSec != null) {
-        LaunchedEffect(leftAtSec) {
+        LaunchedEffect(leftAtSec, pausedBeforeSec) {
             while (true) {
-                left = (com.blatant.latent.record.LEFT_APP_GRACE_SEC - (System.currentTimeMillis() / 1000 - leftAtSec)).coerceAtLeast(0)
+                left = (com.blatant.latent.record.LEFT_APP_GRACE_SEC - pausedBeforeSec -
+                    (System.currentTimeMillis() / 1000 - leftAtSec)).coerceAtLeast(0)
                 delay(1_000)
             }
         }

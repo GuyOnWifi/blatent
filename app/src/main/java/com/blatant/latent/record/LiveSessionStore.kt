@@ -45,6 +45,7 @@ object LiveSessionStore {
             if (session.running) "1" else "0",
             session.pauseReason?.name ?: "",
             session.pausedAtSec?.toString() ?: "",
+            session.pausedTotalSec.toString(),
         )
         editor.putString(KEY, fields.joinToString("|")).commit()
     }
@@ -86,6 +87,7 @@ object LiveSessionStore {
                 // the process was killed — otherwise a night of battery saving
                 // would silently finish the session for you.
                 pausedAtSec = nowSec,
+                pausedTotalSec = f.getOrNull(12)?.toLongOrNull() ?: 0L,
             )
         }.getOrNull()
     }

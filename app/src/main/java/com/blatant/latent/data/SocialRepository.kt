@@ -491,6 +491,8 @@ class SocialRepository(private val db: AppDatabase) {
                 kudosCount = 0,
                 commentCount = row.count("comments") ?: 0,
                 sharedAtSec = row.epochSec("feed_published_at"),
+                focuses = row.focuses(),
+                postCard = row.postCard(),
             ),
             author = row.obj("owner").toProfile(fallbackId = row.str("owner_id")),
             // Filled by [withMedia] from a separate bounded query; the first paint
@@ -1121,6 +1123,16 @@ class SocialRepository(private val db: AppDatabase) {
             "id, owner_id, started_at, duration_secs, visibility, feed_published_at, note, " +
                 // Only the song out of the (large) post_card blob: title/artist/preview/start/length/link/artwork.
                 "song:post_card->song, " +
+                // The stamp layout flags, likewise lifted out instead of shipping the whole blob
+                // (mediaCards carries the ink stroke data for the card render).
+                "card_show_focus:post_card->>showFocus, " +
+                "card_show_duration:post_card->>showDuration, " +
+                "card_show_time:post_card->>showTime, " +
+                "card_hides_stamp:post_card->>hidesStamp, " +
+                "card_sticker_x:post_card->>stickerCenterX, " +
+                "card_sticker_y:post_card->>stickerCenterY, " +
+                "card_sticker_width:post_card->>stickerWidthFraction, " +
+                "card_overlays:post_card->mediaCards->clip->overlays, " +
                 "owner:profiles!owner_id(id, username, display_name, avatar_url, bio), " +
                 "work_type:work_types(label), " +
                 "session_tags(label, seconds, sort_order), " +
@@ -1170,6 +1182,35 @@ private fun JsonElement?.nudgeConversationId(): String? = when (this) {
 
 private fun JsonObject.arr(key: String): List<JsonObject> =
     (this[key] as? JsonArray)?.filterIsInstance<JsonObject>() ?: emptyList()
+
+/** Every tag row, in the order the poster worked them. */
+private fun JsonObject.focuses(): List<com.blatant.latent.data.SessionFocus> =
+    arr("session_tags").mapIndexedNotNull { i, t ->
+        val label = t.str("label")?.takeIf(String::isNotBlank) ?: return@mapIndexedNotNull null
+        com.blatant.latent.data.SessionFocus(
+            label = label,
+            seconds = t.long("seconds") ?: 0L,
+            order = t.long("sort_order")?.toInt() ?: i,
+        )
+    }.sortedBy { it.order }
+
+/** `post_card`'s stamp layout, or null on posts that never wrote one. */
+private fun JsonObject.postCard(): com.blatant.latent.data.PostCard? {
+    fun flag(key: String): Boolean? = str(key)?.let { it == "true" || it == "1" }
+    fun num(key: String): Float? = str(key)?.toFloatOrNull()
+    val kinds = arr("card_overlays").mapNotNull { it.str("kind") }
+    val card = com.blatant.latent.data.PostCard(
+        showFocus = flag("card_show_focus"),
+        showDuration = flag("card_show_duration"),
+        showTime = flag("card_show_time"),
+        hidesStamp = flag("card_hides_stamp"),
+        embeddedKinds = kinds,
+        stickerCenterX = num("card_sticker_x"),
+        stickerCenterY = num("card_sticker_y"),
+        stickerWidthFraction = num("card_sticker_width"),
+    )
+    return card.takeIf { it.described || it.embeddedKinds.isNotEmpty() }
+}
 
 /**
  * The tag this session spent the most time on, out of its `session_tags` rows.

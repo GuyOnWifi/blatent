@@ -12,6 +12,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -83,6 +85,7 @@ import com.blatant.latent.core.formatDuration
 import com.blatant.latent.data.FeedItem
 import com.blatant.latent.data.LiveNowUser
 import com.blatant.latent.data.Privacy
+import com.blatant.latent.data.Session
 import com.blatant.latent.R
 import androidx.compose.ui.res.stringResource
 import com.blatant.latent.data.SessionRepository
@@ -344,6 +347,156 @@ fun relativeShortTime(epochSec: Long, nowMs: Long = System.currentTimeMillis()):
 private val PosterTextShadow = Shadow(Color.Black.copy(alpha = 0.55f), Offset(0f, 1.5f), blurRadius = 10f)
 
 /**
+ * What a post's stamp should draw, from its `post_card` layout.
+ *
+ * - No layout data at all: the legacy stamp, every part on.
+ * - Layout data: only the parts the author asked for.
+ * - A stamp already drawn into the media card, or an author-hidden stamp: nothing,
+ *   so the clip never carries two stamps.
+ * - Focus on with more than one tag: the multi-focus Time / Focus / Started card.
+ */
+internal data class StampPlan(
+    val multiFocus: Boolean,
+    val showFocus: Boolean,
+    val showDuration: Boolean,
+    val showTime: Boolean,
+    val visible: Boolean,
+)
+
+internal fun stampPlan(session: Session): StampPlan {
+    val card = session.postCard
+    val described = card?.described == true
+    val embedded = card?.stampEmbedded == true
+    val suppressed = embedded || (described && card?.hidesStamp == true)
+    val showFocus = if (described) card?.showFocus == true else true
+    val showDuration = if (described) card?.showDuration == true else true
+    val showTime = if (described) card?.showTime == true else true
+    val multiFocus = showFocus && session.focuses.size > 1
+    return StampPlan(
+        multiFocus = multiFocus,
+        showFocus = showFocus,
+        showDuration = showDuration,
+        showTime = showTime,
+        visible = multiFocus || (!suppressed && (showFocus || showDuration || showTime)),
+    )
+}
+
+/** "9:50 pm" for a given epoch second, in the device's zone. */
+private fun clockAt(epochSec: Long): String =
+    Instant.ofEpochSecond(epochSec).atZone(ZoneId.systemDefault())
+        .format(clockFmt).lowercase(Locale.US)
+
+/** "25m", "1h 10m": a focus row's length, short enough for one line. */
+private fun spanLabel(sec: Long): String {
+    val m = (sec / 60).coerceAtLeast(0)
+    return if (m < 60) "${m}m" else "${m / 60}h ${m % 60}m"
+}
+
+/** The legacy stamp: focus label, serif duration, time range. Parts opt in. */
+@Composable
+private fun BoxScope.PostStamp(
+    tag: String?,
+    durationSec: Long,
+    range: String,
+    showFocus: Boolean,
+    showDuration: Boolean,
+    showTime: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier) {
+        if (showFocus) {
+            tag?.trim()?.takeIf(String::isNotEmpty)?.let { label ->
+                Text(
+                    label.uppercase(Locale.US),
+                    style = LatentTypography.sansSemibold.copy(fontSize = 12.sp, letterSpacing = 1.6.sp),
+                    color = LatentColors.Paper.copy(alpha = 0.9f),
+                )
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+        if (showDuration) {
+            Text(formatDuration(durationSec), style = LatentTypography.serif, color = LatentColors.Paper)
+        }
+        if (showTime) {
+            Text(
+                range,
+                style = LatentTypography.mono,
+                color = LatentColors.Paper.copy(alpha = 0.85f),
+            )
+        }
+    }
+}
+
+/**
+ * The multi-focus stamp the iPad feed uses: a translucent Time / Focus / Started
+ * card with one row per tag and the clock time that stretch began.
+ */
+@Composable
+private fun BoxScope.FocusStamp(s: Session, modifier: Modifier = Modifier) {
+    val focuses = remember(s.id, s.focuses) { s.focuses.sortedBy { it.order } }
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier
+            .widthIn(max = 320.dp)
+            .clip(shape)
+            .background(Color.Black.copy(alpha = 0.42f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Time",
+                style = LatentTypography.sansSemibold.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                color = LatentColors.Paper.copy(alpha = 0.7f),
+                modifier = Modifier.width(56.dp),
+            )
+            Text(
+                "Focus",
+                style = LatentTypography.sansSemibold.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                color = LatentColors.Paper.copy(alpha = 0.7f),
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "Started",
+                style = LatentTypography.sansSemibold.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                color = LatentColors.Paper.copy(alpha = 0.7f),
+                modifier = Modifier.width(76.dp),
+                textAlign = TextAlign.End,
+            )
+        }
+        var elapsed = 0L
+        focuses.forEach { f ->
+            val startedAt = s.startedAtSec + elapsed
+            elapsed += f.seconds
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    spanLabel(f.seconds),
+                    style = LatentTypography.mono.copy(fontSize = 12.sp),
+                    color = LatentColors.Paper,
+                    modifier = Modifier.width(56.dp),
+                )
+                Text(
+                    f.label,
+                    style = LatentTypography.sans.copy(fontSize = 13.sp),
+                    color = LatentColors.Paper,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    clockAt(startedAt),
+                    style = LatentTypography.mono.copy(fontSize = 12.sp),
+                    color = LatentColors.Paper.copy(alpha = 0.85f),
+                    modifier = Modifier.width(76.dp),
+                    textAlign = TextAlign.End,
+                )
+            }
+        }
+    }
+}
+
+/**
  * A friend's session as a card: who, the poster with its serif duration, the
  * heart and comment counts, who gave kudos, and what it was for.
  *
@@ -362,6 +515,8 @@ fun SessionCard(
     posterOverlay: (@Composable BoxScope.() -> Unit)? = null,
     mutedState: Boolean? = null,
     onToggleMute: (() -> Unit)? = null,
+    /** Feed autoplay: draw the clip on the card itself, with no player chrome. */
+    autoPlay: Boolean = false,
 ) {
     val repo = SocialRepository.shared
     val scope = rememberCoroutineScope()
@@ -430,6 +585,23 @@ fun SessionCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+            }
+            // Feed autoplay: the clip plays inside the same poster frame, so the
+            // layout does not change between the still and the moving picture.
+            // Muted until the viewer asks for sound; a tap still opens the post.
+            if (autoPlay) {
+                val source: android.net.Uri? = s.videoLocalPath
+                    ?.let { File(it) }
+                    ?.takeIf { it.exists() }
+                    ?.let { android.net.Uri.fromFile(it) }
+                    ?: s.videoRemoteUrl?.let { android.net.Uri.parse(it) }
+                if (source != null) {
+                    com.blatant.latent.feature.session.VideoSurface(
+                        uri = source,
+                        muted = muted,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
             // a soft floor so the serif duration always reads
             Box(
@@ -619,20 +791,22 @@ fun SessionCard(
                 }
             }
 
-            Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
-                s.tag?.trim()?.takeIf(String::isNotEmpty)?.let { tag ->
-                    Text(
-                        tag.uppercase(Locale.US),
-                        style = LatentTypography.sansSemibold.copy(fontSize = 12.sp, letterSpacing = 1.6.sp),
-                        color = LatentColors.Paper.copy(alpha = 0.9f),
-                    )
-                    Spacer(Modifier.height(4.dp))
-                }
-                Text(formatDuration(s.durationSec), style = LatentTypography.serif, color = LatentColors.Paper)
-                Text(
-                    range,
-                    style = LatentTypography.mono,
-                    color = LatentColors.Paper.copy(alpha = 0.85f),
+            // Stamp: the post owns this. A post with layout flags is drawn exactly
+            // as asked (label / duration / time range, a multi-focus card, or
+            // nothing at all when the stamp is hidden or already part of the clip);
+            // an older post with no format data keeps the legacy stamp.
+            val plan = stampPlan(s)
+            when {
+                plan.multiFocus -> FocusStamp(s, Modifier.align(Alignment.BottomStart).padding(16.dp))
+                !plan.visible -> Unit
+                else -> PostStamp(
+                    tag = s.tag,
+                    durationSec = s.durationSec,
+                    range = range,
+                    showFocus = plan.showFocus,
+                    showDuration = plan.showDuration,
+                    showTime = plan.showTime,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(16.dp),
                 )
             }
             // Mute toggle bottom-right. In the feed the card owns local state; the

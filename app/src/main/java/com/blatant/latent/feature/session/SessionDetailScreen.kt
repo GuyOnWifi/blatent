@@ -381,7 +381,7 @@ private fun DetailCard(
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun VideoSurface(uri: Uri, muted: Boolean, modifier: Modifier) {
+internal fun VideoSurface(uri: Uri, muted: Boolean, modifier: Modifier) {
     val context = LocalContext.current
     val player = remember(uri) {
         // Start sooner: wait for a quarter second of buffer instead of the

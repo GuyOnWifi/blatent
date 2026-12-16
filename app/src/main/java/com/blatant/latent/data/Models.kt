@@ -54,6 +54,41 @@ data class Song(
     }
 }
 
+/** One stretch inside a multi-focus session: a `session_tags` row. */
+data class SessionFocus(
+    val label: String,
+    val seconds: Long,
+    val order: Int = 0,
+)
+
+/**
+ * The per-post presentation the iPhone writes into `sessions.post_card`.
+ *
+ * A `null` flag means the post predates the layout flags, so the card keeps the
+ * legacy stamp (focus label, duration, time range) older posts have always had.
+ * When the flags are present they are authoritative: the author may have asked
+ * for a different stamp, or for none at all.
+ */
+data class PostCard(
+    val showFocus: Boolean? = null,
+    val showDuration: Boolean? = null,
+    val showTime: Boolean? = null,
+    val hidesStamp: Boolean? = null,
+    /** Kinds already drawn into the media card itself, e.g. `stamp`. */
+    val embeddedKinds: List<String> = emptyList(),
+    val stickerCenterX: Float? = null,
+    val stickerCenterY: Float? = null,
+    val stickerWidthFraction: Float? = null,
+) {
+    /** True when this row carries layout data from a build that knows the flags. */
+    val described: Boolean
+        get() = showFocus != null || showDuration != null || showTime != null || hidesStamp != null
+
+    /** The stamp is part of the card render, so drawing ours would double it. */
+    val stampEmbedded: Boolean
+        get() = embeddedKinds.any { it.equals("stamp", ignoreCase = true) }
+}
+
 /** Someone tagged in a post. */
 data class TaggedPerson(
     val handle: String,
@@ -79,6 +114,10 @@ data class Session(
     val sharedAtSec: Long? = null,
     /** Attached song, pushed as `post_card.song`. */
     val song: Song? = null,
+    /** The tag rows behind [tag], in the order the poster worked them. */
+    val focuses: List<SessionFocus> = emptyList(),
+    /** How this post wants its stamp drawn, straight from `post_card`. */
+    val postCard: PostCard? = null,
     /**
      * People tagged in this post, shown in the "In this post" sheet. Resolved
      * best-effort from the shared backend; empty when there are none (or when

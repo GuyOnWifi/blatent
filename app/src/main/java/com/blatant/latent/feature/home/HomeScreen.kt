@@ -1,6 +1,9 @@
 package com.blatant.latent.feature.home
 
 import androidx.compose.ui.unit.IntOffset
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.draw.rotate
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.animation.core.tween
@@ -50,6 +53,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -176,6 +181,47 @@ fun HomeScreen(nav: NavHostController) {
     val listState = rememberLazyListState()
     LaunchedEffect(groupsTab) { listState.scrollToItem(0) }
 
+    // Feed autoplay: one clip at a time, the one with the most pixels on screen,
+    // and only while Home is actually resumed. Audio starts muted.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var feedResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            feedResumed = event == Lifecycle.Event.ON_RESUME
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    var feedMuted by rememberSaveable { mutableStateOf(true) }
+    val playableIds = remember(feed.items) {
+        feed.items.filter { it.session.videoLocalPath != null || it.session.videoRemoteUrl != null }
+            .map { it.session.id }
+            .toSet()
+    }
+    val autoPlayId by remember(listState, playableIds) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val viewport = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+            var bestId: String? = null
+            var bestVisible = 0
+            info.visibleItemsInfo.forEach { vi ->
+                val key = vi.key as? String ?: return@forEach
+                if (key !in playableIds) return@forEach
+                val top = maxOf(vi.offset, info.viewportStartOffset)
+                val bottom = minOf(vi.offset + vi.size, info.viewportEndOffset)
+                val visible = (bottom - top).coerceAtLeast(0)
+                if (visible > bestVisible) {
+                    bestVisible = visible
+                    bestId = key
+                }
+            }
+            // "Mostly visible" means at least half the card, so a sliver never plays.
+            if (bestId != null && bestVisible * 2 >= viewport) bestId else null
+        }
+    }
+
     // Tapping the comment icon opens the Comments sheet over the feed, the way
     // iOS does, instead of jumping to the full History page.
     var commentsFor by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -297,6 +343,7 @@ fun HomeScreen(nav: NavHostController) {
                     )
                 }
                 else -> items(feed.items, key = { it.session.id.ifBlank { it.session.id.hashCode().toString() + it.session.startedAtSec } }) { item: FeedItem ->
+                    val isMinePlaying = feedResumed && autoPlayId == item.session.id
                     SessionCard(
                         item = item,
                         onOpen = { nav.navigate(Routes.session(item.session.id)) },
@@ -306,6 +353,9 @@ fun HomeScreen(nav: NavHostController) {
                         },
                         onProfile = { h -> nav.navigate(Routes.friend(h)) },
                         modifier = Modifier.padding(bottom = 18.dp),
+                        autoPlay = isMinePlaying,
+                        mutedState = feedMuted,
+                        onToggleMute = { feedMuted = !feedMuted },
                     )
                 }
             }
@@ -619,25 +669,34 @@ private data class StoryGroup(val status: RingStatus, val people: List<StoryRing
 /**
  * Groups friends into the three native ring buckets from data the app actually
  * has: presence for live, nudges received (Activity) for nudged, and friends
- * who logged today for done. Each person appears in one bucket, live first.
+ * who logged today for done.
+ *
+ * Live wins over Nudged (a live friend is announced by the red ring, not by an
+ * old nudge), but Done is its own bucket: someone who is live right now has also
+ * logged today, and iOS lists them in both. Sharing one seen-set across all three
+ * was what made Done undercount. Done eligibility itself is per-friend local time
+ * (see FriendsRepository.fetchLoggedToday), and the count is just this list's size,
+ * so the badge and the expanded rows can never disagree.
  */
 private fun storyGroups(
     live: List<LiveNowUser>,
     friends: List<Person>,
     activity: List<ActivityItem>,
 ): List<StoryGroup> {
-    val seen = mutableSetOf<String>()
-    fun add(target: MutableList<StoryRing>, ring: StoryRing) {
-        val k = ring.handle.lowercase()
-        if (k.isBlank() || !seen.add(k)) return
-        target += ring
+    val seenLive = mutableSetOf<String>()
+    val seenNudged = mutableSetOf<String>()
+    val seenDone = mutableSetOf<String>()
+
+    fun ring(handle: String, displayName: String, avatarUrl: String?): StoryRing? {
+        val h = handle.trim()
+        if (h.isBlank()) return null
+        return StoryRing(h, displayName.ifBlank { h }, avatarUrl)
     }
 
     val liveRings = mutableListOf<StoryRing>()
     for (u in live) {
-        val h = u.handle.trim()
-        if (h.isBlank()) continue
-        add(liveRings, StoryRing(h, u.displayName.ifBlank { h }, u.avatarUrl))
+        val r = ring(u.handle, u.displayName, u.avatarUrl) ?: continue
+        if (seenLive.add(r.handle.lowercase())) liveRings += r
     }
 
     val nudgedRings = mutableListOf<StoryRing>()
@@ -645,17 +704,19 @@ private fun storyGroups(
         if (item.kind != ActivityKind.Nudge) continue
         val actors = item.actors.ifEmpty { listOfNotNull(item.primaryActor) }
         for (a in actors) {
-            val h = a.handle?.trim()?.takeIf { it.isNotBlank() } ?: continue
-            add(nudgedRings, StoryRing(h, a.displayName?.takeIf { it.isNotBlank() } ?: h, a.avatarUrl))
+            val r = ring(a.handle.orEmpty(), a.displayName.orEmpty(), a.avatarUrl) ?: continue
+            val k = r.handle.lowercase()
+            // Already wearing the live ring: one avatar, not two.
+            if (k in seenLive) continue
+            if (seenNudged.add(k)) nudgedRings += r
         }
     }
 
     val doneRings = mutableListOf<StoryRing>()
     for (p in friends) {
         if (p.loggedToday != true) continue
-        val h = p.handle.trim()
-        if (h.isBlank()) continue
-        add(doneRings, StoryRing(h, p.displayName.ifBlank { h }, p.avatarUrl))
+        val r = ring(p.handle, p.displayName, p.avatarUrl) ?: continue
+        if (seenDone.add(r.handle.lowercase())) doneRings += r
     }
 
     return listOfNotNull(

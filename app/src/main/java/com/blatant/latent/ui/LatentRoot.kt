@@ -1,5 +1,7 @@
 package com.blatant.latent.ui
 
+import com.blatant.latent.core.ui.NativeIcons
+
 import android.content.res.Configuration
 
 import androidx.compose.foundation.background
@@ -714,9 +716,9 @@ private fun LatentBottomBar(nav: NavHostController, hidden: Boolean = false) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!hidden) {
-                TabSlot(Icons.Rounded.Home, "Home", route == Routes.HOME || route == null) { go(Routes.HOME) }
-                TabSlot(Icons.Rounded.CameraAlt, "Record", route == Routes.RECORD) { go(Routes.RECORD) }
-                TabSlot(Icons.Rounded.Person, "Profile", route == Routes.PROFILE) { go(Routes.PROFILE) }
+                TabSlot(NativeIcons.Home, "Home", route == Routes.HOME || route == null) { go(Routes.HOME) }
+                TabSlot(NativeIcons.Camera, "Record", route == Routes.RECORD) { go(Routes.RECORD) }
+                TabSlot(NativeIcons.Person, "Profile", route == Routes.PROFILE) { go(Routes.PROFILE) }
             }
         }
     }

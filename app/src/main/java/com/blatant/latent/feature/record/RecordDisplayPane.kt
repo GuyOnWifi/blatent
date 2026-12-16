@@ -2,6 +2,7 @@
 
 package com.blatant.latent.feature.record
 
+import com.blatant.latent.core.ui.NativeIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,11 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -49,7 +45,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -125,7 +120,7 @@ internal fun RecordDisplayPane(
             BrightnessBlock(
                 label = "Video Brightness",
                 value = dimVideo,
-                icon = Icons.Rounded.Videocam,
+                icon = NativeIcons.Videocam,
                 caption = DimCopy::video,
                 onChange = onDimVideo,
                 onLive = {
@@ -137,14 +132,14 @@ internal fun RecordDisplayPane(
             BrightnessBlock(
                 label = "Clock Brightness",
                 value = dimClock,
-                icon = Icons.Rounded.Schedule,
+                icon = NativeIcons.Clock,
                 caption = DimCopy::clock,
                 onChange = onDimClock,
                 onLive = onLiveClock,
             )
 
             Spacer(Modifier.height(12.dp))
-            SegmentHeader("Automatic Dimming", Icons.Rounded.Bedtime)
+            SegmentHeader("Automatic Dimming", NativeIcons.Moon)
             Spacer(Modifier.height(6.dp))
             Row(
                 Modifier.fillMaxWidth(),
@@ -162,7 +157,7 @@ internal fun RecordDisplayPane(
             PaneHelp(DimCopy.automatic(dimDelaySec, liveVideo))
 
             Spacer(Modifier.height(12.dp))
-            SegmentHeader("Alarm", Icons.Rounded.Alarm)
+            SegmentHeader("Alarm", NativeIcons.Alarm)
             Spacer(Modifier.height(6.dp))
             Row(
                 Modifier.fillMaxWidth(),

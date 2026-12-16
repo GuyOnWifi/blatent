@@ -1,5 +1,7 @@
 package com.blatant.latent.feature.friends
 
+import com.blatant.latent.core.ui.NativeIcons
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -375,7 +377,7 @@ fun FriendsScreen(nav: NavHostController) {
                         .clickable(role = Role.Button, onClickLabel = "Your invite code") { showQr = true },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.QrCode2, "Your invite code", Modifier.size(20.dp), tint = LatentColors.Paper)
+                    Icon(NativeIcons.Qr, "Your invite code", Modifier.size(20.dp), tint = LatentColors.Paper)
                 }
             }
         }
@@ -402,7 +404,7 @@ fun FriendsScreen(nav: NavHostController) {
                     onValueChange = { query = it; note = null },
                     placeholder = { Text("Search friends or add someone", color = LatentColors.Text2) },
                     leadingIcon = {
-                        Icon(Icons.Rounded.Search, null, Modifier.size(20.dp), tint = LatentColors.Text3)
+                        Icon(NativeIcons.Search, null, Modifier.size(20.dp), tint = LatentColors.Text3)
                     },
                     trailingIcon = if (query.isNotEmpty()) {
                         {
@@ -411,7 +413,7 @@ fun FriendsScreen(nav: NavHostController) {
                                     .clickable(role = Role.Button, onClickLabel = "Clear search") { query = "" },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.Close, "Clear search", Modifier.size(17.dp), tint = LatentColors.Text2)
+                                Icon(NativeIcons.Close, "Clear search", Modifier.size(17.dp), tint = LatentColors.Text2)
                             }
                         }
                     } else null,
@@ -493,16 +495,16 @@ fun FriendsScreen(nav: NavHostController) {
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 HeaderTile("Messages", enabled = "sms-link" !in busy, content = {
-                    Icon(Icons.Rounded.ChatBubble, null, Modifier.size(24.dp), tint = LatentColors.Paper)
+                    Icon(NativeIcons.ChatBubble, null, Modifier.size(24.dp), tint = LatentColors.Paper)
                 }) { smsInvite(null) }
                 HeaderTile("Share", enabled = "share-link" !in busy, content = {
-                    Icon(Icons.Rounded.IosShare, null, Modifier.size(24.dp), tint = LatentColors.Paper)
+                    Icon(NativeIcons.Share, null, Modifier.size(24.dp), tint = LatentColors.Paper)
                 }) { shareInvite() }
                 HeaderTile("Copy link", enabled = "copy-link" !in busy, content = {
-                    Icon(Icons.Rounded.Link, null, Modifier.size(24.dp), tint = LatentColors.Paper)
+                    Icon(NativeIcons.Link, null, Modifier.size(24.dp), tint = LatentColors.Paper)
                 }) { copyInvite() }
                 HeaderTile("Contacts", enabled = "sms-link" !in busy, content = {
-                    Icon(Icons.Rounded.Contacts, null, Modifier.size(24.dp), tint = LatentColors.Paper)
+                    Icon(NativeIcons.Contacts, null, Modifier.size(24.dp), tint = LatentColors.Paper)
                 }) { openContacts() }
             }
         }
@@ -578,11 +580,11 @@ fun FriendsScreen(nav: NavHostController) {
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Rounded.SwapVert, null, Modifier.size(13.dp), tint = LatentColors.Text2)
+                        Icon(NativeIcons.SwapVert, null, Modifier.size(13.dp), tint = LatentColors.Text2)
                         Spacer(Modifier.width(4.dp))
                         Text(sort.label, style = LatentTypography.sans.copy(fontSize = 12.sp), color = LatentColors.Paper)
                         Spacer(Modifier.width(2.dp))
-                        Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(14.dp), tint = LatentColors.Text2)
+                        Icon(NativeIcons.ChevronDown, null, Modifier.size(14.dp), tint = LatentColors.Text2)
                     }
                     DropdownMenu(
                         expanded = sortMenu,
@@ -595,7 +597,7 @@ fun FriendsScreen(nav: NavHostController) {
                                     Text(option.label, style = LatentTypography.sans, color = LatentColors.Paper)
                                 },
                                 trailingIcon = if (option == sort) {
-                                    { Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = LatentColors.Accent) }
+                                    { Icon(NativeIcons.Check, null, Modifier.size(16.dp), tint = LatentColors.Accent) }
                                 } else null,
                                 onClick = { sortName = option.name; sortMenu = false },
                             )
@@ -752,7 +754,7 @@ private fun SuggestionCard(
                 .clickable(role = Role.Button, onClickLabel = "Hide suggestion", onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Close, "Hide suggestion", Modifier.size(15.dp), tint = LatentColors.Text3)
+            Icon(NativeIcons.Close, "Hide suggestion", Modifier.size(15.dp), tint = LatentColors.Text3)
         }
     }
 }
@@ -773,7 +775,7 @@ private fun Bell(on: Boolean, enabled: Boolean, onToggle: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            if (on) Icons.Rounded.Notifications else Icons.Outlined.NotificationsNone,
+            if (on) NativeIcons.BellSolid else NativeIcons.Bell,
             if (on) "Live alerts on" else "Live alerts off",
             Modifier.size(22.dp),
             tint = if (on) LatentColors.Accent else LatentColors.Text3,
@@ -917,7 +919,7 @@ private fun CheckedToday() {
         Modifier.size(26.dp).clip(CircleShape).background(Color(0xFF5ABE62)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Rounded.Check, "Logged today", Modifier.size(16.dp), tint = LatentColors.Ink)
+        Icon(NativeIcons.Check, "Logged today", Modifier.size(16.dp), tint = LatentColors.Ink)
     }
 }
 

@@ -2,6 +2,7 @@
 
 package com.blatant.latent.feature.record
 
+import com.blatant.latent.core.ui.NativeIcons
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -30,20 +31,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Redo
-import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.CropRotate
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Gesture
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.TextFields
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -189,7 +178,7 @@ internal fun ClipPlayer(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, "Play again", Modifier.size(40.dp), tint = LatentColors.Paper)
+                    Icon(NativeIcons.Play, "Play again", Modifier.size(40.dp), tint = LatentColors.Paper)
                 }
             }
         }
@@ -288,7 +277,7 @@ internal fun PausedRecordingScreen(
                 .clickable(role = Role.Button, onClickLabel = "Cancel recording") { onClose() },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Close, "Cancel recording", Modifier.size(22.dp), tint = LatentColors.Paper)
+            Icon(NativeIcons.Close, "Cancel recording", Modifier.size(22.dp), tint = LatentColors.Paper)
         }
         // Thin playback progress line above the bottom controls, tracking the clip.
         Box(
@@ -330,7 +319,7 @@ internal fun PausedRecordingScreen(
                     .clickable(role = Role.Button, onClickLabel = "Finish and review") { onCheck() },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Check, "Finish and review", Modifier.size(22.dp), tint = LatentColors.Paper)
+                Icon(NativeIcons.Check, "Finish and review", Modifier.size(22.dp), tint = LatentColors.Paper)
             }
         }
     }
@@ -442,7 +431,7 @@ internal fun ReviewScreen(
                 .clickable(role = Role.Button, onClickLabel = "Close review", onClick = onClose),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Close, "Close review", Modifier.size(22.dp), tint = LatentColors.Paper)
+            Icon(NativeIcons.Close, "Close review", Modifier.size(22.dp), tint = LatentColors.Paper)
         }
         // Right tool column.
         Column(
@@ -452,12 +441,12 @@ internal fun ReviewScreen(
                 .padding(end = 12.dp, top = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            ReviewTool(Icons.Rounded.ContentCut, "Edit video") { editOpen = true }
+            ReviewTool(NativeIcons.Scissors, "Edit video") { editOpen = true }
             ReviewTool(Icons.Rounded.CropRotate, "Rotate")
-            ReviewTool(Icons.Rounded.VisibilityOff, "Hide")
-            ReviewTool(Icons.Rounded.AutoAwesome, "Sparkle")
+            ReviewTool(NativeIcons.EyeOff, "Hide")
+            ReviewTool(NativeIcons.Sparkle, "Sparkle")
             ReviewTool(Icons.Rounded.Gesture, "Draw")
-            ReviewTool(Icons.Rounded.TextFields, "Text")
+            ReviewTool(NativeIcons.TextFields, "Text")
         }
         // "+" add pill near the bottom of the video.
         Box(
@@ -628,7 +617,7 @@ internal fun EditVideoSheet(
                         .clickable(role = Role.Button, onClickLabel = "Close editor", onClick = onDismiss),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Close, "Close editor", Modifier.size(24.dp), tint = LatentColors.Paper)
+                    Icon(NativeIcons.Close, "Close editor", Modifier.size(24.dp), tint = LatentColors.Paper)
                 }
                 Text(
                     "Edit video",
@@ -689,7 +678,7 @@ internal fun EditVideoSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        if (playing) NativeIcons.Pause else NativeIcons.Play,
                         if (playing) "Pause" else "Play",
                         Modifier.size(24.dp),
                         tint = LatentColors.Paper,
@@ -720,7 +709,7 @@ internal fun EditVideoSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        Icons.AutoMirrored.Rounded.Undo,
+                        NativeIcons.Undo,
                         "Undo",
                         Modifier.size(22.dp),
                         tint = if (undoStack.isEmpty()) LatentColors.Text3.copy(alpha = 0.4f) else LatentColors.Paper,
@@ -901,7 +890,7 @@ internal fun EditVideoSheet(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                EditTool(Icons.Rounded.ContentCut, "Split", enabled = true) {
+                EditTool(NativeIcons.Scissors, "Split", enabled = true) {
                     // Split the piece containing the playhead (source position),
                     // never within a hair of an existing edge.
                     val at = playheadFrac.coerceIn(0f, 1f)
@@ -917,7 +906,7 @@ internal fun EditVideoSheet(
                         selected = null
                     }
                 }
-                EditTool(Icons.Rounded.DeleteOutline, "Delete", enabled = true) {
+                EditTool(NativeIcons.Trash, "Delete", enabled = true) {
                     val sel = selected
                     if (sel == null) {
                         showDeleteHint = true
@@ -931,7 +920,7 @@ internal fun EditVideoSheet(
                         }
                     }
                 }
-                EditTool(Icons.Rounded.Timer, "Speed", enabled = true) {
+                EditTool(NativeIcons.Clock, "Speed", enabled = true) {
                     speedOpen = !speedOpen
                 }
             }

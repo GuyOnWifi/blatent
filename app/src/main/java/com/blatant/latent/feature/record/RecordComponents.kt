@@ -1,5 +1,6 @@
 package com.blatant.latent.feature.record
 
+import com.blatant.latent.core.ui.NativeIcons
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
@@ -50,10 +51,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -367,7 +364,7 @@ internal fun LockedInPill(
         )
         Spacer(Modifier.width(2.dp))
         Icon(
-            Icons.Rounded.KeyboardArrowDown,
+            NativeIcons.ChevronDown,
             contentDescription = null,
             tint = LatentColors.Paper.copy(alpha = 0.55f),
             modifier = Modifier.size(16.dp),
@@ -639,7 +636,7 @@ internal fun CameraOffPill(modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            Icons.Rounded.Lock,
+            NativeIcons.Lock,
             contentDescription = null,
             tint = LatentColors.Paper.copy(alpha = 0.9f),
             modifier = Modifier.size(14.dp),
@@ -656,7 +653,8 @@ internal fun CameraOffPill(modifier: Modifier = Modifier) {
 /**
  * The record button: a butter circle inside a still ring of short radial
  * dashes. Locking in morphs the circle into a smaller rounded-square stop
- * button inside the same ring; ending morphs it back. The ring never turns.
+ * button, and the ring thins to sparse diamond ticks; ending morphs it back.
+ * The ring never turns.
  */
 @Composable
 internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -693,27 +691,58 @@ internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> U
 }
 
 /**
- * The radial-dash ring. Static: it does not rotate while recording.
+ * The ring around the record button. Static: it never rotates.
+ *
+ * Idle, it is 44 short radial dashes. While recording (stop squircle showing) the
+ * native app thins it to a sparser ring of small diamond-shaped ticks, each a
+ * rhombus elongated along the radius, so the gold stop button reads as framed by
+ * dots rather than a dense dial.
  */
 @Composable
 private fun TickRing(recording: Boolean) {
     Canvas(Modifier.fillMaxSize()) {
-        val ticks = 44
-        val outer = size.minDimension / 2f - 2.dp.toPx()
-        val inner = outer - 6.dp.toPx()
         val c = center
+        if (!recording) {
+            val ticks = 44
+            val outer = size.minDimension / 2f - 2.dp.toPx()
+            val inner = outer - 6.dp.toPx()
+            for (i in 0 until ticks) {
+                val a = (2 * PI * i / ticks).toFloat()
+                drawLine(
+                    color = LatentColors.Paper.copy(alpha = 0.7f),
+                    start = Offset(c.x + inner * cos(a), c.y + inner * sin(a)),
+                    end = Offset(c.x + outer * cos(a), c.y + outer * sin(a)),
+                    strokeWidth = 1.6.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+            return@Canvas
+        }
+        val ticks = RecordingTickCount
+        val mid = size.minDimension / 2f - 6.dp.toPx()
+        val halfLen = 2.4.dp.toPx() // along the radius
+        val halfWid = 1.3.dp.toPx() // across it
+        val color = LatentColors.Paper.copy(alpha = 0.9f)
+        val diamond = Path()
         for (i in 0 until ticks) {
-            val a = (2 * PI * i / ticks).toFloat()
-            drawLine(
-                color = LatentColors.Paper.copy(alpha = if (recording) 0.9f else 0.7f),
-                start = Offset(c.x + inner * cos(a), c.y + inner * sin(a)),
-                end = Offset(c.x + outer * cos(a), c.y + outer * sin(a)),
-                strokeWidth = 1.6.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
+            val a = (2 * PI * i / ticks - PI / 2).toFloat()
+            val ux = cos(a)
+            val uy = sin(a)
+            val cx = c.x + mid * ux
+            val cy = c.y + mid * uy
+            diamond.reset()
+            diamond.moveTo(cx + halfLen * ux, cy + halfLen * uy)
+            diamond.lineTo(cx - halfWid * uy, cy + halfWid * ux)
+            diamond.lineTo(cx - halfLen * ux, cy - halfLen * uy)
+            diamond.lineTo(cx + halfWid * uy, cy - halfWid * ux)
+            diamond.close()
+            drawPath(diamond, color)
         }
     }
 }
+
+/** Number of diamond ticks around the stop button while recording. */
+internal const val RecordingTickCount = 24
 
 @Composable
 internal fun PillButton(label: String, primary: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -826,7 +855,7 @@ internal fun LockedInPopout(
                         color = LatentColors.Paper,
                     )
                     Icon(
-                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        NativeIcons.ChevronRight,
                         contentDescription = null,
                         tint = LatentColors.Paper.copy(alpha = 0.55f),
                         modifier = Modifier.size(16.dp),

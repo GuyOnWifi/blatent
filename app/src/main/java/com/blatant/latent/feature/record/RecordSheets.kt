@@ -1,5 +1,6 @@
 package com.blatant.latent.feature.record
 
+import com.blatant.latent.core.ui.NativeIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,12 +20,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.AppBlocking
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.DoNotDisturbOn
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -169,7 +164,7 @@ internal fun ModeSheet(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 Icon(
-                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    NativeIcons.ChevronRight,
                     contentDescription = null,
                     tint = LatentColors.Text3,
                     modifier = Modifier.size(18.dp),
@@ -441,7 +436,7 @@ internal fun FocusSettingsSheet(
             Spacer(Modifier.height(16.dp))
 
             ToggleRow(
-                icon = Icons.Rounded.Videocam,
+                icon = NativeIcons.Videocam,
                 title = "Camera",
                 caption = when {
                     recording -> "Applies to your next session."
@@ -452,7 +447,7 @@ internal fun FocusSettingsSheet(
                 onChecked = onCameraOn,
             )
             ToggleRow(
-                icon = Icons.Rounded.Bedtime,
+                icon = NativeIcons.Moon,
                 title = "Auto-dim",
                 caption = "Dims the screen a few seconds after you stop touching it. Saves battery, keeps recording.",
                 checked = autoDim,
@@ -518,14 +513,14 @@ internal fun FocusSettingsSheet(
 
             Spacer(Modifier.height(18.dp))
             LinkRow(
-                icon = Icons.Rounded.DoNotDisturbOn,
+                icon = NativeIcons.MinusCircle,
                 title = "Silence notifications",
                 caption = if (dndGranted) "Do Not Disturb turns on while you record."
                 else "Allow Do Not Disturb access so Latent can quiet your phone.",
                 onClick = onOpenDndAccess,
             )
             LinkRow(
-                icon = Icons.Rounded.AppBlocking,
+                icon = NativeIcons.Phone,
                 title = "Blocked apps",
                 caption = when (blockedApps) {
                     0 -> "None yet. Leaving Latent always pauses the clock."
@@ -584,7 +579,7 @@ private fun ToggleRow(
 private fun LinkRow(icon: ImageVector, title: String, caption: String, onClick: () -> Unit) {
     SettingRow(icon, title, caption, onClick = onClick, role = Role.Button) {
         Icon(
-            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            NativeIcons.ChevronRight,
             contentDescription = null,
             tint = LatentColors.Text3,
         )

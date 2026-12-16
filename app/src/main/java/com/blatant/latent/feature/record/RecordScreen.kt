@@ -1,5 +1,6 @@
 package com.blatant.latent.feature.record
 
+import com.blatant.latent.core.ui.NativeIcons
 import android.Manifest
 import android.app.NotificationManager
 import android.content.Intent
@@ -54,20 +55,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AppBlocking
-import androidx.compose.material.icons.rounded.AvTimer
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Cameraswitch
-import androidx.compose.material.icons.rounded.Collections
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.HourglassBottom
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -696,7 +683,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // Upside down is reverse portrait, so it uses the portrait layout.
         val tuneIcon: @Composable () -> Unit = {
             OverlayIcon(
-                Icons.Rounded.Tune,
+                NativeIcons.Sliders,
                 contentDescription = if (showDisplayPane) "Hide display settings" else "Display settings",
                 onClick = { showDisplayPane = !showDisplayPane },
                 enabled = !locked,
@@ -707,7 +694,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         }
         val lockIcon: @Composable () -> Unit = {
             OverlayIcon(
-                Icons.Rounded.Lock,
+                NativeIcons.Lock,
                 contentDescription = if (locked) "Unlock controls" else "Lock controls",
                 onClick = { locked = !locked },
                 size = 22,
@@ -717,7 +704,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         }
         val pencilIcon: @Composable () -> Unit = {
             OverlayIcon(
-                Icons.Rounded.Edit,
+                NativeIcons.PencilLine,
                 contentDescription = "Edit session",
                 onClick = {
                     Toast.makeText(
@@ -902,7 +889,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     Spacer(Modifier.height(14.dp))
                     DimToast(
                         secondsLeft = dimCountdown ?: 1,
-                        icon = Icons.Rounded.Bedtime,
+                        icon = NativeIcons.Moon,
                     )
                 }
             }
@@ -958,7 +945,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             if (cameraOnPref && !camGranted) {
                 Spacer(Modifier.height(16.dp))
                 StatusChip(
-                    icon = Icons.Rounded.VideocamOff,
+                    icon = NativeIcons.VideocamOff,
                     title = "Camera off",
                     subtitle = "Tap to allow filming",
                     modifier = Modifier
@@ -982,7 +969,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 .padding(start = 16.dp, top = 10.dp),
         ) {
             StatusChip(
-                icon = Icons.Rounded.AppBlocking,
+                icon = NativeIcons.Phone,
                 title = "Apps blocked",
                 subtitle = if (silenced) "notifications off" else "leaving pauses the clock",
                 modifier = Modifier.uprightCounterRotation(uprightRotation),
@@ -1019,7 +1006,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         val libraryControl: @Composable () -> Unit = {
             Box(Modifier.graphicsLayer { alpha = idleAlpha }) {
                 OverlayIcon(
-                    icon = Icons.Rounded.Collections,
+                    icon = NativeIcons.Drafts,
                     contentDescription = "Session library",
                     // Guarded instead of disabled so the glyph fades, not greys.
                     onClick = { if (!recording) nav.navigate(Routes.PROFILE) { launchSingleTop = true } },
@@ -1034,7 +1021,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             // "pause" simply did not exist for the user.
             if (recording) {
                 OverlayIcon(
-                    icon = Icons.Rounded.Pause,
+                    icon = NativeIcons.Pause,
                     contentDescription = "Pause the clock",
                     // Pause opens the same 15-minute paused/resume screen as stop.
                     onClick = { RecordController.finish(context) },
@@ -1053,7 +1040,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         }
         val flipControl: @Composable () -> Unit = {
             OverlayIcon(
-                icon = Icons.Rounded.Cameraswitch,
+                icon = NativeIcons.FlipCamera,
                 contentDescription = "Switch camera, ${lensLabel.lowercase()} camera",
                 onClick = { CameraRecorder.flipLens() },
                 enabled = showCamera && !locked,
@@ -1064,7 +1051,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             // Fades out once a session is recording, like native.
             Box(Modifier.graphicsLayer { alpha = idleAlpha }) {
                 OverlayIcon(
-                    icon = if (cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                    icon = if (cameraOn) NativeIcons.Videocam else NativeIcons.VideocamOff,
                     contentDescription = if (cameraOn) "Turn camera off" else "Turn camera on",
                     onClick = { if (!recording) toggleCamera() },
                     enabled = !locked,
@@ -1409,9 +1396,9 @@ private fun clockSeconds(session: ActiveSession?, mode: SessionMode, timerSec: L
     }
 
 private fun modeIcon(mode: SessionMode) = when (mode) {
-    SessionMode.STOPWATCH -> Icons.Rounded.AvTimer
-    SessionMode.TIMER -> Icons.Rounded.HourglassBottom
-    SessionMode.POMODORO -> Icons.Rounded.Timer
+    SessionMode.STOPWATCH -> NativeIcons.Stopwatch
+    SessionMode.TIMER -> NativeIcons.Hourglass
+    SessionMode.POMODORO -> NativeIcons.Clock
 }
 
 /**

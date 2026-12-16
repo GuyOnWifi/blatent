@@ -1,5 +1,6 @@
 package com.blatant.latent.feature.settings
 
+import com.blatant.latent.core.ui.NativeIcons
 import android.Manifest
 import android.app.Activity
 import android.content.ClipData
@@ -56,52 +57,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Feedback
-import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.IosShare
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.LocalFireDepartment
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WavingHand
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.BrightnessLow
-import androidx.compose.material.icons.rounded.ChatBubble
-import androidx.compose.material.icons.rounded.Collections
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Feedback
-import androidx.compose.material.icons.rounded.Forum
-import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.HelpOutline
-import androidx.compose.material.icons.rounded.IosShare
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.WavingHand
-import androidx.compose.material.icons.rounded.AlternateEmail
-import androidx.compose.material.icons.rounded.ChatBubbleOutline
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Tag
-import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -173,7 +130,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import com.blatant.latent.core.EmojiPickerDialog
-import androidx.compose.material.icons.rounded.AddReaction
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
@@ -418,7 +374,7 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
                     )
                 }
             }
-            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = LatentColors.Text3)
+            Icon(NativeIcons.ChevronRight, null, tint = LatentColors.Text3)
         }
         Spacer(Modifier.height(10.dp))
 
@@ -426,21 +382,21 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
         Spacer(Modifier.height(18.dp))
 
         SectionLabel("PREFERENCES")
-        PrefRow(Icons.Outlined.Notifications, "Notifications") { onOpen(Pane.Notifications) }
-        PrefRow(Icons.Outlined.VerifiedUser, "Privacy") { onOpen(Pane.Privacy) }
-        PrefRow(Icons.Outlined.Block, "Blocked accounts") { onOpen(Pane.BlockedAccounts) }
-        PrefRow(Icons.Outlined.Delete, "Recently deleted") { onOpen(Pane.Deleted) }
-        PrefRow(Icons.Outlined.Lock, "App blocking") { onOpen(Pane.BlockedApps) }
+        PrefRow(NativeIcons.Bell, "Notifications") { onOpen(Pane.Notifications) }
+        PrefRow(NativeIcons.Shield, "Privacy") { onOpen(Pane.Privacy) }
+        PrefRow(NativeIcons.Block, "Blocked accounts") { onOpen(Pane.BlockedAccounts) }
+        PrefRow(NativeIcons.Trash, "Recently deleted") { onOpen(Pane.Deleted) }
+        PrefRow(NativeIcons.Lock, "App blocking") { onOpen(Pane.BlockedApps) }
         PrefRow(null, "Language", subtitle = "English", glyph = "Aa") { showLanguage = true }
         PrefRow(
-            Icons.Outlined.LocalFireDepartment,
+            NativeIcons.Flame,
             "Streak week starts on",
             subtitle = streakStartLabel(weekStart),
         ) { pickingWeekStart = true }
-        ToggleRow(Icons.Outlined.Public, "Sync over cellular", sync) { on ->
+        ToggleRow(NativeIcons.Globe, "Sync over cellular", sync) { on ->
             scope.launch { Prefs.setSyncOverCellular(on) }
         }
-        ToggleRow(Icons.Outlined.AutoAwesome, "Haptics", haptics) { on ->
+        ToggleRow(NativeIcons.Sparkle, "Haptics", haptics) { on ->
             scope.launch { Prefs.setHaptics(on) }
         }
         ToggleRow(Icons.Outlined.WavingHand, "Nudge reveals", nudge) { on ->
@@ -449,13 +405,13 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
 
         Spacer(Modifier.height(18.dp))
         SectionLabel("SUPPORT")
-        PrefRow(Icons.AutoMirrored.Outlined.HelpOutline, "Help & support") {
+        PrefRow(NativeIcons.Help, "Help & support") {
             openLink(context, "mailto:$SUPPORT_EMAIL?subject=${Uri.encode("Latent help")}", "No email app found.")
         }
-        PrefRow(Icons.Outlined.Feedback, "Send feedback") {
+        PrefRow(NativeIcons.ChatBubble, "Send feedback") {
             openLink(context, "mailto:$SUPPORT_EMAIL?subject=${Uri.encode("Latent feedback")}", "No email app found.")
         }
-        PrefRow(Icons.Outlined.Forum, "Join our Discord") {
+        PrefRow(NativeIcons.ChatBubble, "Join our Discord") {
             openLink(context, DISCORD_URL, "Couldn't open Discord.")
         }
 
@@ -569,7 +525,7 @@ private fun InviteTilesCard() {
                         .onFailure { toast("No messaging app found.") }
                 }
             }
-            InviteTile("Share", Icons.Outlined.IosShare) {
+            InviteTile("Share", NativeIcons.Share) {
                 scope.launch {
                     val link = currentInviteLink()
                     if (link == null) {
@@ -582,7 +538,7 @@ private fun InviteTilesCard() {
                         .onFailure { toast("Couldn't open the share sheet.") }
                 }
             }
-            InviteTile("Copy link", Icons.Outlined.Link) {
+            InviteTile("Copy link", NativeIcons.Link) {
                 scope.launch {
                     val link = currentInviteLink()
                     if (link == null) {
@@ -678,7 +634,7 @@ private fun PrefRow(
         }
         Spacer(Modifier.width(2.dp))
         Icon(
-            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            NativeIcons.ChevronRight,
             null,
             tint = LatentColors.Text3,
             modifier = Modifier.size(22.dp),
@@ -814,10 +770,10 @@ private fun NotificationsPane() {
         SectionLabel("WHAT YOU'RE NOTIFIED ABOUT")
         val categories = listOf(
             Triple("nudges", Icons.Rounded.WavingHand, "Nudges"),
-            Triple("kudos", Icons.Rounded.Favorite, "Kudos"),
-            Triple("comments", Icons.Rounded.ChatBubbleOutline, "Comments"),
-            Triple("mentions", Icons.Rounded.AlternateEmail, "Mentions"),
-            Triple("friends", Icons.Rounded.Group, "Friends"),
+            Triple("kudos", NativeIcons.Heart, "Kudos"),
+            Triple("comments", NativeIcons.ChatBubble, "Comments"),
+            Triple("mentions", NativeIcons.At, "Mentions"),
+            Triple("friends", NativeIcons.Group, "Friends"),
         )
         categories.forEach { (key, icon, title) ->
             ToggleRow(
@@ -839,12 +795,12 @@ private fun NotificationsPane() {
         // Live sessions stay reachable even while notifications are off: they are
         // a per-friend choice, not one of the category switches above.
         PrefRow(
-            Icons.Rounded.Videocam,
+            NativeIcons.Videocam,
             "Live sessions",
             subtitle = "Who notifies you when they record",
         ) { liveSheet = true }
         ToggleRow(
-            icon = Icons.AutoMirrored.Rounded.Send,
+            icon = NativeIcons.Send,
             title = "Messages",
             checked = "messages" !in categoriesOff,
             enabled = granted,
@@ -1048,26 +1004,26 @@ private fun PrivacyPane(onOpen: (Pane) -> Unit) {
         // Short cards first, in the order the native app shows them. Copy is
         // written for what Android actually does.
         PrivacyInfo(
-            Icons.Rounded.Lock,
+            NativeIcons.Lock,
             "Sessions are yours by default",
             "You choose whether each session is shared when you save it. " +
                 "Private sessions never reach a friend's feed.",
         )
         Spacer(Modifier.height(10.dp))
         PrivacyInfo(
-            Icons.Rounded.Collections,
+            NativeIcons.Drafts,
             "Collections stay private",
             "Nothing you keep in a collection is public. Only you can see it.",
         )
         Spacer(Modifier.height(10.dp))
         PrivacyInfo(
-            Icons.Rounded.Group,
+            NativeIcons.Group,
             "Only friends see your feed",
             "Shared sessions go to people you've added as friends. Nothing is public.",
         )
         Spacer(Modifier.height(10.dp))
         PrivacyInfo(
-            Icons.Rounded.Videocam,
+            NativeIcons.Videocam,
             "Camera is masked in diagnostics",
             "Crash and analytics tooling never captures the camera view, " +
                 "so a bug report can't carry your recordings.",
@@ -1075,7 +1031,7 @@ private fun PrivacyPane(onOpen: (Pane) -> Unit) {
 
         Spacer(Modifier.height(18.dp))
         ToggleRow(
-            Icons.Rounded.Group,
+            NativeIcons.Group,
             "Let people find you",
             findable,
             subtitle = "By your email, number or mutual friends",
@@ -1088,7 +1044,7 @@ private fun PrivacyPane(onOpen: (Pane) -> Unit) {
             }
         }
         ToggleRow(
-            Icons.Rounded.AutoAwesome,
+            NativeIcons.Sparkle,
             "Share usage data",
             usageSharing,
             subtitle = "Anonymous product events. Crash reports stay on.",
@@ -1099,13 +1055,13 @@ private fun PrivacyPane(onOpen: (Pane) -> Unit) {
         }
 
         Spacer(Modifier.height(12.dp))
-        ExternalRow(Icons.Rounded.Description, "Privacy policy") {
+        ExternalRow(NativeIcons.Document, "Privacy policy") {
             openLink(context, "https://trylatent.co/privacy", "Couldn't open the browser.")
         }
-        ExternalRow(Icons.Rounded.Description, "Terms of service") {
+        ExternalRow(NativeIcons.Document, "Terms of service") {
             openLink(context, "https://trylatent.co/terms", "Couldn't open the browser.")
         }
-        ExternalRow(Icons.Rounded.VerifiedUser, "Request content removal") {
+        ExternalRow(NativeIcons.Shield, "Request content removal") {
             openLink(
                 context,
                 "mailto:$SUPPORT_EMAIL?subject=${Uri.encode("Content removal request")}",
@@ -1154,20 +1110,20 @@ private fun PrivacyPane(onOpen: (Pane) -> Unit) {
         Spacer(Modifier.height(8.dp))
         SectionLabel("TAGS")
         PrefRow(
-            Icons.Rounded.Tag,
+            NativeIcons.Hash,
             "Tags",
             subtitle = "Rename, nest, archive or delete your tags",
         ) { onOpen(Pane.Tags) }
         Spacer(Modifier.height(8.dp))
         SectionLabel("RECORDING")
         ToggleRow(
-            Icons.Rounded.Videocam,
+            NativeIcons.Videocam,
             "Camera",
             cameraOn,
             subtitle = "Off = a pure focus timer. No camera, just the clock.",
         ) { on -> scope.launch { Prefs.setCameraOn(on) } }
         ToggleRow(
-            Icons.Rounded.BrightnessLow,
+            NativeIcons.Sun,
             "Auto-dim while recording",
             autoDim,
             subtitle = "Saves about half the battery.",
@@ -1227,7 +1183,7 @@ private fun ExternalRow(
             color = LatentColors.Paper,
         )
         Icon(
-            Icons.Rounded.OpenInNew,
+            NativeIcons.OpenInNew,
             contentDescription = "Opens outside Latent",
             tint = LatentColors.Text3,
             modifier = Modifier.size(18.dp),
@@ -1352,7 +1308,7 @@ private fun AccountSection() {
         is SessionStatus.Authenticated -> {
             val email = s.session.user?.email ?: "Signed in"
             PrefRow(
-                Icons.AutoMirrored.Rounded.Logout,
+                NativeIcons.Logout,
                 "Sign out",
                 subtitle = email,
                 titleColor = LatentColors.Recording,
@@ -1362,7 +1318,7 @@ private fun AccountSection() {
                 SignOutPrompt.show()
             }
             PrefRow(
-                Icons.Rounded.DeleteOutline,
+                NativeIcons.Trash,
                 "Delete account",
                 titleColor = LatentColors.Text2,
                 iconTint = LatentColors.Text3,
@@ -1408,7 +1364,7 @@ private fun AccountSection() {
         }
         else -> {
             PrefRow(
-                Icons.Rounded.Person,
+                NativeIcons.Person,
                 "Sign in",
                 subtitle = "Sign in to share sessions and join a study group.",
             ) { AuthPrompt.show() }
@@ -1653,7 +1609,7 @@ private fun TagsPane() {
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.Add, null, tint = LatentColors.OnAccent, modifier = Modifier.size(16.dp))
+            Icon(NativeIcons.Plus, null, tint = LatentColors.OnAccent, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
             Text("Add tag", style = LatentTypography.sansSemibold, color = LatentColors.OnAccent)
         }
@@ -1722,7 +1678,7 @@ private fun TagsPane() {
                     if (e != null) {
                         Text(e, fontSize = 26.sp)
                     } else {
-                        Icon(Icons.Rounded.AddReaction, "Add emoji", tint = LatentColors.Text2, modifier = Modifier.size(22.dp))
+                        Icon(NativeIcons.Smile, "Add emoji", tint = LatentColors.Text2, modifier = Modifier.size(22.dp))
                     }
                 }
                 Spacer(Modifier.width(10.dp))
@@ -1919,7 +1875,7 @@ private fun TagRow(
                 Modifier.size(44.dp).clip(CircleShape).clickable { menu = true },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.MoreHoriz, "More for $tag", tint = LatentColors.Text2, modifier = Modifier.size(20.dp))
+                Icon(NativeIcons.MoreHoriz, "More for $tag", tint = LatentColors.Text2, modifier = Modifier.size(20.dp))
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = LatentColors.Control) {
                 DropdownMenuItem(
@@ -2100,7 +2056,7 @@ private fun NavCard(title: String, caption: String, onClick: () -> Unit) {
             Text(title, style = LatentTypography.sansSemibold, color = LatentColors.Paper)
             Text(caption, style = SubtitleStyle, color = LatentColors.Text3, maxLines = 2)
         }
-        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = LatentColors.Text3)
+        Icon(NativeIcons.ChevronRight, null, tint = LatentColors.Text3)
     }
 }
 

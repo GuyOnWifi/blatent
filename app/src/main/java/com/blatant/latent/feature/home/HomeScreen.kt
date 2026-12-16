@@ -66,6 +66,7 @@ import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.ui.Copy
 import com.blatant.latent.ui.Routes
+import com.blatant.latent.ui.tabBarClearance
 
 /**
  * Home: who's locked in right now, then your friends' finished sessions.
@@ -94,7 +95,7 @@ fun HomeScreen(nav: NavHostController) {
 
     LazyColumn(
         Modifier.fillMaxSize().background(LatentColors.Ink).statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(bottom = tabBarClearance()),
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item(key = "header") {

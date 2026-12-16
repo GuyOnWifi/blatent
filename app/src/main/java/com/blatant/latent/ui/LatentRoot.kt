@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,8 +47,12 @@ import com.blatant.latent.analytics.Analytics
 import com.blatant.latent.data.Prefs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection
@@ -167,14 +174,22 @@ fun LatentRoot(nav: NavHostController) {
         containerColor = LatentColors.Ink,
         contentColor = LatentColors.Paper,
         bottomBar = {
-            if (showBar) LatentBottomBar(nav, overCamera = route == Routes.RECORD)
+            if (showBar) LatentBottomBar(nav)
         },
     ) { inner ->
         // Record runs its camera edge-to-edge under the floating bar, so it only
         // takes the top inset; it pads its own controls above the bar instead.
+        // The bar now floats over every tab: content fills to the bottom edge and
+        // scrollable screens pad their own end so the last item clears the pill.
         val underBar = route == Routes.RECORD
         val barInset = inner.calculateBottomPadding()
-        Box(Modifier.padding(if (underBar) PaddingValues(top = inner.calculateTopPadding()) else inner)) {
+        val layoutDirection = LocalLayoutDirection.current
+        val contentPad = PaddingValues(
+            start = if (underBar) 0.dp else inner.calculateLeftPadding(layoutDirection),
+            top = inner.calculateTopPadding(),
+            end = if (underBar) 0.dp else inner.calculateRightPadding(layoutDirection),
+        )
+        Box(Modifier.fillMaxSize().padding(contentPad)) {
             // First launch opens on the welcome flow; wait for the saved answer so the
             // graph is built once with the right start. (Blank ink for a frame or two.)
             // Read once: the flow flips to "seen" the moment Welcome appears, and a changed
@@ -270,11 +285,25 @@ fun LatentRoot(nav: NavHostController) {
 }
 
 /**
- * The three-tab bar: a floating ink pill, icons only. The selected tab sits in
- * a warm-white pill, exactly like the iPhone.
+ * How much bottom room a scrolling root tab needs so its last item scrolls
+ * fully clear of the floating bar (and the system gesture inset below it).
  */
 @Composable
-private fun LatentBottomBar(nav: NavHostController, overCamera: Boolean = false) {
+fun tabBarClearance(): Dp {
+    val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    return nav + TabBarPillHeight + TabBarChrome + 22.dp
+}
+
+private val TabBarPillHeight = 60.dp
+private val TabBarChrome = 14.dp   // 6dp above + 8dp below the pill
+
+/**
+ * The three-tab bar: a floating frosted pill, icons only. The selected tab sits
+ * in a warm-white pill, exactly like the iPhone. It overlays the page (content
+ * scrolls underneath it) and deliberately draws no opaque strip behind itself.
+ */
+@Composable
+private fun LatentBottomBar(nav: NavHostController) {
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
 
@@ -309,21 +338,30 @@ private fun LatentBottomBar(nav: NavHostController, overCamera: Boolean = false)
     Box(
         Modifier
             .fillMaxWidth()
-            .background(if (overCamera) Color.Transparent else LatentColors.Ink)
             .navigationBarsPadding()
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         // Stay a phone-sized pill; on tablets and unfolded foldables it centers
         // instead of stretching edge to edge.
+        val pillShape = RoundedCornerShape(30.dp)
+        // Frosted glass: a translucent warm-dark gradient lets the scrolled content
+        // ghost through while a faint white rim keeps the pill's edge legible.
+        val frost = Brush.verticalGradient(
+            listOf(
+                Color(0xCC2B2825),
+                Color(0xB3141211),
+            )
+        )
         Row(
             Modifier
                 .fillMaxWidth()
                 .widthIn(max = 420.dp)
-                .height(60.dp)
-                .clip(RoundedCornerShape(30.dp))
-                .background(LatentColors.Surface)
-                .border(1.dp, LatentColors.Border, RoundedCornerShape(30.dp))
+                .height(TabBarPillHeight)
+                .shadow(18.dp, pillShape, clip = false)
+                .clip(pillShape)
+                .background(frost)
+                .border(1.dp, Color.White.copy(alpha = 0.14f), pillShape)
                 .padding(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

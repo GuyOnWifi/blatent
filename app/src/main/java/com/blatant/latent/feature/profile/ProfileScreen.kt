@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -82,6 +83,7 @@ import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.friends.FriendsRepository
 import com.blatant.latent.feature.friends.Standing
 import com.blatant.latent.ui.Routes
+import com.blatant.latent.ui.tabBarClearance
 import kotlinx.coroutines.launch
 import java.time.YearMonth
 
@@ -146,6 +148,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(3),
         modifier = Modifier.fillMaxSize().background(LatentColors.Ink),
+        contentPadding = PaddingValues(bottom = tabBarClearance()),
         verticalItemSpacing = 1.dp,
         horizontalArrangement = Arrangement.spacedBy(1.dp),
     ) {

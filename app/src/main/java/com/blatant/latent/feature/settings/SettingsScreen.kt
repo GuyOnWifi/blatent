@@ -134,6 +134,7 @@ import androidx.compose.material.icons.rounded.AddReaction
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
+import com.blatant.latent.feature.auth.SignOutPrompt
 import com.blatant.latent.feature.profile.ProfileRemote
 import com.blatant.latent.ui.Routes
 import io.github.jan.supabase.auth.auth
@@ -997,13 +998,7 @@ private fun AccountSection() {
                 iconTint = LatentColors.Recording,
                 iconBg = LatentColors.Recording.copy(alpha = 0.14f),
             ) {
-                if (!busy) {
-                    busy = true
-                    scope.launch {
-                        com.blatant.latent.feature.auth.signOutAndClear()
-                        busy = false
-                    }
-                }
+                SignOutPrompt.show()
             }
             PrefRow(
                 Icons.Rounded.DeleteOutline,

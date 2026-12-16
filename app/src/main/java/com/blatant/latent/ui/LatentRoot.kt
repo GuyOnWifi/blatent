@@ -38,11 +38,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import com.blatant.latent.analytics.Analytics
 import com.blatant.latent.data.Prefs
 import androidx.compose.ui.Alignment
@@ -68,6 +71,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.feature.activity.ActivityScreen
 import com.blatant.latent.feature.auth.AuthSheetHost
+import com.blatant.latent.feature.auth.SignOutConfirmationDialog
+import com.blatant.latent.feature.auth.SignOutPrompt
+import com.blatant.latent.feature.auth.signOutAndClear
 import com.blatant.latent.feature.edit.EditScreen
 import com.blatant.latent.feature.friends.FriendsOfScreen
 import com.blatant.latent.feature.friends.FriendsScreen
@@ -113,7 +119,21 @@ object Routes {
 fun LatentRoot(nav: NavHostController) {
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
+    val rootScope = rememberCoroutineScope()
+    val signOutVisible by SignOutPrompt.visible.collectAsState()
     AuthSheetHost()
+    if (signOutVisible) {
+        SignOutConfirmationDialog(
+            onDismiss = { SignOutPrompt.hide() },
+            onConfirm = {
+                SignOutPrompt.hide()
+                rootScope.launch {
+                    signOutAndClear()
+                    nav.navigate(Routes.WELCOME) { popUpTo(nav.graph.id) { inclusive = true } }
+                }
+            },
+        )
+    }
 
     // A notification tapped while we're open (single-top activity) leaves its URI
     // here; navigate to it the same way a cold start would.

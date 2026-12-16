@@ -90,6 +90,7 @@ import com.blatant.latent.data.Session
 import com.blatant.latent.data.TaggedPerson
 import com.blatant.latent.data.TagSlice
 import com.blatant.latent.data.TagStyles
+import com.blatant.latent.feature.auth.SignOutPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.friends.FriendsRepository
 import com.blatant.latent.feature.friends.Person
@@ -325,12 +326,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             },
             onEdit = { editing = true },
             onSettings = { nav.navigate(Routes.SETTINGS) },
-            onSignOut = {
-                scope.launch {
-                    vm.signOut()
-                    nav.navigate(Routes.WELCOME) { popUpTo(nav.graph.id) { inclusive = true } }
-                }
-            },
+            onSignOut = { SignOutPrompt.show() },
         )
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),

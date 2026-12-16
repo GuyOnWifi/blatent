@@ -7,7 +7,9 @@ import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.realtime.Realtime
 import io.github.jan.supabase.storage.Storage
 import io.github.jan.supabase.auth.Auth
+import io.github.jan.supabase.auth.SignOutScope
 import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -57,6 +59,22 @@ object Supabase {
      */
     suspend fun currentOwnerId(timeoutMs: Long = 2_000L): String? =
         withTimeoutOrNull(timeoutMs) { userId.first() }
+
+    /**
+     * Native sign-out order: POST /auth/v1/logout?scope=local (end this device's
+     * session only), then rpc/invite_gate_enabled. Both are best-effort: the local
+     * session is cleared even when offline so signing out never gets stuck.
+     */
+    suspend fun signOutLocal() {
+        if (!enabled) return
+        val loggedOut = runCatching {
+            withNetworkTimeout(3_000L) { client.auth.signOut(SignOutScope.LOCAL) }
+        }
+        if (loggedOut.isFailure) runCatching { client.auth.clearSession() }
+        runCatching {
+            withNetworkTimeout(3_000L) { client.postgrest.rpc("invite_gate_enabled") }
+        }
+    }
 
     val client: SupabaseClient by lazy {
         createSupabaseClient(

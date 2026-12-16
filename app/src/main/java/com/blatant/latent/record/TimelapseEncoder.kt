@@ -16,7 +16,7 @@ import java.io.File
  * 4:2:0 (NV21), straight from CameraX's image analysis stream with no RGB
  * round-trip, we copy its planes into an H.264 MediaCodec with a made-up
  * timestamp one 30th of a second after the last one, and MediaMuxer writes it
- * into an mp4. Two hours of work become a couple of minutes of video.
+ * into an mp4. [TimelapsePacing] keeps any session's clip around 15-30 s.
  *
  * Not thread-safe: call everything from the one camera analysis thread.
  */
@@ -38,22 +38,39 @@ class TimelapseEncoder(
     private fun ensureStarted() {
         if (codec != null) return
         output.parentFile?.mkdirs()
+        codec = runCatching { startCodec(allKeyframes = true) }
+            .onFailure { Log.w(TAG, "all-keyframe encode refused; falling back", it) }
+            .getOrNull()
+            ?: startCodec(allKeyframes = false)
+        muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    }
+
+    /**
+     * Every frame is requested as a keyframe so adaptive pacing (#213) can drop
+     * every other frame of a finished clip with a plain remux, no re-encode.
+     * Intra-only frames need more bits for the same look, hence the higher
+     * rate; the clip is capped near 30 s, so files stay smaller than before.
+     */
+    private fun startCodec(allKeyframes: Boolean): MediaCodec {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
             )
-            setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
+            setInteger(MediaFormat.KEY_BIT_RATE, if (allKeyframes) INTRA_BIT_RATE else BIT_RATE)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            // A keyframe every 5 s of playback instead of every second: fewer
-            // wasted I-frames in a clip that is mostly replayed start to finish.
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_FRAME_INTERVAL_SEC)
+            // 0 = every frame a keyframe. Fallback: one every 5 s of playback.
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, if (allKeyframes) 0 else KEY_FRAME_INTERVAL_SEC)
         }
-        codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            start()
+        val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        try {
+            c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            c.start()
+        } catch (t: Throwable) {
+            runCatching { c.release() }
+            throw t
         }
-        muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        return c
     }
 
     /** Appends one frame. [nv21] must be [width] x [height] in NV21 (Y, then interleaved VU). */
@@ -203,5 +220,7 @@ class TimelapseEncoder(
         /** Native clips run around 5.6 Mbps; 6 Mbps keeps 720p detail. */
         const val BIT_RATE = 6_000_000
         const val KEY_FRAME_INTERVAL_SEC = 5
+        /** All-keyframe stream: ~330 kbit per 720p frame at 30 fps. */
+        const val INTRA_BIT_RATE = 10_000_000
     }
 }

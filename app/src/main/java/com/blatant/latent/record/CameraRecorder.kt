@@ -84,14 +84,12 @@ data class ZoomInfo(
  * Leave the app and the session pauses, so the camera closes too.
  *
  * Frames for the timelapse come from an [ImageAnalysis] stream that we sample
- * every couple of seconds and feed to [TimelapseEncoder].
+ * on an adaptive interval ([TimelapsePacing]) and feed to [TimelapseEncoder].
  */
 object CameraRecorder {
 
     private const val TAG = "CameraRecorder"
 
-    /** At 1x we keep one frame every 2.5 seconds; 30 fps playback makes that 75x real time. */
-    private const val BASE_INTERVAL_MS = 2_500L
 
     /** Face metering only needs to follow at a few Hz; avoid reconfiguring the stream every frame. */
     private const val FACE_METERING_INTERVAL_MS = 1_200L
@@ -214,7 +212,11 @@ object CameraRecorder {
     // Separate output buffer for the averaged frame, so an averaged frame can
     // never share memory with the per-frame transform scratch above.
     private var avgOut: ByteArray? = null
-    @Volatile private var intervalMs = BASE_INTERVAL_MS
+    @Volatile private var speed = 1f
+    /** Adaptive pacing for the tracked session (#213); persisted in a sidecar. */
+    private var pace = TimelapsePacing.State()
+    /** Frames in this session's finished stretches; the open encoder adds its own. */
+    private var committedFrames = 0
     @Volatile private var mirrorFrames = true
 
     /** Device display rotation in degrees (0/90/180/270) supplied by the UI. */
@@ -237,7 +239,7 @@ object CameraRecorder {
 
         main.launch {
             // higher speed = fewer frames per real second = a faster timelapse
-            Prefs.speed.collect { s -> intervalMs = (BASE_INTERVAL_MS * s.coerceIn(0.25f, 8f)).toLong() }
+            Prefs.speed.collect { s -> speed = s }
         }
         main.launch {
             SessionManager.state
@@ -324,7 +326,12 @@ object CameraRecorder {
                 encoder = null
                 encoderFile = null
             }
-            if (segments.trackedSessionId != sessionId) {
+            val newlyTracked = segments.trackedSessionId != sessionId
+            if (newlyTracked) {
+                // A merge a killed process left half done is finished or
+                // rolled back before the files on disk are counted.
+                TimelapsePacing.recover(sessionsDir(), sessionId, segments.finalFile(sessionId))
+                pace = TimelapsePacing.load(sessionsDir(), sessionId)
                 // Locked once per session from how the phone was held at start,
                 // including pause/resume, appended segments and process-death
                 // restore (the session's persisted field supplies it again).
@@ -334,6 +341,9 @@ object CameraRecorder {
             // The first stretch owns the final path; later ones (and anything a
             // previous process left on disk) record into parts merged on end.
             val target = segments.nextTarget(sessionId)
+            // Pacing continues where the session left off: pause/resume and a
+            // restore after process death both recount what is on disk.
+            committedFrames = segments.pending().sumOf { countSamples(it) }
             // Clip orientation follows the start pose only: started sideways
             // -> landscape 1280x720 that plays upright; started upright ->
             // portrait 720x1280. The on-screen preview still never changes.
@@ -381,10 +391,62 @@ object CameraRecorder {
      */
     private fun mergeSoFar(sessionId: String) {
         if (!segments.needsMerge(sessionId)) return
-        val parts = segments.pending()
-        if (concatMp4(parts, segments.finalFile(sessionId))) {
-            segments.collapsed(sessionId, parts)
+        mergeInto(sessionId, segments.pending(), thin = false)
+    }
+
+    /**
+     * Runs on the encoder thread. Stitches [parts] into the final file (keeping
+     * every other frame when [thin]) through the crash-safe journal in
+     * [TimelapsePacing]. Returns the new clip's frame count, or -1 when nothing
+     * changed on disk (the parts are then still intact and tracked).
+     */
+    private fun mergeInto(sessionId: String, parts: List<File>, thin: Boolean): Int {
+        val dir = sessionsDir()
+        val final = segments.finalFile(sessionId)
+        val tmp = TimelapsePacing.mergeTmp(dir, sessionId)
+        val count = remuxTo(parts, tmp, thin)
+        if (count <= 0) {
+            tmp.delete()
+            return -1
         }
+        val replaced = parts.filter { it != final }
+        TimelapsePacing.beginCommit(dir, sessionId, replaced)
+        if (!TimelapsePacing.commitTmp(tmp, final)) {
+            TimelapsePacing.journalFile(dir, sessionId).delete()
+            tmp.delete()
+            return -1
+        }
+        segments.collapsed(sessionId, parts)
+        TimelapsePacing.endCommit(dir, sessionId, replaced)
+        return count
+    }
+
+    /**
+     * Runs on the encoder thread, right after a frame went into the encoder.
+     * When the clip reaches [TimelapsePacing.MAX_FRAMES], closes the current
+     * stretch, rewrites everything so far with every other frame dropped,
+     * doubles the capture interval and opens a fresh stretch. Footage only
+     * leaves disk once the thinned clip is safely in place.
+     */
+    private fun maybeThin() {
+        val id = encoderSessionId ?: return
+        val enc = encoder ?: return
+        val total = committedFrames + enc.framesWritten.toInt()
+        if (!TimelapsePacing.shouldThin(total, pace)) return
+        val file = encoderFile ?: return
+        encoder = null
+        encoderFile = null
+        segments.closed(id, file, enc.finish())
+        val parts = segments.pending()
+        val kept = mergeInto(id, parts, thin = true)
+        committedFrames = if (kept > 0) kept else segments.pending().sumOf { countSamples(it) }
+        pace = TimelapsePacing.afterThin(pace, committedFrames)
+        runCatching { TimelapsePacing.save(sessionsDir(), id, pace) }
+            .onFailure { Log.w(TAG, "pacing save failed", it) }
+        Log.i(TAG, "timelapse thinned $total -> $committedFrames frames, level ${pace.level}")
+        val target = segments.nextTarget(id)
+        encoder = TimelapseEncoder(target, width = enc.width, height = enc.height)
+        encoderFile = target
     }
 
     /** Runs on the encoder thread. Closes the current segment without discarding it. */
@@ -406,6 +468,7 @@ object CameraRecorder {
     suspend fun endSession(sessionId: String): RecordedMedia = withContext(encoderDispatcher) {
         val final = sessionFile(sessionId, "mp4")
         val ours = encoderSessionId == sessionId || segments.trackedSessionId == sessionId
+        if (!ours) TimelapsePacing.recover(sessionsDir(), sessionId, final)
         if (ours) {
             encoder?.let { enc ->
                 val file = encoderFile ?: final
@@ -434,6 +497,11 @@ object CameraRecorder {
                 }
                 parts.filter { it.absolutePath != final.absolutePath }.forEach { it.delete() }
             }
+        }
+        TimelapsePacing.clear(sessionsDir(), sessionId)
+        if (ours) {
+            pace = TimelapsePacing.State()
+            committedFrames = 0
         }
         val thumb = lastFrameYuv?.let { frame ->
             val w = lastFrameWidth
@@ -464,7 +532,10 @@ object CameraRecorder {
             id?.let {
                 sessionFile(it, "jpg").delete()
                 sessionFile(it, "mp4").delete()
+                TimelapsePacing.clear(sessionsDir(), it)
             }
+            pace = TimelapsePacing.State()
+            committedFrames = 0
             encoderSessionId = null
             resetAverage()
             clearLastFrame()
@@ -479,19 +550,38 @@ object CameraRecorder {
     }
 
     private fun sessionFile(id: String, ext: String) =
-        File(File(appContext.filesDir, "sessions"), "$id.$ext")
+        File(sessionsDir(), "$id.$ext")
+
+    private fun sessionsDir() = File(appContext.filesDir, "sessions")
 
     /**
      * Stitches the segments recorded around a mid-session camera-off pause into
-     * [out], reusing the sample timestamps with a frame-sized gap between
-     * segments so playback is seamless. Runs on the encoder thread.
+     * [out] (via a tmp file, so [out] is never half written). Runs on the
+     * encoder thread.
      */
     private fun concatMp4(parts: List<File>, out: File): Boolean {
         val tmp = File(out.parentFile, out.name + ".merge")
+        return try {
+            remuxTo(parts, tmp, thin = false) > 0 && TimelapsePacing.commitTmp(tmp, out)
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
+    /**
+     * Writes [parts] back to back into [tmp] without re-encoding and returns
+     * how many frames it holds (-1 on failure, tmp removed). Plain merges reuse
+     * the sample timestamps with a frame-sized gap between segments; a [thin]
+     * pass keeps the samples [TimelapsePacing.thinPlan] picks and lays them
+     * out on an even 30 fps grid. Runs on the encoder thread.
+     */
+    private fun remuxTo(parts: List<File>, tmp: File, thin: Boolean): Int {
         if (tmp.exists()) tmp.delete()
         val extractors = mutableListOf<MediaExtractor>()
+        val sources = mutableListOf<File>()
         var muxer: MediaMuxer? = null
         var started = false
+        var ok = false
         return try {
             var format: MediaFormat? = null
             for (part in parts) {
@@ -500,9 +590,7 @@ object CameraRecorder {
                 runCatching { ex.setDataSource(part.absolutePath) }.onFailure {
                     ex.release(); continue
                 }
-                val track = (0 until ex.trackCount).firstOrNull { i ->
-                    ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
-                }
+                val track = videoTrack(ex)
                 if (track == null) {
                     ex.release()
                     continue
@@ -510,8 +598,12 @@ object CameraRecorder {
                 ex.selectTrack(track)
                 if (format == null) format = ex.getTrackFormat(track)
                 extractors.add(ex)
+                sources.add(part)
             }
-            val videoFormat = format ?: return false
+            val videoFormat = format ?: return -1
+            val plan: List<BooleanArray>? = if (thin) {
+                TimelapsePacing.thinPlan(sources.map { syncFlags(it) ?: BooleanArray(0) })
+            } else null
             val m = MediaMuxer(tmp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer = m
             val outTrack = m.addTrack(videoFormat)
@@ -520,22 +612,30 @@ object CameraRecorder {
             val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
             val info = MediaCodec.BufferInfo()
             var offsetUs = 0L
-            var wroteAny = false
-            for (ex in extractors) {
+            var written = 0L
+            extractors.forEachIndexed { fi, ex ->
+                val keep = plan?.getOrNull(fi)
                 var maxPts = -1L
+                var si = 0
                 while (true) {
                     val size = ex.readSampleData(buffer, 0)
                     if (size < 0) break
                     val pts = ex.sampleTime.coerceAtLeast(0L)
-                    info.offset = 0
-                    info.size = size
-                    info.presentationTimeUs = offsetUs + pts
-                    info.flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
-                        MediaCodec.BUFFER_FLAG_KEY_FRAME
-                    } else 0
-                    m.writeSampleData(outTrack, buffer, info)
-                    wroteAny = true
+                    // A sample the plan did not see (count mismatch) is kept.
+                    val take = keep == null || si >= keep.size || keep[si]
+                    if (take) {
+                        info.offset = 0
+                        info.size = size
+                        info.presentationTimeUs =
+                            if (thin) TimelapsePacing.ptsUs(written) else offsetUs + pts
+                        info.flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                            MediaCodec.BUFFER_FLAG_KEY_FRAME
+                        } else 0
+                        m.writeSampleData(outTrack, buffer, info)
+                        written++
+                    }
                     if (pts > maxPts) maxPts = pts
+                    si++
                     ex.advance()
                 }
                 if (maxPts >= 0) offsetUs += maxPts + 33_333L // one 30fps frame
@@ -544,24 +644,46 @@ object CameraRecorder {
             started = false
             m.release()
             muxer = null
-            if (!wroteAny) {
-                tmp.delete()
-                return false
-            }
-            if (out.exists()) out.delete()
-            val renamed = tmp.renameTo(out)
-            if (!renamed) tmp.delete()
-            renamed
+            ok = written > 0
+            if (ok) written.toInt() else -1
         } catch (t: Throwable) {
             Log.w(TAG, "timelapse merge failed", t)
-            false
+            -1
         } finally {
             if (started) runCatching { muxer?.stop() }
             runCatching { muxer?.release() }
             extractors.forEach { runCatching { it.release() } }
-            if (tmp.exists()) tmp.delete()
+            if (!ok && tmp.exists()) tmp.delete()
         }
     }
+
+    private fun videoTrack(ex: MediaExtractor): Int? = (0 until ex.trackCount).firstOrNull { i ->
+        ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+    }
+
+    /** Keyframe flag of every video sample in [file], or null when unreadable. */
+    private fun syncFlags(file: File): BooleanArray? {
+        if (!file.exists() || file.length() == 0L) return null
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(file.absolutePath)
+            val track = videoTrack(ex) ?: return null
+            ex.selectTrack(track)
+            val flags = ArrayList<Boolean>()
+            while (ex.sampleTime >= 0) {
+                flags.add(ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
+                if (!ex.advance()) break
+            }
+            flags.toBooleanArray()
+        } catch (t: Throwable) {
+            Log.w(TAG, "timelapse sample scan failed", t)
+            null
+        } finally {
+            runCatching { ex.release() }
+        }
+    }
+
+    private fun countSamples(file: File): Int = syncFlags(file)?.size ?: 0
 
     /** The clip a session id maps to, whether or not this process recorded it. */
     fun clipFor(sessionId: String): File? =
@@ -944,7 +1066,7 @@ object CameraRecorder {
 
     /**
      * Runs on [executor]. The analysis stream delivers 15-30 YUV frames per
-     * second while the timelapse wants one every [intervalMs]. Instead of
+     * second while the timelapse wants one every paced interval. Instead of
      * throwing frames away, up to [MAX_AVERAGE_FRAMES] frames from each save
      * window are buffered and averaged into one timelapse frame: simple
      * per-pixel mean in NV21 (Y, then VU), which cuts sensor/ISO noise by
@@ -964,6 +1086,7 @@ object CameraRecorder {
         val h = enc.height
         val size = w * h * 3 / 2
         val firstWindow = lastFrameAtMs == 0L
+        val intervalMs = TimelapsePacing.intervalMs(pace.level, speed)
         val boundary = !firstWindow && now - lastFrameAtMs >= intervalMs
         if (boundary) {
             val hadAverage = avgCount > 0
@@ -974,13 +1097,18 @@ object CameraRecorder {
                 // Sparse stream: save this frame directly, like the old path.
                 val frame = readTransformedFrame(proxy, w, h, size) ?: return
                 emitFrame(enc, frame, w, h)
+                maybeThin()
                 return
             }
+            // May swap the encoder; this frame only starts the next average
+            // window, which does not depend on the encoder instance.
+            maybeThin()
         }
         if (firstWindow) {
             lastFrameAtMs = now
             val frame = readTransformedFrame(proxy, w, h, size) ?: return
             emitFrame(enc, frame, w, h)
+            maybeThin()
             return
         }
         if (avgCount >= MAX_AVERAGE_FRAMES) {

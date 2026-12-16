@@ -103,6 +103,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.draw.drawBehind
 import java.util.concurrent.atomic.AtomicLong
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -190,6 +192,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     var dotCenter by remember { mutableStateOf(Offset.Zero) }
     var pillCenter by remember { mutableStateOf(Offset.Zero) }
     var pillBottomPx by remember { mutableStateOf(0f) }
+    // Pill bounds (root-relative), so the scrim behind the open list can leave it lit.
+    var pillBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var rootTopPx by remember { mutableStateOf(0f) }
     var rootLeftPx by remember { mutableStateOf(0f) }
     var rootHeightPx by remember { mutableStateOf(0) }
@@ -836,6 +840,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                                 p.y + it.size.height / 2f,
                             )
                             pillBottomPx = p.y + it.size.height - rootTopPx
+                            pillBounds = it.boundsInRoot().translate(-rootLeftPx, -rootTopPx)
                         }
                         .graphicsLayer {
                             scaleX = pillScale
@@ -1032,21 +1037,74 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             }
         }
 
-        // The Locked In list, hung directly under its pill and over the preview.
-        if (showLiveList && liveNow.users.isNotEmpty()) {
-            val gap = with(LocalDensity.current) { 10.dp.roundToPx() }
+        // While the Locked In list is open the rest of the screen (preview,
+        // clock, controls, icons) dims a little; the pill keeps its spot and its
+        // light through a cutout. A tap on the shade closes the list.
+        val listOpen = showLiveList && liveNow.users.isNotEmpty()
+        val listScrim by animateFloatAsState(
+            targetValue = if (listOpen) 1f else 0f,
+            animationSpec = tween(200),
+            label = "lockedListScrim",
+        )
+        if (listScrim > 0f) {
+            val hole = if (resumeWin.active) null else pillBounds
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(5.5f)
+                    .drawBehind {
+                        val shade = Color.Black.copy(alpha = 0.38f * listScrim)
+                        if (hole == null) {
+                            drawRect(shade)
+                        } else {
+                            val r = hole.height / 2f
+                            val cut = androidx.compose.ui.graphics.Path().apply {
+                                addRoundRect(
+                                    androidx.compose.ui.geometry.RoundRect(
+                                        hole,
+                                        androidx.compose.ui.geometry.CornerRadius(r, r),
+                                    )
+                                )
+                            }
+                            clipPath(cut, clipOp = androidx.compose.ui.graphics.ClipOp.Difference) {
+                                drawRect(shade)
+                            }
+                        }
+                    }
+                    .then(
+                        if (listOpen) Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { showLiveList = false } else Modifier
+                    ),
+            )
+        }
+
+        // The Locked In list, dropped from its pill and over the preview. It
+        // grows with its rows, may cover the record controls, and stops above
+        // the nav pill; past that only the rows scroll.
+        if (listOpen) {
+            val density = LocalDensity.current
+            val gap = with(density) { 4.dp.roundToPx() }
+            val anchorPx = if (resumeWin.active) pausedPillBottomPx ?: pillBottomPx else pillBottomPx
+            val sideways = uiOrientation == 90 || uiOrientation == 270
+            val maxListHeight = with(density) {
+                val room = (rootHeightPx - anchorPx - gap).toDp() - bottomInset - 12.dp
+                val fit = room.coerceAtLeast(120.dp)
+                // Turned sideways the card is counter-rotated, so its height runs
+                // along the short screen edge; keep the old compact cap there.
+                if (sideways) fit.coerceAtMost(260.dp) else fit
+            }
             Box(
                 Modifier
                     .fillMaxWidth()
                     .zIndex(6f)
-                    .offset {
-                        val anchor = if (resumeWin.active) pausedPillBottomPx ?: pillBottomPx else pillBottomPx
-                        IntOffset(0, anchor.roundToInt() + gap)
-                    },
+                    .offset { IntOffset(0, anchorPx.roundToInt() + gap) },
                 contentAlignment = Alignment.TopCenter,
             ) {
                 LockedInPopout(
                     users = liveNow.users,
+                    maxHeight = maxListHeight,
                     modifier = Modifier.uprightCounterRotation(uprightRotation),
                     onSettings = {
                         showLiveList = false

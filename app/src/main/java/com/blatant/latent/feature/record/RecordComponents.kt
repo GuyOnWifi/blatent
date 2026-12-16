@@ -79,6 +79,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.blatant.latent.core.LatentColors
@@ -733,10 +734,12 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /**
- * The Locked In list, hung directly under its pill: one row per live friend with
- * their face, a live dot, their name and how long they have been recording. The
- * footer keeps the iPhone pair: Live settings, and Hide (which also folds the
- * pill back into the upper-right control). The clock keeps running behind it.
+ * The Locked In list, dropped from its pill: a small arrow points up at the pill,
+ * then one row per live friend with their face, a live dot, their name and how
+ * long they have been recording. The card grows with its rows up to [maxHeight]
+ * (the room left above the nav pill); past that only the rows scroll, and the
+ * footer (Live settings, and Hide, which also folds the pill back into the
+ * upper-right control) stays pinned at the bottom.
  */
 @Composable
 internal fun LockedInPopout(
@@ -744,66 +747,92 @@ internal fun LockedInPopout(
     onSettings: () -> Unit,
     onHide: () -> Unit,
     modifier: Modifier = Modifier,
-    maxRowsHeight: Dp = 260.dp,
+    maxHeight: Dp = Dp.Unspecified,
 ) {
     if (users.isEmpty()) return
     val now = com.blatant.latent.feature.home.rememberNowSecState()
     val shape = RoundedCornerShape(16.dp)
+    val arrowW = 18.dp
+    val arrowH = 8.dp
     Column(
         modifier
             .fillMaxWidth(0.8f)
             .widthIn(max = 340.dp)
-            .shadow(20.dp, shape, clip = false)
-            .clip(shape)
-            .background(LatentColors.Surface)
-            .border(1.dp, LatentColors.Border, shape),
+            .then(if (maxHeight != Dp.Unspecified) Modifier.heightIn(max = maxHeight) else Modifier),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // Arrow pointing up at the pill; overlaps the card by 1dp so the card's
+        // top border does not cut across its base.
+        Canvas(
+            Modifier
+                .size(arrowW, arrowH)
+                .offset(y = 1.dp)
+                .zIndex(1f),
+        ) {
+            val path = Path().apply {
+                moveTo(0f, size.height)
+                lineTo(size.width / 2f, 0f)
+                lineTo(size.width, size.height)
+            }
+            drawPath(Path().apply { addPath(path); close() }, LatentColors.Surface)
+            drawPath(path, LatentColors.Border, style = Stroke(width = 1.dp.toPx()))
+        }
         Column(
             Modifier
-                .heightIn(max = maxRowsHeight)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            users.forEachIndexed { i, user ->
-                if (i > 0) Hairline()
-                LockedInRow(user, now)
-            }
-        }
-        Hairline()
-        Row(
-            Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .shadow(20.dp, shape, clip = false)
+                .clip(shape)
+                .background(LatentColors.Surface)
+                .border(1.dp, LatentColors.Border, shape),
         ) {
+            // Only the rows scroll; they take what is left after the footer.
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                users.forEachIndexed { i, user ->
+                    if (i > 0) Hairline()
+                    LockedInRow(user, now)
+                }
+            }
+            Hairline()
             Row(
                 Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Button, onClick = onSettings)
-                    .padding(vertical = 2.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button, onClick = onSettings)
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Live settings",
+                        style = LatentTypography.sans.copy(fontSize = 14.sp),
+                        color = LatentColors.Paper,
+                    )
+                    Icon(
+                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = LatentColors.Paper.copy(alpha = 0.55f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
                 Text(
-                    "Live settings",
+                    "Hide",
                     style = LatentTypography.sans.copy(fontSize = 14.sp),
                     color = LatentColors.Paper,
-                )
-                Icon(
-                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = LatentColors.Paper.copy(alpha = 0.55f),
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button, onClick = onHide)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
-            Spacer(Modifier.weight(1f))
-            Text(
-                "Hide",
-                style = LatentTypography.sans.copy(fontSize = 14.sp),
-                color = LatentColors.Paper,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Button, onClick = onHide)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
         }
     }
 }

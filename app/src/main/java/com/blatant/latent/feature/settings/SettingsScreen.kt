@@ -2,9 +2,12 @@ package com.blatant.latent.feature.settings
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
@@ -41,8 +44,29 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.BrightnessLow
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Feedback
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -70,10 +94,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -83,17 +109,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
+import coil3.compose.AsyncImage
+import com.blatant.latent.BuildConfig
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.R
 import com.blatant.latent.analytics.Analytics
 import com.blatant.latent.core.formatDuration
+import com.blatant.latent.data.InviteRepository
 import com.blatant.latent.data.Prefs
 import com.blatant.latent.data.Session
 import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.TagRules
 import com.blatant.latent.data.local.AppDatabase
+import com.blatant.latent.data.local.ProfileRow
 import com.blatant.latent.notify.Reminders
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -113,8 +144,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Settings has two drill-ins; they live here as panes rather than routes. */
-private enum class Pane { Main, BlockedApps, Tags, Deleted }
+/** Settings has drill-ins; they live here as panes rather than routes. */
+private enum class Pane { Main, Notifications, Privacy, BlockedAccounts, BlockedApps, Tags, Deleted }
 
 @Composable
 fun SettingsScreen(nav: NavHostController) {
@@ -127,21 +158,58 @@ fun SettingsScreen(nav: NavHostController) {
             .background(LatentColors.Ink)
             .statusBarsPadding(),
     ) {
-        Header(
-            title = when (pane) {
-                Pane.Main -> "Settings"
-                Pane.BlockedApps -> "Blocked apps"
-                Pane.Tags -> "Tags"
-                Pane.Deleted -> "Recently deleted"
-            },
-            onBack = { if (pane == Pane.Main) nav.popBackStack() else pane = Pane.Main },
-        )
+        if (pane == Pane.Main) {
+            MainHeader { nav.popBackStack() }
+        } else {
+            Header(
+                title = when (pane) {
+                    Pane.Notifications -> "Notifications"
+                    Pane.Privacy -> "Privacy"
+                    Pane.BlockedAccounts -> "Blocked accounts"
+                    Pane.BlockedApps -> "App blocking"
+                    Pane.Tags -> "Tags"
+                    Pane.Deleted -> "Recently deleted"
+                    Pane.Main -> "Settings"
+                },
+                onBack = { pane = Pane.Main },
+            )
+        }
         when (pane) {
             Pane.Main -> MainPane(nav, onOpen = { pane = it })
+            Pane.Notifications -> NotificationsPane()
+            Pane.Privacy -> PrivacyPane(onOpen = { pane = it })
+            Pane.BlockedAccounts -> BlockedAccountsPane()
             Pane.BlockedApps -> BlockedAppsPane()
             Pane.Tags -> TagsPane()
             Pane.Deleted -> DeletedPane()
         }
+    }
+}
+
+/** Native's main settings header: a back chevron and the big serif "Settings." wordmark. */
+@Composable
+private fun MainHeader(onBack: () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Box(
+            Modifier
+                .align(Alignment.CenterStart)
+                .size(44.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = LatentColors.Paper, modifier = Modifier.size(22.dp))
+        }
+        Text(
+            "Settings.",
+            Modifier.align(Alignment.Center),
+            style = LatentTypography.serif,
+            color = LatentColors.Paper,
+        )
     }
 }
 
@@ -166,7 +234,7 @@ private fun Header(title: String, onBack: () -> Unit) {
         Text(
             title,
             Modifier.weight(1f),
-            style = LatentTypography.sansSemibold.copy(fontSize = 17.sp),
+            style = LatentTypography.serif.copy(fontSize = 30.sp, lineHeight = 36.sp),
             color = LatentColors.Paper,
             textAlign = TextAlign.Center,
         )
@@ -176,49 +244,397 @@ private fun Header(title: String, onBack: () -> Unit) {
 
 // ─────────────────────────────── main ───────────────────────────────
 
+private const val INVITE_URL = "https://trylatent.co"
+private const val SUPPORT_EMAIL = "support@trylatent.co"
+private const val DISCORD_URL = "https://discord.gg/NQBfWz6Zdr"
+private val InviteGreen = androidx.compose.ui.graphics.Color(0xFF62C66F)
+private val InviteTileColor = androidx.compose.ui.graphics.Color(0xFF2C2926)
+
 @Composable
 private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
     val scope = rememberCoroutineScope()
-    val cameraOn by Prefs.cameraOn.collectAsState(initial = true)
-    val autoDim by Prefs.autoDim.collectAsState(initial = true)
-    val privacy by Prefs.defaultPrivacy.collectAsState(initial = Privacy.Private)
-    val blocked by Prefs.blockedApps.collectAsState(initial = emptySet())
-    val tags by Prefs.tags.collectAsState(initial = emptyList())
-    val usageSharing by Prefs.usageSharing.collectAsState(initial = true)
-    val findable by Prefs.contactsDiscoverable.collectAsState(initial = true)
+    val context = LocalContext.current
+    val sync by Prefs.syncOverCellular.collectAsState(initial = true)
+    val haptics by Prefs.haptics.collectAsState(initial = true)
+    val nudge by Prefs.nudgeReveals.collectAsState(initial = true)
+    val weekStart by Prefs.streakWeekStart.collectAsState(initial = DayOfWeek.SUNDAY)
+    val me by produceState<ProfileRow?>(null) {
+        AppDatabase.instance.profileDao().observeAll().collect { rows ->
+            value = rows.firstOrNull { it.id == "me" }
+        }
+    }
+    var showLanguage by remember { mutableStateOf(false) }
+    var pickingWeekStart by remember { mutableStateOf(false) }
 
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .navigationBarsPadding(),
+    ) {
+        // Your profile row: avatar, name, @handle.
+        val displayName = me?.displayName?.takeIf { it.isNotBlank() } ?: "You"
+        val handle = me?.handle?.takeIf { it.isNotBlank() }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable {
+                    if (!nav.popBackStack(Routes.PROFILE, inclusive = false)) {
+                        nav.navigate(Routes.PROFILE) { launchSingleTop = true }
+                    }
+                }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ProfileAvatar(displayName, handle, me?.avatarUrl)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    displayName,
+                    style = LatentTypography.sansSemibold.copy(fontSize = 17.sp),
+                    color = LatentColors.Paper,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (handle != null) {
+                    Text(
+                        "@$handle",
+                        style = LatentTypography.sans.copy(fontSize = 14.sp),
+                        color = LatentColors.Text2,
+                    )
+                }
+            }
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = LatentColors.Text3)
+        }
+        Spacer(Modifier.height(10.dp))
+
+        InviteTilesCard()
+        Spacer(Modifier.height(18.dp))
+
+        SectionLabel("PREFERENCES")
+        PrefRow(Icons.Rounded.Notifications, "Notifications") { onOpen(Pane.Notifications) }
+        PrefRow(Icons.Rounded.VerifiedUser, "Privacy") { onOpen(Pane.Privacy) }
+        PrefRow(Icons.Rounded.Block, "Blocked accounts") { onOpen(Pane.BlockedAccounts) }
+        PrefRow(Icons.Rounded.DeleteOutline, "Recently deleted") { onOpen(Pane.Deleted) }
+        PrefRow(Icons.Rounded.Lock, "App blocking") { onOpen(Pane.BlockedApps) }
+        PrefRow(Icons.Rounded.Language, "Language", value = "English") { showLanguage = true }
+        PrefRow(
+            Icons.Rounded.LocalFireDepartment,
+            "Streak week starts on",
+            subtitle = "The day your streak began",
+            value = weekStart.displayName(),
+        ) { pickingWeekStart = true }
+        ToggleRow(Icons.Rounded.Public, "Sync over cellular", sync) { on ->
+            scope.launch { Prefs.setSyncOverCellular(on) }
+        }
+        ToggleRow(Icons.Rounded.AutoAwesome, "Haptics", haptics) { on ->
+            scope.launch { Prefs.setHaptics(on) }
+        }
+        ToggleRow(Icons.Rounded.WavingHand, "Nudge reveals", nudge) { on ->
+            scope.launch { Prefs.setNudgeReveals(on) }
+        }
+
+        Spacer(Modifier.height(18.dp))
+        SectionLabel("SUPPORT")
+        PrefRow(Icons.Rounded.HelpOutline, "Help & support") {
+            openLink(context, "mailto:$SUPPORT_EMAIL?subject=${Uri.encode("Latent help")}", "No email app found.")
+        }
+        PrefRow(Icons.Rounded.Feedback, "Send feedback") {
+            openLink(context, "mailto:$SUPPORT_EMAIL?subject=${Uri.encode("Latent feedback")}", "No email app found.")
+        }
+        PrefRow(Icons.Rounded.Forum, "Join our Discord") {
+            openLink(context, DISCORD_URL, "Couldn't open Discord.")
+        }
+
+        Spacer(Modifier.height(18.dp))
+        AccountSection()
+        Spacer(Modifier.height(28.dp))
+        Text(
+            "Latent ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · trylatent.co",
+            style = LatentTypography.mono,
+            color = LatentColors.Text3,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+
+    if (showLanguage) {
+        AlertDialog(
+            onDismissRequest = { showLanguage = false },
+            containerColor = LatentColors.Surface,
+            title = { Text("Language", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
+            text = {
+                Text(
+                    "Latent is English-only for now. More languages are coming.",
+                    style = LatentTypography.sans,
+                    color = LatentColors.Text2,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showLanguage = false }) { Text("OK", color = LatentColors.Accent) }
+            },
+        )
+    }
+    if (pickingWeekStart) {
+        WeekStartDialog(
+            current = weekStart,
+            onPick = { day ->
+                scope.launch { Prefs.setStreakWeekStart(day) }
+                pickingWeekStart = false
+            },
+            onDismiss = { pickingWeekStart = false },
+        )
+    }
+}
+
+@Composable
+private fun ProfileAvatar(name: String, handle: String?, url: String?) {
+    Box(
+        Modifier
+            .size(56.dp)
+            .clip(CircleShape)
+            .background(LatentColors.Paper),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (url != null) {
+            AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        } else {
+            val letter = (name.trim().firstOrNull() ?: handle?.firstOrNull() ?: 'L')
+                .uppercaseChar().toString()
+            Text(
+                letter,
+                style = LatentTypography.sansSemibold.copy(fontSize = 24.sp),
+                color = LatentColors.Ink,
+            )
+        }
+    }
+}
+
+@Composable
+private fun InviteTilesCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // The share is counted when the chooser comes back with a share, not when it opens.
+    val share = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            Analytics.capture("invite_shared", mapOf("surface" to "settings"))
+            scope.launch { Prefs.bumpInvitesSent() }
+        }
+    }
+    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    fun inviteLine(link: String) =
+        "${context.getString(R.string.invite_sender)}: come lock in with me on Latent. " +
+            "Prop your phone up, hit record, and watch the hours stack up. $link"
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(LatentColors.Control)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+    ) {
+        Text("INVITE FRIENDS", style = LatentTypography.mono, color = LatentColors.Text2)
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            InviteTile("Messages", Icons.Rounded.ChatBubble, accent = true) {
+                scope.launch {
+                    val send = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:"))
+                        .putExtra("sms_body", inviteLine(currentInviteLink()))
+                    runCatching { context.startActivity(send) }
+                        .onFailure { toast("No messaging app found.") }
+                }
+            }
+            InviteTile("Share", Icons.Rounded.IosShare) {
+                scope.launch {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, inviteLine(currentInviteLink()))
+                    runCatching { share.launch(Intent.createChooser(send, null)) }
+                        .onFailure { toast("Couldn't open the share sheet.") }
+                }
+            }
+            InviteTile("Copy link", Icons.Rounded.Link) {
+                scope.launch {
+                    val link = currentInviteLink()
+                    val copied = runCatching {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Latent invite link", link))
+                    }.isSuccess
+                    toast(if (copied) "Link copied." else "Couldn't copy your link.")
+                }
+            }
+        }
+    }
+}
+
+private suspend fun currentInviteLink(): String {
+    val state = InviteRepository.load()
+    val code = state?.let { InviteRepository.ensureCode(it) }?.code
+    return code?.let(InviteRepository::linkFor) ?: INVITE_URL
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.InviteTile(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (accent) InviteGreen else InviteTileColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon, null, Modifier.size(24.dp),
+                tint = if (accent) androidx.compose.ui.graphics.Color.White else LatentColors.Paper,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(label, style = LatentTypography.sans.copy(fontSize = 13.sp), color = LatentColors.Paper)
+    }
+}
+
+@Composable
+private fun PrefRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String? = null,
+    value: String? = null,
+    titleColor: androidx.compose.ui.graphics.Color = LatentColors.Paper,
+    iconTint: androidx.compose.ui.graphics.Color = LatentColors.Paper,
+    iconBg: androidx.compose.ui.graphics.Color = LatentColors.Control,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconTile(icon, tint = iconTint, background = iconBg)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = LatentTypography.sansSemibold.copy(fontSize = 16.sp), color = titleColor)
+            if (subtitle != null) {
+                Text(subtitle, style = SubtitleStyle, color = LatentColors.Text2)
+            }
+        }
+        if (value != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                value,
+                style = LatentTypography.sans.copy(fontSize = 14.sp),
+                color = LatentColors.Text2,
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.width(2.dp))
+        Icon(
+            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            null,
+            tint = LatentColors.Text3,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    checked: Boolean,
+    subtitle: String? = null,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconTile(icon)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = LatentTypography.sansSemibold.copy(fontSize = 16.sp), color = LatentColors.Paper)
+            if (subtitle != null) {
+                Text(subtitle, style = SubtitleStyle, color = LatentColors.Text2)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        LatentSwitch(checked, null)
+    }
+}
+
+@Composable
+private fun IconTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: androidx.compose.ui.graphics.Color = LatentColors.Paper,
+    background: androidx.compose.ui.graphics.Color = LatentColors.Control,
+) {
+    Box(
+        Modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(background),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = tint)
+    }
+}
+
+@Composable
+private fun NotificationsPane() {
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
             .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SectionLabel("RECORDING")
-        SwitchCard(
-            "Camera",
-            "Off = a pure focus timer. No camera, just the clock.",
-            cameraOn,
-        ) { scope.launch { Prefs.setCameraOn(it) } }
-        SwitchCard(
-            "Auto-dim while recording",
-            "Drops the screen to black after a few seconds. Saves about half the battery.",
-            autoDim,
-        ) { scope.launch { Prefs.setAutoDim(it) } }
-        NavCard(
-            "Blocked apps",
-            if (blocked.isEmpty()) "None. Their notifications stay off while recording." else
-                "${blocked.size} blocked · notifications off while recording",
-        ) { onOpen(Pane.BlockedApps) }
-        NavCard("Tags", tags.joinToString(" · ").ifEmpty { "No tags yet" }) { onOpen(Pane.Tags) }
-        NavCard("Recently deleted", "Posts from a deleted tag stay here for 30 days.") { onOpen(Pane.Deleted) }
+        NotificationsCard()
+        Spacer(Modifier.height(24.dp))
+    }
+}
 
-        SectionLabel("SHARING")
+@Composable
+private fun PrivacyPane(onOpen: (Pane) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val privacy by Prefs.defaultPrivacy.collectAsState(initial = Privacy.Private)
+    val usageSharing by Prefs.usageSharing.collectAsState(initial = true)
+    val findable by Prefs.contactsDiscoverable.collectAsState(initial = true)
+    val cameraOn by Prefs.cameraOn.collectAsState(initial = true)
+    val autoDim by Prefs.autoDim.collectAsState(initial = true)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .navigationBarsPadding(),
+    ) {
+        SectionLabel("DEFAULT PRIVACY")
         Card {
-            Text("Default privacy", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
+            Text("Who sees a new session", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
             Text(
-                "Who sees a new session. You can still change it per session.",
+                "You can still change it per session.",
                 style = SubtitleStyle,
                 color = LatentColors.Text3,
             )
@@ -227,8 +643,6 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        // A 48dp minimum: at 2dp padding these rows measured ~26dp
-                        // and adjacent options were easy to mis-tap.
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .selectable(
@@ -253,22 +667,23 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
                 }
             }
         }
-        NotificationsCard()
-
+        Spacer(Modifier.height(8.dp))
         SectionLabel("PRIVACY")
-        SwitchCard(
+        ToggleRow(
+            Icons.Rounded.AutoAwesome,
             "Share usage data",
-            "Anonymous product events. Crash reports stay on.",
             usageSharing,
+            subtitle = "Anonymous product events. Crash reports stay on.",
         ) { on ->
             // Gate immediately, then persist; Analytics.init follows the Prefs flow.
             Analytics.setUsageSharingEnabled(on)
             scope.launch { Prefs.setUsageSharing(on) }
         }
-        SwitchCard(
+        ToggleRow(
+            Icons.Rounded.Public,
             "Let people find you",
-            "Friends can discover your profile from their contacts.",
             findable,
+            subtitle = "Friends can discover your profile from their contacts.",
         ) { on ->
             scope.launch {
                 Prefs.setContactsDiscoverable(on)
@@ -277,84 +692,154 @@ private fun MainPane(nav: NavHostController, onOpen: (Pane) -> Unit) {
                 runCatching { ProfileRemote.updateContactsDiscoverable(id, on) }
             }
         }
-
-        SectionLabel("LANGUAGE")
-        LanguageCard()
-
-        SectionLabel("INVITE")
-        InviteCard()
-
-        SectionLabel("ACCOUNT")
-        AccountCard(nav)
-
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "Latent 1.0.0 · trylatent.co",
-            style = LatentTypography.mono,
-            color = LatentColors.Text3,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Spacer(Modifier.height(8.dp))
+        SectionLabel("TAGS")
+        PrefRow(
+            Icons.Rounded.Tag,
+            "Tags",
+            subtitle = "Rename, nest, archive or delete your tags",
+        ) { onOpen(Pane.Tags) }
+        Spacer(Modifier.height(8.dp))
+        SectionLabel("RECORDING")
+        ToggleRow(
+            Icons.Rounded.Videocam,
+            "Camera",
+            cameraOn,
+            subtitle = "Off = a pure focus timer. No camera, just the clock.",
+        ) { on -> scope.launch { Prefs.setCameraOn(on) } }
+        ToggleRow(
+            Icons.Rounded.BrightnessLow,
+            "Auto-dim while recording",
+            autoDim,
+            subtitle = "Saves about half the battery.",
+        ) { on -> scope.launch { Prefs.setAutoDim(on) } }
         Spacer(Modifier.height(24.dp))
     }
 }
 
-/** Honest placeholder: the app ships English strings only, so this is not a dead picker. */
 @Composable
-private fun LanguageCard() {
-    Card {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Language", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
-                Text("More languages are coming.", style = SubtitleStyle, color = LatentColors.Text3)
+private fun BlockedAccountsPane() {
+    val scope = rememberCoroutineScope()
+    val blocked by Prefs.blockedAccounts.collectAsState(initial = emptySet())
+    var draft by remember { mutableStateOf("") }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            "Blocking is saved on this device. Latent's shared backend has no block endpoint yet, " +
+                "so blocked accounts aren't synced and their posts can still appear in feeds.",
+            style = SubtitleStyle,
+            color = LatentColors.Text3,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it.removePrefix("@").trim().take(32) },
+                singleLine = true,
+                placeholder = { Text("@handle", style = LatentTypography.sans, color = LatentColors.Text3) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = LatentColors.Accent,
+                    unfocusedBorderColor = LatentColors.Border,
+                    cursorColor = LatentColors.Accent,
+                ),
+            )
+            Spacer(Modifier.width(8.dp))
+            TextButton(
+                enabled = draft.isNotBlank() && draft.lowercase() !in blocked,
+                onClick = {
+                    val handle = draft.trim().removePrefix("@").lowercase()
+                    if (handle.isNotEmpty()) {
+                        scope.launch { Prefs.setBlockedAccounts(blocked + handle) }
+                    }
+                    draft = ""
+                },
+            ) { Text("Block", color = LatentColors.Accent) }
+        }
+        if (blocked.isEmpty()) {
+            Text("No blocked accounts.", style = LatentTypography.sans, color = LatentColors.Text2)
+        } else {
+            blocked.sorted().forEach { handle ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(LatentColors.Control)
+                        .padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("@$handle", Modifier.weight(1f), style = LatentTypography.sans, color = LatentColors.Paper)
+                    TextButton(onClick = {
+                        scope.launch { Prefs.setBlockedAccounts(blocked - handle) }
+                    }) { Text("Unblock", color = LatentColors.Accent) }
+                }
             }
-            Spacer(Modifier.width(12.dp))
-            Text("English", style = LatentTypography.sans, color = LatentColors.Text2)
         }
     }
 }
 
-private const val INVITE_SLOTS = 5
-private const val INVITE_URL = "https://trylatent.co"
-
-/** "Invite friend 1 of 5": hands the invite line to the share sheet and counts a real share. */
 @Composable
-private fun InviteCard() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val sent by Prefs.invitesSent.collectAsState(initial = 0)
-    val next = (sent + 1).coerceAtMost(INVITE_SLOTS)
-    // The slot is spent when the chooser comes back with a share, not when it
-    // opens: backing out of the sheet must not claim an invite was sent.
-    val share = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            Analytics.capture("invite_shared", mapOf("surface" to "settings", "slot" to next))
-            scope.launch { Prefs.bumpInvitesSent() }
-        }
-    }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(LatentColors.Control)
-            .clickable {
-                val line = "${context.getString(R.string.invite_sender)}: come lock in with me on Latent. " +
-                    "Prop your phone up, hit record, and watch the hours stack up. $INVITE_URL"
-                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, line)
-                share.launch(Intent.createChooser(send, null))
+private fun WeekStartDialog(
+    current: DayOfWeek,
+    onPick: (DayOfWeek) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LatentColors.Surface,
+        title = { Text("Streak week starts on", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                listOf(
+                    DayOfWeek.SUNDAY, DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY,
+                    DayOfWeek.THURSDAY, DayOfWeek.FRIDAY, DayOfWeek.SATURDAY,
+                ).forEach { day ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .selectable(
+                                selected = current == day,
+                                role = Role.RadioButton,
+                                onClick = { onPick(day) },
+                            )
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = current == day,
+                            onClick = null,
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = LatentColors.Accent,
+                                unselectedColor = LatentColors.Text3,
+                            ),
+                        )
+                        Text(day.displayName(), style = LatentTypography.sans, color = LatentColors.Paper)
+                    }
+                }
             }
-            .padding(16.dp),
-    ) {
-        Text(
-            stringResource(R.string.invite_friend_n_of, next, INVITE_SLOTS),
-            style = LatentTypography.sansSemibold, color = LatentColors.Paper,
-        )
-        Text(
-            stringResource(R.string.invite_n_of_sent, sent.coerceAtMost(INVITE_SLOTS), INVITE_SLOTS),
-            style = SubtitleStyle, color = LatentColors.Text3,
-        )
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = LatentColors.Text2) }
+        },
+    )
+}
+
+private fun DayOfWeek.displayName(): String =
+    name.lowercase().replaceFirstChar { it.uppercase() }
+
+private fun openLink(context: Context, uri: String, failure: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }.onFailure {
+        Toast.makeText(context, failure, Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -484,30 +969,35 @@ private fun openNotificationSettings(context: Context) {
     }
 }
 
-/** Shows who you are to the shared backend, and lets you leave. */@Composable
-private fun AccountCard(nav: NavHostController) {
+/** Sign out with the account email; delete-account degrades honestly with no backend endpoint. */
+@Composable
+private fun AccountSection() {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     if (!Supabase.enabled) {
-        Card {
-            Text("On-device only", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
-            Text(
-                "Sessions are saved on this phone only.",
-                style = SubtitleStyle,
-                color = LatentColors.Text3,
-            )
-        }
+        Text(
+            "On-device only · Sessions are saved on this phone.",
+            style = SubtitleStyle,
+            color = LatentColors.Text3,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+        )
         return
     }
     val status by remember { Supabase.client.auth.sessionStatus }.collectAsState()
+    var confirmDelete by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    Card {
-        when (val s = status) {
-            is SessionStatus.Authenticated -> {
-                val who = s.session.user?.email ?: "Signed in"
-                Text("Signed in", style = LatentTypography.mono, color = LatentColors.Text3)
-                Text(who, style = LatentTypography.sansSemibold, color = LatentColors.Paper)
-                Spacer(Modifier.height(6.dp))
-                PillButton("Sign out", busy) {
+    when (val s = status) {
+        is SessionStatus.Authenticated -> {
+            val email = s.session.user?.email ?: "Signed in"
+            PrefRow(
+                Icons.AutoMirrored.Rounded.Logout,
+                "Sign out",
+                subtitle = email,
+                titleColor = LatentColors.Recording,
+                iconTint = LatentColors.Recording,
+                iconBg = LatentColors.Recording.copy(alpha = 0.14f),
+            ) {
+                if (!busy) {
                     busy = true
                     scope.launch {
                         com.blatant.latent.feature.auth.signOutAndClear()
@@ -515,19 +1005,57 @@ private fun AccountCard(nav: NavHostController) {
                     }
                 }
             }
-            is SessionStatus.Initializing -> {
-                Text("Checking…", style = LatentTypography.sans, color = LatentColors.Text2)
-            }
-            else -> {
-                Text("Not signed in", style = LatentTypography.sansSemibold, color = LatentColors.Paper)
-                Text(
-                    "Sign in to share sessions and join a study group.",
-                    style = SubtitleStyle,
-                    color = LatentColors.Text3,
+            PrefRow(
+                Icons.Rounded.DeleteOutline,
+                "Delete account",
+                titleColor = LatentColors.Text2,
+                iconTint = LatentColors.Text3,
+            ) { confirmDelete = true }
+            if (confirmDelete) {
+                AlertDialog(
+                    onDismissRequest = { confirmDelete = false },
+                    containerColor = LatentColors.Surface,
+                    title = { Text("Delete account", style = LatentTypography.serif.copy(fontSize = 24.sp)) },
+                    text = {
+                        Text(
+                            "Deleting an account needs Latent's backend, and this build has no delete endpoint. " +
+                                "Email $SUPPORT_EMAIL from $email and we'll remove your account and data.",
+                            style = LatentTypography.sans,
+                            color = LatentColors.Text2,
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirmDelete = false
+                            openLink(
+                                context,
+                                "mailto:$SUPPORT_EMAIL?subject=${Uri.encode("Delete my Latent account")}",
+                                "No email app found.",
+                            )
+                        }) { Text("Email support", color = LatentColors.Accent) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmDelete = false }) {
+                            Text("Cancel", color = LatentColors.Text2)
+                        }
+                    },
                 )
-                Spacer(Modifier.height(6.dp))
-                PillButton("Sign in", false) { AuthPrompt.show() }
             }
+        }
+        is SessionStatus.Initializing -> {
+            Text(
+                "Checking…",
+                style = LatentTypography.sans,
+                color = LatentColors.Text2,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+            )
+        }
+        else -> {
+            PrefRow(
+                Icons.Rounded.Person,
+                "Sign in",
+                subtitle = "Sign in to share sessions and join a study group.",
+            ) { AuthPrompt.show() }
         }
     }
 }

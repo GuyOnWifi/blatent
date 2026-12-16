@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.time.DayOfWeek
 
 private val Context.prefsStore by preferencesDataStore(name = "latent_prefs")
 
@@ -44,6 +45,11 @@ object Prefs {
     private val WELCOME_SEEN = booleanPreferencesKey("welcome_seen")
     private val USAGE_SHARING = booleanPreferencesKey("usage_sharing")
     private val CONTACTS_DISCOVERABLE = booleanPreferencesKey("contacts_discoverable")
+    private val SYNC_OVER_CELLULAR = booleanPreferencesKey("sync_over_cellular")
+    private val HAPTICS = booleanPreferencesKey("haptics")
+    private val NUDGE_REVEALS = booleanPreferencesKey("nudge_reveals")
+    private val STREAK_WEEK_START = stringPreferencesKey("streak_week_start")
+    private val BLOCKED_ACCOUNTS = stringPreferencesKey("blocked_accounts")
 
     /**
      * Start of the newest session, mirrored here so the daily reminder worker
@@ -75,6 +81,29 @@ object Prefs {
     /** "Let people find you": mirrored to profiles.contacts_discoverable for the signed-in user. */
     val contactsDiscoverable: Flow<Boolean> by lazy {
         store.data.map { it[CONTACTS_DISCOVERABLE] ?: true }
+    }
+    /** Media-only uploads on mobile data. Backend-less on Android; kept locally. */
+    val syncOverCellular: Flow<Boolean> by lazy {
+        store.data.map { it[SYNC_OVER_CELLULAR] ?: true }
+    }
+    val haptics: Flow<Boolean> by lazy {
+        store.data.map { it[HAPTICS] ?: true }
+    }
+    val nudgeReveals: Flow<Boolean> by lazy {
+        store.data.map { it[NUDGE_REVEALS] ?: true }
+    }
+    /** Preferred first day of the streak week. Defaults to Sunday, like the iPhone app. */
+    val streakWeekStart: Flow<DayOfWeek> by lazy {
+        store.data.map { p ->
+            p[STREAK_WEEK_START]?.let { name -> runCatching { DayOfWeek.valueOf(name) }.getOrNull() }
+                ?: DayOfWeek.SUNDAY
+        }
+    }
+    /** Handles blocked on this device. The shared backend has no block endpoint yet. */
+    val blockedAccounts: Flow<Set<String>> by lazy {
+        store.data.map {
+            it[BLOCKED_ACCOUNTS]?.split(",")?.filter(String::isNotBlank)?.toSet() ?: emptySet()
+        }
     }
     val speed: Flow<Float> by lazy {
         store.data.map { it[SPEED]?.toFloatOrNull() ?: 1f }
@@ -114,6 +143,12 @@ object Prefs {
     suspend fun setNotificationsOn(on: Boolean) = store.edit { it[NOTIFICATIONS] = on }
     suspend fun setUsageSharing(on: Boolean) = store.edit { it[USAGE_SHARING] = on }
     suspend fun setContactsDiscoverable(on: Boolean) = store.edit { it[CONTACTS_DISCOVERABLE] = on }
+    suspend fun setSyncOverCellular(on: Boolean) = store.edit { it[SYNC_OVER_CELLULAR] = on }
+    suspend fun setHaptics(on: Boolean) = store.edit { it[HAPTICS] = on }
+    suspend fun setNudgeReveals(on: Boolean) = store.edit { it[NUDGE_REVEALS] = on }
+    suspend fun setStreakWeekStart(day: DayOfWeek) = store.edit { it[STREAK_WEEK_START] = day.name }
+    suspend fun setBlockedAccounts(handles: Set<String>) =
+        store.edit { it[BLOCKED_ACCOUNTS] = handles.joinToString(",") }
     suspend fun setSpeed(speed: Float) = store.edit { it[SPEED] = speed.toString() }
     suspend fun setDefaultPrivacy(privacy: Privacy) = store.edit { it[DEFAULT_PRIVACY] = privacy.wire }
     suspend fun setBlockedApps(apps: Set<String>) = store.edit { it[BLOCKED_APPS] = apps.joinToString(",") }

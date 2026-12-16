@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Send
@@ -569,20 +570,35 @@ private fun Header(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Box(Modifier.align(Alignment.CenterEnd)) {
-            BareIcon(Icons.Rounded.MoreHoriz, "More") { menu = true }
-            DropdownMenu(
-                expanded = menu,
-                onDismissRequest = { menu = false },
-                containerColor = LatentColors.Control,
+        if (isMe) {
+            // Native: a bare ☰ on your own profile opens Settings directly; sign out,
+            // edit profile and account actions all live there.
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onSettings)
+                    .semantics { contentDescription = "Settings" },
+                contentAlignment = Alignment.Center,
             ) {
-                // Signed out, there is no profile to edit and no session to end.
-                // Offering both made the menu lie about what was possible.
-                val signedIn = rememberSignedIn()
-                if (isMe && signedIn == true) MenuRow("Edit profile") { menu = false; onEdit() }
-                MenuRow("Settings") { menu = false; onSettings() }
-                if (Supabase.enabled && signedIn == true) {
-                    MenuRow("Sign out", destructive = true) { menu = false; onSignOut() }
+                Icon(Icons.Rounded.Menu, null, Modifier.size(26.dp), tint = LatentColors.Paper)
+            }
+        } else {
+            Box(Modifier.align(Alignment.CenterEnd)) {
+                BareIcon(Icons.Rounded.MoreHoriz, "More") { menu = true }
+                DropdownMenu(
+                    expanded = menu,
+                    onDismissRequest = { menu = false },
+                    containerColor = LatentColors.Control,
+                ) {
+                    // Signed out, there is no session to end. Offering it made the menu
+                    // lie about what was possible.
+                    val signedIn = rememberSignedIn()
+                    MenuRow("Settings") { menu = false; onSettings() }
+                    if (Supabase.enabled && signedIn == true) {
+                        MenuRow("Sign out", destructive = true) { menu = false; onSignOut() }
+                    }
                 }
             }
         }

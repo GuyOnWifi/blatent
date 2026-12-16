@@ -7,6 +7,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Rect
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.MeteringRectangle
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -14,6 +21,8 @@ import android.media.MediaMuxer
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
+import androidx.camera.camera2.interop.applyCamera2InteropAsync
+import androidx.camera.camera2.interop.cameraCharacteristics
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -44,6 +53,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.max
 
 /** What a finished recording left on disk. Either may be missing. */
@@ -79,6 +89,9 @@ object CameraRecorder {
     /** At 1x we keep one frame every 2.5 seconds; 30 fps playback makes that 75x real time. */
     private const val BASE_INTERVAL_MS = 2_500L
 
+    /** Face metering only needs to follow at a few Hz; avoid reconfiguring the stream every frame. */
+    private const val FACE_METERING_INTERVAL_MS = 500L
+
     private lateinit var appContext: Context
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "latent-timelapse") }
@@ -96,6 +109,14 @@ object CameraRecorder {
     private var previewSurface: Preview.SurfaceProvider? = null
     private var camera: Camera? = null
     private var zoomObserved: Camera? = null
+
+    /**
+     * Bumped whenever the camera is bound or unbound, so a face-detection
+     * callback from a previous camera/lens can never update the new one.
+     */
+    @Volatile private var cameraGeneration = 0
+    @Volatile private var lastMeteringRect: Rect? = null
+    @Volatile private var lastMeteringUpdateAtMs = 0L
 
     private val _front = MutableStateFlow(true)
     /** true for the selfie lens, the default: Latent films you working. */
@@ -457,6 +478,9 @@ object CameraRecorder {
 
         if (!wanted) {
             if (bound) {
+                cameraGeneration++
+                lastMeteringRect = null
+                lastMeteringUpdateAtMs = 0L
                 zoomObserved?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
                 zoomObserved = null
                 camera = null
@@ -471,6 +495,9 @@ object CameraRecorder {
 
         val wantFront = resolveLens(p, _front.value)
         if (!bound || boundFront != wantFront) {
+            cameraGeneration++
+            lastMeteringRect = null
+            lastMeteringUpdateAtMs = 0L
             zoomObserved?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
             zoomObserved = null
             camera = null
@@ -496,6 +523,7 @@ object CameraRecorder {
                 }
                 val info = _zoom.value
                 runCatching { newCamera.cameraControl.setZoomRatio(info.clamp(info.ratio)) }
+                applyCameraTuning(newCamera, wantFront)
             }
         }
 
@@ -514,6 +542,255 @@ object CameraRecorder {
         val wanted = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
         val ok = runCatching { p.hasCamera(wanted) }.getOrDefault(false)
         return if (ok) front else !front
+    }
+
+    /**
+     * Tunes the repeating frame stream through Camera2Interop. Every option is
+     * checked against the lens's characteristics first, because unsupported
+     * capture-request keys can fail the whole camera session; failures are
+     * logged and simply leave CameraX's defaults in place.
+     */
+    @Suppress("DEPRECATION")
+    private fun applyCameraTuning(target: Camera, front: Boolean) {
+        val info = target.cameraInfo
+        val lowLightSupported = runCatching { info.isLowLightBoostSupported() }.getOrDefault(false)
+        if (lowLightSupported) {
+            runCatching {
+                val boost = target.cameraControl.enableLowLightBoostAsync(true)
+                boost.addListener({
+                    runCatching { boost.get() }.onFailure { Log.w(TAG, "low light boost failed", it) }
+                }, ContextCompat.getMainExecutor(appContext))
+            }.onFailure { Log.w(TAG, "low light boost unavailable", it) }
+        }
+
+        val ch = runCatching { info.cameraCharacteristics }.getOrNull() ?: return
+        val activeArray = runCatching {
+            ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        }.getOrNull()
+        val centralAe = activeArray?.let { centralMeteringRect(it) }
+
+        val faceDetectMode = if (front) runCatching {
+            val maxFaces = ch.get(CameraCharacteristics.STATISTICS_INFO_MAX_FACE_COUNT) ?: 0
+            val modes = ch.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES)
+            when {
+                maxFaces <= 0 -> null
+                modes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE) ->
+                    CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
+                modes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL) ->
+                    CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL
+                else -> null
+            }
+        }.getOrNull() else null
+
+        if (front) {
+            lastMeteringRect = centralAe?.rect
+            lastMeteringUpdateAtMs = 0L
+        }
+        val generation = cameraGeneration
+        val faceCallback = if (front && activeArray != null && faceDetectMode != null) {
+            FaceMeteringCallback(target, generation, activeArray)
+        } else {
+            null
+        }
+
+        val fpsRange = runCatching {
+            val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ranges.firstOrNull { it.lower == 15 && it.upper == 30 }
+                ?: ranges.filter { it.upper <= 30 && it.lower <= 15 }
+                    .maxByOrNull { it.upper * 100 + it.lower }
+        }.getOrNull()
+
+        val afMode = if (front) runCatching {
+            val modes = ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+            when {
+                modes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) ->
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                modes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) ->
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                else -> null
+            }
+        }.getOrNull() else null
+
+        // Scene mode FACE_PRIORITY overrides AE/AF/AWB modes, so only use it as a
+        // fallback when hardware face statistics aren't available and Low Light
+        // Boost doesn't need CameraX's own AE mode.
+        val sceneFacePriority = front && faceCallback == null && !lowLightSupported &&
+            supports(
+                ch,
+                CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES,
+                CaptureRequest.CONTROL_SCENE_MODE_FACE_PRIORITY,
+            )
+
+        runCatching {
+            val future = target.cameraControl.applyCamera2InteropAsync {
+                // Recording-quality processing on the frame stream: sharpening, noise
+                // reduction, chromatic aberration correction and tone mapping.
+                if (supports(ch, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES, CaptureRequest.EDGE_MODE_HIGH_QUALITY)) {
+                    setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
+                }
+                if (supports(
+                        ch,
+                        CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+                        CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY,
+                    )
+                ) {
+                    setCaptureRequestOption(
+                        CaptureRequest.NOISE_REDUCTION_MODE,
+                        CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY,
+                    )
+                }
+                if (supports(
+                        ch,
+                        CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,
+                        CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY,
+                    )
+                ) {
+                    setCaptureRequestOption(
+                        CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                        CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY,
+                    )
+                }
+                if (supports(ch, CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)) {
+                    setCaptureRequestOption(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
+                }
+                // AE target range 15-30 fps (when the lens supports it) lets exposures run
+                // longer in dim light instead of pinning the sensor at 30 fps.
+                fpsRange?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+
+                if (front) {
+                    afMode?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, it) }
+                    if (supports(ch, CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES, CaptureRequest.CONTROL_AWB_MODE_AUTO)) {
+                        setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+                    }
+                    // When Low Light Boost is available, let CameraX drive the AE mode:
+                    // enabling boost switches it to ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY.
+                    if (!lowLightSupported &&
+                        supports(ch, CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES, CaptureRequest.CONTROL_AE_MODE_ON)
+                    ) {
+                        setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                    }
+                    if (sceneFacePriority) {
+                        setCaptureRequestOption(
+                            CaptureRequest.CONTROL_SCENE_MODE,
+                            CaptureRequest.CONTROL_SCENE_MODE_FACE_PRIORITY,
+                        )
+                    }
+                    // Continuous AE metering over the central 90% of the frame until face
+                    // statistics move the metering region onto the face.
+                    centralAe?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it)) }
+                    if (faceDetectMode != null) {
+                        setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, faceDetectMode)
+                    }
+                    if (faceCallback != null) {
+                        setRepeatingCaptureCallback(executor, faceCallback)
+                    }
+                }
+            }
+            future.addListener({
+                runCatching { future.get() }.onFailure { Log.w(TAG, "camera2 tuning failed", it) }
+            }, ContextCompat.getMainExecutor(appContext))
+        }.onFailure { Log.w(TAG, "camera2 tuning unavailable", it) }
+    }
+
+    private fun supports(
+        ch: CameraCharacteristics,
+        key: CameraCharacteristics.Key<IntArray>,
+        mode: Int,
+    ): Boolean = runCatching { ch.get(key).contains(mode) }.getOrDefault(false)
+
+    /** Metering rectangle covering the central 90% of the active sensor array. */
+    private fun centralMeteringRect(active: Rect): MeteringRectangle? {
+        if (active.width() <= 0 || active.height() <= 0) return null
+        val insetX = (active.width() * 0.05f).toInt()
+        val insetY = (active.height() * 0.05f).toInt()
+        val left = active.left + insetX
+        val top = active.top + insetY
+        val right = (active.right - insetX).coerceAtLeast(left + 1)
+        val bottom = (active.bottom - insetY).coerceAtLeast(top + 1)
+        return runCatching {
+            MeteringRectangle(Rect(left, top, right, bottom), MeteringRectangle.METERING_WEIGHT_MAX)
+        }.getOrNull()
+    }
+
+    /** A padded metering rectangle around a detected face, clamped to the active array. */
+    private fun faceMeteringRect(face: Rect, active: Rect): MeteringRectangle? {
+        if (active.width() <= 0 || active.height() <= 0) return null
+        if (face.width() <= 0 || face.height() <= 0) return null
+        val padX = max(face.width() * 0.15f, active.width() * 0.05f).toInt()
+        val padY = max(face.height() * 0.15f, active.height() * 0.05f).toInt()
+        val left = (face.left - padX).coerceIn(active.left, active.right - 1)
+        val top = (face.top - padY).coerceIn(active.top, active.bottom - 1)
+        val right = (face.right + padX).coerceIn(left + 1, active.right)
+        val bottom = (face.bottom + padY).coerceIn(top + 1, active.bottom)
+        return runCatching {
+            MeteringRectangle(Rect(left, top, right, bottom), MeteringRectangle.METERING_WEIGHT_MAX)
+        }.getOrNull()
+    }
+
+    private fun meteringMoved(prev: Rect, next: Rect, active: Rect): Boolean {
+        val thresholdX = active.width() * 0.05f
+        val thresholdY = active.height() * 0.05f
+        return abs(prev.centerX() - next.centerX()) > thresholdX ||
+            abs(prev.centerY() - next.centerY()) > thresholdY ||
+            abs(prev.width() - next.width()) > active.width() * 0.1f ||
+            abs(prev.height() - next.height()) > active.height() * 0.1f
+    }
+
+    /** Runs on [executor]'s capture callback; rate-limits region updates. */
+    private fun maybeApplyFaceMetering(
+        target: Camera,
+        generation: Int,
+        region: MeteringRectangle,
+        active: Rect,
+    ) {
+        val now = SystemClock.elapsedRealtime()
+        val prev = lastMeteringRect
+        if (prev != null) {
+            if (!meteringMoved(prev, region.rect, active)) return
+            if (now - lastMeteringUpdateAtMs < FACE_METERING_INTERVAL_MS) return
+        }
+        lastMeteringUpdateAtMs = now
+        lastMeteringRect = region.rect
+        main.launch { applyFaceMetering(target, generation, region) }
+    }
+
+    private fun applyFaceMetering(target: Camera, generation: Int, region: MeteringRectangle) {
+        if (generation != cameraGeneration || camera !== target) return
+        runCatching {
+            val future = target.cameraControl.applyCamera2InteropAsync {
+                setCaptureRequestOption(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
+                setCaptureRequestOption(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(region))
+            }
+            future.addListener({
+                runCatching { future.get() }.onFailure { Log.w(TAG, "face metering update failed", it) }
+            }, ContextCompat.getMainExecutor(appContext))
+        }.onFailure { Log.w(TAG, "face metering update failed", it) }
+    }
+
+    /**
+     * Picks the largest face from the camera's face-detection statistics and
+     * moves AE/AF metering onto it; with no face, returns to central metering.
+     */
+    private inner class FaceMeteringCallback(
+        private val target: Camera,
+        private val generation: Int,
+        private val active: Rect,
+    ) : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            if (generation != cameraGeneration || camera !== target) return
+            val faces = runCatching { result.get(CaptureResult.STATISTICS_FACES) }.getOrNull()
+            val face = faces
+                ?.mapNotNull { f -> runCatching { f.bounds }.getOrNull() }
+                ?.filter { it.width() > 0 && it.height() > 0 }
+                ?.maxByOrNull { it.width().toLong() * it.height().toLong() }
+            val region = if (face != null) faceMeteringRect(face, active) else centralMeteringRect(active)
+            region ?: return
+            maybeApplyFaceMetering(target, generation, region, active)
+        }
     }
 
     /** Runs on [executor]. Keeps one frame every [intervalMs] and drops the rest. */

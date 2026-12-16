@@ -727,11 +727,15 @@ class SocialRepository(private val db: AppDatabase) {
     private suspend fun fetchLive(): List<LiveNowUser>? = runCatchingCancellable {
         withNetworkTimeout {
             val now = System.currentTimeMillis() / 1000
+            val me = myId
             Supabase.client.from("presence")
                 .select(Columns.raw("user_id, started_at, last_heartbeat, profile:profiles!user_id(username, display_name, avatar_url)")) {
                     filter { eq("is_active", true) }
                 }
                 .decodeList<JsonObject>()
+                // Live Now is friends only: never show the signed-in user's own
+                // presence row in the Home Live stack or the Record locked-in pill.
+                .filter { me == null || it.str("user_id") != me }
                 .filter { now - (it.epochSec("last_heartbeat") ?: 0) < PRESENCE_FRESH_SEC }
                 .map { row ->
                     val u = row.obj("profile")

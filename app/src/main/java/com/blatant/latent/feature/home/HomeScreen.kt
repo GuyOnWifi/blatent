@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
@@ -60,6 +61,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -84,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import com.blatant.latent.core.formatClock
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.FeedItem
@@ -664,6 +667,8 @@ private data class StoryRing(
     val handle: String,
     val displayName: String,
     val avatarUrl: String?,
+    /** Live only: how long they've been running, for the red timer under the name. */
+    val elapsedSec: Long? = null,
 )
 
 private data class StoryGroup(val status: RingStatus, val people: List<StoryRing>)
@@ -689,15 +694,20 @@ private fun storyGroups(
     val seenNudged = mutableSetOf<String>()
     val seenDone = mutableSetOf<String>()
 
-    fun ring(handle: String, displayName: String, avatarUrl: String?): StoryRing? {
+    fun ring(
+        handle: String,
+        displayName: String,
+        avatarUrl: String?,
+        elapsedSec: Long? = null,
+    ): StoryRing? {
         val h = handle.trim()
         if (h.isBlank()) return null
-        return StoryRing(h, displayName.ifBlank { h }, avatarUrl)
+        return StoryRing(h, displayName.ifBlank { h }, avatarUrl, elapsedSec)
     }
 
     val liveRings = mutableListOf<StoryRing>()
     for (u in live) {
-        val r = ring(u.handle, u.displayName, u.avatarUrl) ?: continue
+        val r = ring(u.handle, u.displayName, u.avatarUrl, u.elapsedSec) ?: continue
         if (seenLive.add(r.handle.lowercase())) liveRings += r
     }
 
@@ -736,20 +746,11 @@ private fun StoryRings(
     onOpenFriend: (String) -> Unit,
 ) {
     val open = groups.firstOrNull { it.status.key == expanded }
-    // Keep the last opened group on hand: the closing animation still has to draw
-    // its avatars while the row shrinks back under the stack.
-    var lastOpen by remember { mutableStateOf<StoryGroup?>(null) }
-    LaunchedEffect(open) { if (open != null) lastOpen = open }
-    val expandedNow = open != null
-    val spec = tween<Float>(260, easing = FastOutSlowInEasing)
-    // One clock for the row, the arrow and the feed below: the panel grows while
-    // its avatars slide down out of the stack, and everything reverses together.
-    val contentShift by animateDpAsState(
-        targetValue = if (expandedNow) 0.dp else (-30).dp,
-        animationSpec = tween(280, easing = FastOutSlowInEasing),
-        label = "storyGroupShift",
-    )
-    Column(Modifier.fillMaxWidth()) {
+    // One row, two states: the stacks, or the opened group's people replacing
+    // them in place (no second row, no heading). The row scrolls sideways in
+    // both states; unfolding only adds the small name/timer line under a
+    // stack, so the feed shifts by that label height alone.
+    if (open == null) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -761,28 +762,41 @@ private fun StoryRings(
             groups.forEach { group ->
                 StoryGroupRing(
                     group = group,
-                    active = expanded == group.status.key,
+                    active = false,
                     onClick = { onToggle(group.status.key) },
                 )
             }
         }
-        AnimatedVisibility(
-            visible = expandedNow,
-            enter = expandVertically(
-                animationSpec = tween(280, easing = FastOutSlowInEasing),
-                expandFrom = Alignment.Top,
-            ) + fadeIn(spec),
-            exit = shrinkVertically(
-                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                shrinkTowards = Alignment.Top,
-            ) + fadeOut(tween(160)),
+    } else {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 10.dp, end = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
         ) {
-            (lastOpen ?: open)?.let { group ->
-                Box(
-                    Modifier.offset { IntOffset(0, contentShift.roundToPx()) },
-                ) {
-                    ExpandedStoryGroup(group, onOpenFriend)
-                }
+            // Back chevron collapses the row to the stacks again.
+            Box(
+                Modifier
+                    .padding(top = 13.dp)
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(LatentColors.Control)
+                    .clickable(role = Role.Button, onClickLabel = "Back to stacks") {
+                        onToggle(open.status.key)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                    contentDescription = "Back to stacks",
+                    tint = LatentColors.Text2,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            open.people.forEach { ring ->
+                ExpandedRing(open.status, ring, onOpenFriend)
             }
         }
     }
@@ -879,66 +893,75 @@ private fun StoryGroupRing(group: StoryGroup, active: Boolean, onClick: () -> Un
 }
 
 @Composable
-private fun ExpandedStoryGroup(group: StoryGroup, onOpenFriend: (String) -> Unit) {
-    val heading = when (group.status) {
-        RingStatus.Live -> "LIVE NOW"
-        RingStatus.Nudged -> "NUDGED"
-        RingStatus.Done -> "DONE TODAY"
+private fun ExpandedRing(
+    status: RingStatus,
+    ring: StoryRing,
+    onOpenFriend: (String) -> Unit,
+) {
+    // Live people get a red running timer under their name; tick it locally from
+    // the presence elapsed time so it keeps counting between refreshes.
+    var liveSec by remember(ring.handle, ring.elapsedSec) {
+        mutableLongStateOf(ring.elapsedSec ?: 0L)
     }
-    Column(Modifier.fillMaxWidth()) {
-        Text(
-            "$heading · ${group.people.size}",
-            Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-            style = LatentTypography.mono.copy(fontSize = 10.sp, letterSpacing = 1.4.sp),
-            color = LatentColors.Text3,
-        )
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            group.people.forEach { ring ->
-                ExpandedRing(group.status.ring, ring, outer = 50.dp, inner = 40.dp) {
-                    onOpenFriend(ring.handle)
-                }
+    if (status == RingStatus.Live && ring.elapsedSec != null) {
+        LaunchedEffect(ring.handle, ring.elapsedSec) {
+            while (true) {
+                delay(1_000)
+                liveSec++
             }
         }
     }
-}
-
-@Composable
-private fun ExpandedRing(
-    accent: Color,
-    ring: StoryRing,
-    outer: Dp,
-    inner: Dp,
-    onClick: () -> Unit,
-) {
+    val accent = status.ring
     Column(
         Modifier
             .width(66.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button) { onOpenFriend(ring.handle) }
             .semantics {
                 contentDescription = "${ring.displayName.ifBlank { ring.handle }}, @${ring.handle}"
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            Modifier
-                .size(outer)
-                .clip(CircleShape)
-                .background(LatentColors.Ink)
-                .border(2.dp, accent, CircleShape)
-                .padding(3.dp),
-            // Centre the face in the ring: the 50 dp box has a 44 dp content
-            // area, so an un-aligned 40 dp avatar would hug the top-left and
-            // leave an uneven gap.
-            contentAlignment = Alignment.Center,
-        ) {
-            Avatar(ring.avatarUrl, ring.displayName.ifBlank { ring.handle }, inner)
+        Box(Modifier.size(56.dp)) {
+            Box(
+                Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(LatentColors.Ink)
+                    .border(2.dp, accent, CircleShape)
+                    .padding(3.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Avatar(ring.avatarUrl, ring.displayName.ifBlank { ring.handle }, 46.dp)
+            }
+            when (status) {
+                RingStatus.Live -> Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 1.dp, y = 1.dp)
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(LatentColors.Recording)
+                        .border(2.dp, LatentColors.Ink, CircleShape),
+                )
+                RingStatus.Nudged -> Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 2.dp, y = 2.dp)
+                        .size(19.dp)
+                        .clip(CircleShape)
+                        .background(LatentColors.Ink),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.WavingHand,
+                        contentDescription = null,
+                        tint = LatentColors.Accent,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+                RingStatus.Done -> Unit
+            }
         }
         Spacer(Modifier.height(5.dp))
         Text(
@@ -948,6 +971,15 @@ private fun ExpandedRing(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (status == RingStatus.Live && ring.elapsedSec != null) {
+            Spacer(Modifier.height(1.dp))
+            Text(
+                formatClock(liveSec),
+                style = LatentTypography.sans.copy(fontSize = 11.sp),
+                color = LatentColors.Recording,
+                maxLines = 1,
+            )
+        }
     }
 }
 

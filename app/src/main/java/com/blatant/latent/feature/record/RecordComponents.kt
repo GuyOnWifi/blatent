@@ -553,6 +553,7 @@ internal fun ZoomPill(
     maxRatio: Float,
     onPick: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    uprightRotation: State<Float>? = null,
 ) {
     val base = minRatio.coerceAtLeast(0.01f)
     val labelRatio = ratio / base
@@ -577,10 +578,18 @@ internal fun ZoomPill(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                // The selector keeps its portrait position and shape in device
+                // space; only each label turns in place to stay readable.
                 Text(
                     zoomLabel(choice),
                     color = if (isSelected) LatentColors.Accent else LatentColors.Paper,
                     style = LatentTypography.mono.copy(fontSize = 13.sp),
+                    modifier = Modifier
+                        .then(
+                            if (uprightRotation != null) {
+                                Modifier.uprightCounterRotation(uprightRotation)
+                            } else Modifier
+                        ),
                 )
             }
         }

@@ -33,6 +33,7 @@ import com.blatant.latent.R
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -234,13 +235,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         if (listener.canDetectOrientation()) listener.enable()
         onDispose { listener.disable() }
     }
-    LaunchedEffect(deviceOrientation) {
-        // CameraRecorder.setDeviceRotation maps its argument straight onto a
-        // Surface rotation; pass the display-rotation equivalent of the sensor
-        // angle (UseCase.snapToSurfaceRotation maps sensor 90 to ROTATION_270).
-        CameraRecorder.setDeviceRotation((360 - deviceOrientation) % 360)
-    }
-
     // Someone new going live brings the pill back, so the switch can never hide
     // live company for good.
     LaunchedEffect(liveNow.users.isNotEmpty()) {
@@ -553,7 +547,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 onClick = { showDisplayPane = true },
                 enabled = !locked,
                 size = 22,
-                uprightRotation = uprightRotation,
             )
             OverlayIcon(
                 Icons.Rounded.Lock,
@@ -561,7 +554,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 onClick = { locked = !locked },
                 size = 22,
                 tint = if (locked) LatentColors.Accent else LatentColors.Paper,
-                uprightRotation = uprightRotation,
             )
             OverlayIcon(
                 Icons.Rounded.Edit,
@@ -575,7 +567,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 },
                 enabled = !locked,
                 size = 22,
-                uprightRotation = uprightRotation,
             )
             RecordStatusDot(
                 pillVisible = showLockedIn,
@@ -585,28 +576,45 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 },
                 onClick = { showLockedIn = !showLockedIn },
                 clickLabel = if (showLockedIn) "Hide friends locked in" else "Show friends locked in",
-                uprightRotation = uprightRotation,
             )
+        }
+        // The whole group moves to whatever device corner is the user's visual
+        // top-right, and turns as one upright vertical column in the same order
+        // as portrait. The corner mapping follows the sensor angle: device
+        // rotated clockwise 90 (left edge up) puts it at the device's top-left,
+        // running along the top edge like the native landscape reference.
+        val topAlign = when (deviceOrientation) {
+            90 -> Alignment.TopStart
+            180 -> Alignment.BottomStart
+            270 -> Alignment.BottomEnd
+            else -> Alignment.TopEnd
+        }
+        val topPad = when (deviceOrientation) {
+            90 -> PaddingValues(start = 6.dp, top = 8.dp)
+            180 -> PaddingValues(start = 8.dp, bottom = 6.dp)
+            270 -> PaddingValues(end = 6.dp, bottom = 8.dp)
+            else -> PaddingValues(top = 6.dp, end = 8.dp)
         }
         Column(
             Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 6.dp, end = 8.dp),
+                .align(topAlign)
+                .padding(topPad)
+                .graphicsLayer { rotationZ = uprightRotation.value },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             topIcons()
         }
 
-        // Clock and pill are one group, sitting high in the camera preview so the
-        // frame's middle stays readable: the pill directly under the timer (its
-        // popout is anchored to the pill), clear of the icons above and the record
-        // button below. Their layout positions stay device-fixed; each turns
-        // upright on the physical screen.
+        // Clock and pill are one group: the column turns as a unit so as the
+        // user sees it the pill stays directly under the timer with the portrait
+        // gap, never overlapping the digits in landscape. The individual
+        // children no longer rotate around their own centres.
         var clockPos by remember { mutableStateOf<Offset?>(null) }
         Column(
             Modifier
                 .align(Alignment.Center)
                 .offset(y = (-64).dp)
+                .graphicsLayer { rotationZ = uprightRotation.value }
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -619,8 +627,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     // while dimmed this copy is hidden and a copy above the black
                     // layer draws at the clock's own brightness.
                     .onGloballyPositioned { clockPos = it.positionInRoot() }
-                    .graphicsLayer { alpha = if (dimmed) 0f else 1f }
-                    .uprightCounterRotation(uprightRotation),
+                    .graphicsLayer { alpha = if (dimmed) 0f else 1f },
                 style = clockStyle,
             )
             // The switch folds the pill away into the red dot instead of blinking
@@ -654,7 +661,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                             pillBottomPx = p.y + it.size.height - rootTopPx
                         }
                         .graphicsLayer {
-                            rotationZ = uprightRotation.value
                             scaleX = pillScale
                             scaleY = pillScale
                             alpha = pillAlpha
@@ -807,9 +813,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     minRatio = zoom.minRatio,
                     maxRatio = zoom.maxRatio,
                     onPick = { CameraRecorder.setZoom(it) },
-                    modifier = Modifier
-                        .padding(bottom = 12.dp)
-                        .uprightCounterRotation(uprightRotation),
+                    modifier = Modifier.padding(bottom = 12.dp),
+                    uprightRotation = uprightRotation,
                 )
             }
             Row(

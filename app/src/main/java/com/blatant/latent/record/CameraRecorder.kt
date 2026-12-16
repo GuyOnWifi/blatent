@@ -214,10 +214,7 @@ object CameraRecorder {
     @Volatile private var mirrorFrames = true
 
     /** Device display rotation in degrees (0/90/180/270) supplied by the UI. */
-    @Volatile private var deviceRotationDegrees = 0
     /** Orientation locked for the current session's encoder segments. */
-    private var sessionLandscape = false
-    private var orientationTrackedSession: String? = null
 
     // Temporal averaging accumulator (touched only on [executor]).
     private var avgSum: IntArray? = null
@@ -306,38 +303,11 @@ object CameraRecorder {
     /** Re-checks camera permission after the system dialog. Main thread. */
     fun onPermissionChanged() = refresh()
 
-    /**
-     * Device rotation in degrees (clockwise display rotation: 0/90/180/270).
-     * Applies it to the preview/analysis targetRotation so the saved timelapse
-     * is upright when the phone is held in landscape, and locks the encoder's
-     * landscape/portrait dimensions for the next segment. Safe from any thread.
-     */
-    fun setDeviceRotation(degrees: Int) {
-        val norm = (((degrees % 360) + 360) % 360 + 45) / 90 * 90 % 360
-        deviceRotationDegrees = norm
-        val surfaceRotation = when (norm) {
-            90 -> Surface.ROTATION_90
-            180 -> Surface.ROTATION_180
-            270 -> Surface.ROTATION_270
-            else -> Surface.ROTATION_0
-        }
-        main.launch {
-            runCatching { preview.setTargetRotation(surfaceRotation) }
-                .onFailure { Log.w(TAG, "preview rotation failed", it) }
-            runCatching { analysis.setTargetRotation(surfaceRotation) }
-                .onFailure { Log.w(TAG, "analysis rotation failed", it) }
-        }
-    }
-
     /** Opens a fresh timelapse file for [sessionId]. Frames flow while the session runs. */
     fun beginSession(sessionId: String, resetZoom: Boolean = true) {
         val file = sessionFile(sessionId, "mp4")
         executor.execute {
             encoder?.abandon()
-            if (orientationTrackedSession != sessionId) {
-                orientationTrackedSession = sessionId
-                sessionLandscape = deviceRotationDegrees == 90 || deviceRotationDegrees == 270
-            }
             if (trackedSessionId != sessionId) {
                 trackedSessionId = sessionId
                 completedSegments.clear()
@@ -353,8 +323,11 @@ object CameraRecorder {
             // when the session ends.
             val target = if (completedSegments.isEmpty()) file
             else sessionFile(sessionId, "part${partSeq++}.mp4")
-            val w = if (sessionLandscape) 1280 else 720
-            val h = if (sessionLandscape) 720 else 1280
+            // Camera and encoder stay in portrait no matter how the phone is
+            // held: the preview never rotates or reframes. Only the UI glyphs
+            // turn in place on the Record screen.
+            val w = 720
+            val h = 1280
             encoder = TimelapseEncoder(target, width = w, height = h)
             encoderFile = target
             encoderSessionId = sessionId

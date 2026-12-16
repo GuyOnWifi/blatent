@@ -11,7 +11,21 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.unit.IntOffset
+import kotlin.coroutines.cancellation.CancellationException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -158,12 +172,62 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Settings has drill-ins; they live here as panes rather than routes. */
-private enum class Pane { Main, Notifications, Privacy, BlockedAccounts, BlockedApps, Tags, Deleted }
+private enum class Pane(val title: String, val depth: Int) {
+    Main("Settings.", 0),
+    Notifications("Notifications", 1),
+    Privacy("Privacy", 1),
+    BlockedAccounts("Blocked accounts", 1),
+    BlockedApps("App blocking", 1),
+    Tags("Tags", 2),
+    Deleted("Recently deleted", 1),
+}
+
+private const val PaneSlideMs = 320
+
+/** Push slides the new pane in from the right over the old one; pop slides it back out to the right. */
+private fun AnimatedContentTransitionScope<Pane>.paneTransform(): ContentTransform {
+    val spec = tween<IntOffset>(PaneSlideMs, easing = FastOutSlowInEasing)
+    val fade = tween<Float>(PaneSlideMs, easing = FastOutSlowInEasing)
+    return if (targetState.depth >= initialState.depth) {
+        (slideInHorizontally(spec) { it } togetherWith
+            (slideOutHorizontally(spec) { -it / 4 } + fadeOut(fade, targetAlpha = 0.6f)))
+            .apply { targetContentZIndex = 1f }
+    } else {
+        ((slideInHorizontally(spec) { -it / 4 } + fadeIn(fade, initialAlpha = 0.6f)) togetherWith
+            slideOutHorizontally(spec) { it })
+            .apply { targetContentZIndex = -1f }
+    }
+}
 
 @Composable
 fun SettingsScreen(nav: NavHostController) {
-    var pane by remember { mutableStateOf(Pane.Main) }
-    BackHandler(enabled = pane != Pane.Main) { pane = Pane.Main }
+    // Back stack of panes (Privacy -> Tags is two deep). The seekable transition lets the
+    // predictive back gesture scrub the pop animation before it commits.
+    var stack by remember { mutableStateOf(listOf(Pane.Main)) }
+    val pane = stack.last()
+    val transitionState = remember { SeekableTransitionState(Pane.Main) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(pane) {
+        if (transitionState.currentState != pane || transitionState.targetState != pane) {
+            transitionState.animateTo(pane)
+        }
+    }
+    val open: (Pane) -> Unit = { stack = stack + it }
+    val pop: () -> Unit = { if (stack.size > 1) stack = stack.dropLast(1) }
+
+    PredictiveBackHandler(enabled = stack.size > 1) { progress ->
+        val from = stack.last()
+        val to = stack[stack.size - 2]
+        try {
+            progress.collect { event -> transitionState.seekTo(event.progress, targetState = to) }
+            stack = stack.dropLast(1)
+        } catch (e: CancellationException) {
+            scope.launch { transitionState.animateTo(from) }
+            throw e
+        }
+    }
+
+    val transition = rememberTransition(transitionState, label = "settingsPane")
 
     Column(
         Modifier
@@ -171,87 +235,65 @@ fun SettingsScreen(nav: NavHostController) {
             .background(LatentColors.Ink)
             .statusBarsPadding(),
     ) {
-        if (pane == Pane.Main) {
-            MainHeader { nav.popBackStack() }
-        } else {
-            Header(
-                title = when (pane) {
-                    Pane.Notifications -> "Notifications"
-                    Pane.Privacy -> "Privacy"
-                    Pane.BlockedAccounts -> "Blocked accounts"
-                    Pane.BlockedApps -> "App blocking"
-                    Pane.Tags -> "Tags"
-                    Pane.Deleted -> "Recently deleted"
-                    Pane.Main -> "Settings"
+        // One header for every pane: the back button never moves; only the title cross-fades.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            transition.AnimatedContent(
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 52.dp),
+                transitionSpec = {
+                    fadeIn(tween(PaneSlideMs / 2, delayMillis = PaneSlideMs / 4)) togetherWith
+                        fadeOut(tween(PaneSlideMs / 2))
                 },
-                onBack = { pane = Pane.Main },
-            )
+                contentAlignment = Alignment.Center,
+            ) { p ->
+                Text(
+                    p.title,
+                    style = if (p == Pane.Main) LatentTypography.serif
+                    else LatentTypography.serif.copy(fontSize = 30.sp, lineHeight = 36.sp),
+                    color = LatentColors.Paper,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(LatentColors.Control)
+                    .clickable(role = Role.Button) {
+                        if (stack.size > 1) pop() else nav.popBackStack()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = LatentColors.Paper, modifier = Modifier.size(20.dp))
+            }
         }
-        when (pane) {
-            Pane.Main -> MainPane(nav, onOpen = { pane = it })
-            Pane.Notifications -> NotificationsPane()
-            Pane.Privacy -> PrivacyPane(onOpen = { pane = it })
-            Pane.BlockedAccounts -> BlockedAccountsPane()
-            Pane.BlockedApps -> BlockedAppsPane()
-            Pane.Tags -> TagsPane()
-            Pane.Deleted -> DeletedPane()
+        transition.AnimatedContent(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            transitionSpec = { paneTransform() },
+            contentAlignment = Alignment.TopStart,
+        ) { p ->
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .background(LatentColors.Ink),
+            ) {
+                when (p) {
+                    Pane.Main -> MainPane(nav, onOpen = open)
+                    Pane.Notifications -> NotificationsPane()
+                    Pane.Privacy -> PrivacyPane(onOpen = open)
+                    Pane.BlockedAccounts -> BlockedAccountsPane()
+                    Pane.BlockedApps -> BlockedAppsPane()
+                    Pane.Tags -> TagsPane()
+                    Pane.Deleted -> DeletedPane()
+                }
+            }
         }
-    }
-}
-
-/** Native's main settings header: a back chevron and the big serif "Settings." wordmark. */
-@Composable
-private fun MainHeader(onBack: () -> Unit) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .size(44.dp)
-                .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onBack),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = LatentColors.Paper, modifier = Modifier.size(22.dp))
-        }
-        Text(
-            "Settings.",
-            Modifier.align(Alignment.Center),
-            style = LatentTypography.serif,
-            color = LatentColors.Paper,
-        )
-    }
-}
-
-@Composable
-private fun Header(title: String, onBack: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(LatentColors.Control)
-                .clickable(onClick = onBack),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = LatentColors.Paper, modifier = Modifier.size(20.dp))
-        }
-        Text(
-            title,
-            Modifier.weight(1f),
-            style = LatentTypography.serif.copy(fontSize = 30.sp, lineHeight = 36.sp),
-            color = LatentColors.Paper,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.width(44.dp))
     }
 }
 

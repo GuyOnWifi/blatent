@@ -702,11 +702,13 @@ object CameraRecorder {
 
         val fpsRange = runCatching {
             val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
-            // Prefer a fixed 15 fps ceiling so AE can stretch exposure time in
-            // dim light instead of raising ISO/digital gain to hit 30 fps. Fall
-            // back to the old 15-30 range when [15,15] isn't advertised.
-            ranges.firstOrNull { it.lower == 15 && it.upper == 15 }
+            // Keep the live preview smooth: prefer [30,30] (then [15,30])
+            // rather than pinning the session to [15,15], which made the
+            // viewfinder visibly choppy. Low-light noise is still handled by
+            // the temporal frame averaging; [15,15] is only a last resort.
+            ranges.firstOrNull { it.lower == 30 && it.upper == 30 }
                 ?: ranges.firstOrNull { it.lower == 15 && it.upper == 30 }
+                ?: ranges.firstOrNull { it.lower == 15 && it.upper == 15 }
                 ?: ranges.filter { it.upper <= 30 && it.lower <= 15 }
                     .maxByOrNull { it.upper * 100 + it.lower }
         }.getOrNull()

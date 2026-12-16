@@ -92,6 +92,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import java.util.concurrent.atomic.AtomicLong
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -123,8 +124,8 @@ import kotlin.math.roundToInt
 /** How long you can leave the screen untouched before the dim countdown starts. */
 private const val DIM_IDLE_MS = 4_000L
 private const val DIM_COUNTDOWN_SEC = 5
-private const val DIM_BRIGHTNESS = 0.0f   // both brightness sliders at zero: a truly dark screen
-private const val DIM_BRIGHTNESS_FLOOR = 0.08f  // per-element dimming still needs a lit panel
+// Dim brightness is computed from the two sliders: the panel runs at the
+// brighter of them and the other group's pixels are scaled down to match.
 
 /** How long the screen settles before CameraX is allowed to bind its buffers. */
 private const val PREVIEW_WARMUP_MS = 220L
@@ -430,21 +431,23 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         view.keepScreenOn = recording
         onDispose { view.keepScreenOn = false }
     }
-    DisposableEffect(dimmed, dimVideoBrightness, dimClockBrightness) {
+    val dimPanelMax = maxOf(dimVideoBrightness, dimClockBrightness).coerceIn(0f, 1f)
+    // Relative to the panel level: the brighter group is fully opaque, the
+    // other is darkened so its pixels land on its own brightness.
+    val dimNonClockAlpha = if (dimPanelMax > 0f) (dimVideoBrightness / dimPanelMax).coerceIn(0f, 1f) else 0f
+    val dimClockAlpha = if (dimPanelMax > 0f) (dimClockBrightness / dimPanelMax).coerceIn(0f, 1f) else 0f
+
+    DisposableEffect(dimmed, dimPanelMax) {
         val window = context.findActivity()?.window
         fun setBrightness(value: Float) {
             window ?: return
             window.attributes = window.attributes.apply { screenBrightness = value }
         }
-        // The preview and the clock carry their own dim levels now, so the screen
-        // only drops to a floor that keeps the panel's chrome from glowing. Both
-        // sliders at zero still means a genuinely dark screen.
-        val bothDark = dimVideoBrightness <= 0.01f && dimClockBrightness <= 0.01f
-        val target = when {
-            !dimmed -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-            bothDark -> DIM_BRIGHTNESS
-            else -> DIM_BRIGHTNESS_FLOOR
-        }
+        // True per-pixel dimming on OLED: the panel sits at max(video, clock)
+        // (0 when both are 0), and the black layer + relative alphas below put
+        // every non-clock pixel at Video Brightness and the clock at Clock
+        // Brightness. Not dimmed = normal panel brightness.
+        val target = if (dimmed) dimPanelMax else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         setBrightness(target)
         onDispose { setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) }
     }
@@ -526,14 +529,18 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
-        // Dimming is split: the footage fades to the dim video level, the clock
-        // keeps its own level, and the controls follow the video level so "screen
-        // off" still looks off. Drawn under the icons and clock on purpose.
+        // Dimming is per pixel. This full-screen black layer sits above ALL
+        // non-clock UI (icons, pill, ring, controls, popout, preview) and
+        // below the clock copy, with alpha 1 - video/max. The panel runs at
+        // max(video, clock), so non-clock pixels come out at Video Brightness
+        // (pure #000 when 0) and the clock alone is scaled by clock/max to land
+        // at Clock Brightness.
         if (dimmed) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = (1f - dimVideoBrightness).coerceIn(0f, 1f)))
+                    .zIndex(1f)
+                    .background(Color.Black.copy(alpha = (1f - dimNonClockAlpha).coerceIn(0f, 1f)))
             )
         }
 
@@ -584,7 +591,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         Column(
             Modifier
                 .align(Alignment.TopEnd)
-                .graphicsLayer { alpha = if (dimmed) dimVideoBrightness else 1f }
                 .padding(top = 6.dp, end = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -596,11 +602,11 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // popout is anchored to the pill), clear of the icons above and the record
         // button below. Their layout positions stay device-fixed; each turns
         // upright on the physical screen.
+        var clockPos by remember { mutableStateOf<Offset?>(null) }
         Column(
             Modifier
                 .align(Alignment.Center)
                 .offset(y = (-64).dp)
-                .graphicsLayer { alpha = if (dimmed) dimClockBrightness else 1f }
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -608,7 +614,13 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 text = formatRecordClock(clockSeconds(session, mode, timerSec)),
                 caption = session?.phaseLabel
                     ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null,
-                modifier = Modifier.uprightCounterRotation(uprightRotation),
+                modifier = Modifier
+                    // Layout stays where it is (the pill below keeps its spot);
+                    // while dimmed this copy is hidden and a copy above the black
+                    // layer draws at the clock's own brightness.
+                    .onGloballyPositioned { clockPos = it.positionInRoot() }
+                    .graphicsLayer { alpha = if (dimmed) 0f else 1f }
+                    .uprightCounterRotation(uprightRotation),
                 style = clockStyle,
             )
             // The switch folds the pill away into the red dot instead of blinking
@@ -766,7 +778,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .graphicsLayer { alpha = if (dimmed) dimVideoBrightness else 1f }
                 .padding(bottom = bottomInset + 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -873,22 +884,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
-        AnimatedVisibility(
-            visible = dimmed && running,
-            enter = fadeIn() + slideInHorizontally { it / 3 },
-            exit = fadeOut() + slideOutHorizontally { it / 3 },
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 16.dp),
-        ) {
-            StatusChip(
-                icon = Icons.Rounded.Bedtime,
-                title = "Screen off",
-                subtitle = "battery saved",
-                modifier = Modifier.uprightCounterRotation(uprightRotation),
-            )
-        }
-
         // Stopped session inside its 15-minute resume window: countdown with
         // Resume / Save. Sits over the paused card (the stop itself pauses the
         // clock) and never lets the clock or a camera tap leak through.
@@ -955,6 +950,32 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     CircularProgressIndicator(color = LatentColors.Accent, strokeWidth = 2.dp)
                     Spacer(Modifier.height(14.dp))
                     Text("Saving your session", style = LatentTypography.serif.copy(fontSize = 22.sp))
+                }
+            }
+        }
+
+        // Clock copy above the black dim layer, at its own relative brightness.
+        if (dimmed) {
+            clockPos?.let { pos ->
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .zIndex(2f)
+                        .offset {
+                            IntOffset(
+                                pos.x.roundToInt(),
+                                (pos.y - rootTopPx).roundToInt(),
+                            )
+                        }
+                        .graphicsLayer { alpha = dimClockAlpha },
+                ) {
+                    SessionClock(
+                        text = formatRecordClock(clockSeconds(session, mode, timerSec)),
+                        caption = session?.phaseLabel
+                            ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null,
+                        modifier = Modifier.uprightCounterRotation(uprightRotation),
+                        style = clockStyle,
+                    )
                 }
             }
         }

@@ -129,12 +129,17 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
                 } ?: emptyList(),
             )
         }
-        return combine(base, _tagStyles) { ui, styles -> ui.copy(tagStyles = styles) }
+        // Your colours first, then anything else TagColors knows (cached, so they
+        // paint before tag_styles_v3 answers); _tagStyles bumps after a refetch.
+        return combine(base, com.blatant.latent.data.TagColors.styles, _tagStyles) { ui, styles, _ -> ui.copy(tagStyles = styles) }
     }
 
     private fun friend(h: String) = flow {
         val cached = db.profileDao().byHandle(h)?.toProfile()
-        if (cached != null) emit(friendUi(cached, emptyList(), loading = Supabase.enabled))
+        if (cached != null) emit(
+            friendUi(cached, emptyList(), loading = Supabase.enabled,
+                tagStyles = com.blatant.latent.data.TagColors.forOwner(cached.id))
+        )
 
         if (!Supabase.enabled) {
             emit(
@@ -148,7 +153,11 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             val profile = ProfileRemote.profileByHandle(h)
             val sessions = profile?.let { ProfileRemote.sharedSessions(it.id) } ?: emptyList()
             val streak = profile?.let { ProfileRemote.streakWeeks(it.id) }
-            val styles = profile?.let { ProfileRemote.tagStyles(it.id) } ?: TagStyles.Empty
+            val styles = profile?.let {
+                ProfileRemote.tagStyles(it.id)
+                // friend_session_stats_v3's work_type_color fills subjects tag_styles_v3 missed.
+                ProfileRemote.friendStatsColors(it.id)
+            } ?: TagStyles.Empty
             Triple(profile, sessions, streak to styles)
         }
         val loaded = result.getOrNull()

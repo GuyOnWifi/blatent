@@ -61,7 +61,13 @@ import androidx.compose.ui.unit.sp
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTagPalette
 import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.data.PublicGroup
+import com.blatant.latent.data.PublicGroups
 import com.blatant.latent.feature.home.Avatar
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.lerp
 import java.time.LocalDate
 import kotlin.math.floor
 
@@ -77,6 +83,10 @@ private enum class GroupAction { Create, Join, Find }
 @Composable
 fun GroupsTab() {
     var sheet by remember { mutableStateOf<GroupAction?>(null) }
+    // public_groups_v2: real groups by subject, each wearing its banner_colors.
+    val publicGroups by androidx.compose.runtime.produceState<List<PublicGroup>?>(null) {
+        value = PublicGroups.fetch()
+    }
     Box(Modifier.fillMaxWidth()) {
         Column(
             Modifier
@@ -102,9 +112,21 @@ fun GroupsTab() {
                     onFind = { sheet = GroupAction.Find },
                 )
             }
+            publicGroups?.takeIf { it.isNotEmpty() }?.let { groups ->
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    "PUBLIC GROUPS",
+                    style = LatentTypography.mono.copy(fontSize = 11.sp),
+                    color = LatentColors.Text3,
+                )
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    groups.take(6).forEach { PublicGroupCard(it) }
+                }
+            }
         }
         sheet?.let { action ->
-            GroupAvailabilitySheet(action, onDismiss = { sheet = null })
+            GroupAvailabilitySheet(action, publicGroups.orEmpty(), onDismiss = { sheet = null })
         }
     }
 }
@@ -408,7 +430,7 @@ private fun SampleTagBar(modifier: Modifier = Modifier) {
                     .weight(share / total)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(50))
-                    .background(LatentTagPalette.forTag(tag)),
+                    .background(com.blatant.latent.core.tagColor(tag)),
             )
         }
     }
@@ -556,7 +578,7 @@ private fun PillButton(label: String, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GroupAvailabilitySheet(action: GroupAction, onDismiss: () -> Unit) {
+private fun GroupAvailabilitySheet(action: GroupAction, groups: List<PublicGroup>, onDismiss: () -> Unit) {
     val title: String
     val body: String
     when (action) {
@@ -594,11 +616,22 @@ private fun GroupAvailabilitySheet(action: GroupAction, onDismiss: () -> Unit) {
                 color = LatentColors.Paper,
             )
             Spacer(Modifier.height(10.dp))
-            Text(
-                body,
-                style = LatentTypography.sans.copy(fontSize = 14.sp),
-                color = LatentColors.Text2,
-            )
+            if (action == GroupAction.Find && groups.isNotEmpty()) {
+                Column(
+                    Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    groups.forEach { PublicGroupCard(it) }
+                }
+            } else {
+                Text(
+                    body,
+                    style = LatentTypography.sans.copy(fontSize = 14.sp),
+                    color = LatentColors.Text2,
+                )
+            }
             Spacer(Modifier.height(18.dp))
             Box(
                 Modifier
@@ -614,6 +647,79 @@ private fun GroupAvailabilitySheet(action: GroupAction, onDismiss: () -> Unit) {
                     style = LatentTypography.sansSemibold.copy(fontSize = 15.sp),
                     color = LatentColors.Paper,
                 )
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------- public groups
+
+/**
+ * The banner a group card wears: its server `banner_colors` gradient, a
+ * single server colour washed toward ink, or (none sent) its subject's colour.
+ */
+internal fun groupBannerColors(bannerArgb: List<Int>, subjectTint: Color): List<Color> = when {
+    bannerArgb.size >= 2 -> bannerArgb.map { Color(it) }
+    bannerArgb.size == 1 -> listOf(Color(bannerArgb[0]), lerp(Color(bannerArgb[0]), LatentColors.Ink, 0.55f))
+    else -> listOf(lerp(LatentColors.Control, subjectTint, 0.45f), LatentColors.Surface)
+}
+
+@Composable
+private fun PublicGroupCard(group: PublicGroup) {
+    val subjectTint = com.blatant.latent.core.tagColor(group.subject ?: group.name)
+    val colors = remember(group.bannerColors, subjectTint) { groupBannerColors(group.bannerColors, subjectTint) }
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(LatentColors.Surface)
+            .border(1.dp, LatentColors.Border, shape),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .background(Brush.linearGradient(colors)),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    group.name,
+                    style = LatentTypography.sansSemibold.copy(fontSize = 15.sp),
+                    color = LatentColors.Paper,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                group.memberCount?.let { n ->
+                    Text(
+                        if (n == 1) "1 member" else "$n members",
+                        style = LatentTypography.mono.copy(fontSize = 10.sp),
+                        color = LatentColors.Text3,
+                    )
+                }
+            }
+            group.subject?.let { subject ->
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(LatentColors.Control)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(colors.first()))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        subject,
+                        style = LatentTypography.sansSemibold.copy(fontSize = 12.sp),
+                        color = LatentColors.Paper,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

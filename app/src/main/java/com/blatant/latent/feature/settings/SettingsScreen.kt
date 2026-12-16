@@ -1834,7 +1834,7 @@ private fun TagRow(
         if (emoji != null) {
             Text(emoji, fontSize = 18.sp)
         } else {
-            Box(Modifier.size(10.dp).clip(CircleShape).background(com.blatant.latent.core.LatentTagPalette.forTag(tag)))
+            Box(Modifier.size(10.dp).clip(CircleShape).background(com.blatant.latent.core.tagColor(tag)))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {

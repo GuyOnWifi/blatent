@@ -129,8 +129,24 @@ object Routes {
     val TAB_ROUTES = setOf(HOME, RECORD, PROFILE)
 }
 
+/**
+ * Server tag colours for every screen: [com.blatant.latent.data.TagColors]
+ * tracks the signed-in user and is provided as `LocalTagStyles` app-wide.
+ */
 @Composable
 fun LatentRoot(nav: NavHostController) {
+    LaunchedEffect(Unit) {
+        com.blatant.latent.data.TagColors.load()
+        com.blatant.latent.data.remote.Supabase.userId.collect { com.blatant.latent.data.TagColors.setSignedIn(it) }
+    }
+    val tagStyles by com.blatant.latent.data.TagColors.styles.collectAsState()
+    androidx.compose.runtime.CompositionLocalProvider(com.blatant.latent.core.LocalTagStyles provides tagStyles) {
+        LatentRootContent(nav)
+    }
+}
+
+@Composable
+private fun LatentRootContent(nav: NavHostController) {
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
     val rootScope = rememberCoroutineScope()

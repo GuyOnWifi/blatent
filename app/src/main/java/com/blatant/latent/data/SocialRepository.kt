@@ -311,6 +311,8 @@ class SocialRepository(private val db: AppDatabase) {
                 .decodeList<JsonObject>()
                 .map(::toFeedItem)
         }
+        // Authors' full tag_styles_v3 sheets, for focus chips the row didn't colour.
+        TagColors.refreshAll(items.map { it.author.id })
         if (withMedia) withMedia(items) else items
     }.getOrNull()
 
@@ -496,6 +498,7 @@ class SocialRepository(private val db: AppDatabase) {
 
     private fun toFeedItem(row: JsonObject): FeedItem {
         val sessionId = row.str("id") ?: ""
+        val tag = row.biggestTagLabel() ?: row.obj("work_type")?.str("label")
         return FeedItem(
             session = Session(
                 id = sessionId,
@@ -505,7 +508,8 @@ class SocialRepository(private val db: AppDatabase) {
                 // seconds spent on it); work_types is the single legacy label.
                 // Prefer the real tag list, largest first, and fall back to the
                 // legacy label so older rows still read.
-                tag = row.biggestTagLabel() ?: row.obj("work_type")?.str("label"),
+                tag = tag,
+                tagColor = row.workTypeColor(tag),
                 note = row.str("note"),
                 privacy = Privacy.fromWire(row.str("visibility")),
                 // clips live in a private object store behind a presign service we
@@ -867,7 +871,7 @@ class SocialRepository(private val db: AppDatabase) {
         val me = myId
         val rows = withNetworkTimeout {
             Supabase.client.from("sessions")
-                .select(Columns.raw("owner_id, started_at, duration_secs, work_type:work_types(label), owner:profiles!owner_id(id, username, display_name, avatar_url)")) {
+                .select(Columns.raw("owner_id, started_at, duration_secs, work_type:work_types(label, color), owner:profiles!owner_id(id, username, display_name, avatar_url)")) {
                     filter {
                         gte("started_at", Instant.ofEpochSecond(weekStartSec).toString())
                         neq("visibility", Privacy.Private.wire)
@@ -894,6 +898,7 @@ class SocialRepository(private val db: AppDatabase) {
             val acc = byUser.getOrPut(profile.handle) { Acc(profile) }
             val dur = row.long("duration_secs") ?: 0
             val tag = row.obj("work_type")?.str("label") ?: "Untagged"
+            row.workTypeColor(tag)
             acc.tags[tag] = (acc.tags[tag] ?: 0) + dur
             val day = Instant.ofEpochSecond(row.epochSec("started_at") ?: weekStartSec)
                 .atZone(zone).toLocalDate()
@@ -982,7 +987,7 @@ class SocialRepository(private val db: AppDatabase) {
 
     private suspend fun fetchLatestClip(me: String): NudgeClip? = withNetworkTimeout {
         val sessions = Supabase.client.from("sessions")
-            .select(Columns.raw("id, started_at, duration_secs, work_type:work_types(label), session_tags(label, seconds, sort_order)")) {
+            .select(Columns.raw("id, started_at, duration_secs, work_type:work_types(label, color), session_tags(label, seconds, sort_order)")) {
                 filter { eq("owner_id", me) }
                 order("started_at", Order.DESCENDING)
                 limit(20)
@@ -1012,7 +1017,8 @@ class SocialRepository(private val db: AppDatabase) {
         NudgeClip(
             mediaId = mediaId,
             sessionId = sessionRow.str("id"),
-            tag = sessionRow.biggestTagLabel() ?: sessionRow.obj("work_type")?.str("label"),
+            tag = (sessionRow.biggestTagLabel() ?: sessionRow.obj("work_type")?.str("label"))
+                .also { sessionRow.workTypeColor(it, ownerId = me) },
             durationSec = sessionRow.long("duration_secs") ?: 0L,
             startedAtSec = sessionRow.epochSec("started_at"),
             thumbnailUrl = signed?.thumbnail,
@@ -1193,7 +1199,7 @@ class SocialRepository(private val db: AppDatabase) {
                 "card_sticker_width:post_card->>stickerWidthFraction, " +
                 "card_overlays:post_card->mediaCards->clip->overlays, " +
                 "owner:profiles!owner_id(id, username, display_name, avatar_url, bio), " +
-                "work_type:work_types(label), " +
+                "work_type:work_types(label, color), " +
                 "session_tags(label, seconds, sort_order), " +
                 // No `kudos(count)` aggregate here: on a busy feed it scans 35k+ rows
                 // and adds ~1.4 s to this query. Counts and first few names come from
@@ -1281,6 +1287,18 @@ private fun JsonObject.postCard(): com.blatant.latent.data.PostCard? {
  * The tag this session spent the most time on, out of its `session_tags` rows.
  * Ties fall back to sort_order, then to the label so the choice is stable.
  */
+/**
+ * The row's `work_types.color`, recorded in [TagColors] under its owner, and
+ * returned when [tag] is that work type (the colour belongs to its label only).
+ */
+private fun JsonObject.workTypeColor(tag: String?, ownerId: String? = str("owner_id")): Int? {
+    val wt = obj("work_type") ?: return null
+    val label = wt.str("label")
+    val argb = TagStyles.colorArgb(wt["color"])
+    TagColors.observe(ownerId, label, argb)
+    return argb?.takeIf { tag != null && label != null && tag.equals(label, ignoreCase = true) }
+}
+
 private fun JsonObject.biggestTagLabel(): String? =
     arr("session_tags")
         .mapNotNull { t -> t.str("label")?.takeIf(String::isNotBlank)?.let { it to (t.long("seconds") ?: 0L) } }

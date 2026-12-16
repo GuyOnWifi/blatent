@@ -162,6 +162,11 @@ data class Session(
     val startedAtSec: Long,
     val durationSec: Long,
     val tag: String? = null,
+    /**
+     * [tag]'s server colour (`work_types.color`) as ARGB, when the row carried
+     * one. Null means "ask TagColors / the local palette".
+     */
+    val tagColor: Int? = null,
     /** One line about what you were doing — the backend's `sessions.note`. */
     val note: String? = null,
     val privacy: Privacy = Privacy.Private,

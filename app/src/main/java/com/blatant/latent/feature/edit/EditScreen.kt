@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -423,17 +424,28 @@ private fun SessionDetails(
         ) {
             tags.forEach { t ->
                 val label = emoji[t]?.let { "$it  $t" } ?: t
-                Text(
-                    label,
+                val selected = tag == t
+                val tint = com.blatant.latent.core.tagColor(t)
+                androidx.compose.foundation.layout.Row(
                     Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(if (tag == t) LatentColors.Accent else LatentColors.Control)
-                        .clickable { tag = if (tag == t) null else t }
+                        // The subject's server colour, as the iPhone's chips wear it.
+                        .background(if (selected) tint else LatentColors.Control)
+                        .clickable { tag = if (selected) null else t }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
-                    style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
-                    color = if (tag == t) LatentColors.OnAccent else LatentColors.Text2,
-                    maxLines = 1,
-                )
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    if (!selected && emoji[t] == null) {
+                        Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(tint))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        label,
+                        style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
+                        color = if (selected) com.blatant.latent.core.readableOn(tint) else LatentColors.Text2,
+                        maxLines = 1,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(8.dp))

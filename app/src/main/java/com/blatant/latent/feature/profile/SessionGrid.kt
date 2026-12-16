@@ -75,7 +75,7 @@ fun SessionTile(
             // Square, like the iPhone's "every session, saved" wall — the grid is
             // gapless so a month of work reads as one surface.
             .aspectRatio(1f)
-            .background(warmPlaceholder(session.tag))
+            .background(warmPlaceholder(session.tag?.let { com.blatant.latent.core.tagColor(it, session.tagColor) }))
             .clickable(onClick = onClick),
     ) {
         Poster(session, Modifier.fillMaxSize())
@@ -175,8 +175,8 @@ private fun Poster(session: Session, modifier: Modifier) {
 }
 
 /** Tag-tinted warm wash for tiles with no picture yet. */
-private fun warmPlaceholder(tag: String?): Brush {
-    val tint = tag?.let(LatentTagPalette::forTag) ?: LatentColors.Accent
+private fun warmPlaceholder(tagTint: Color?): Brush {
+    val tint = tagTint ?: LatentColors.Accent
     return Brush.linearGradient(listOf(tint.copy(alpha = 0.35f), LatentColors.Surface, LatentColors.Ink))
 }
 

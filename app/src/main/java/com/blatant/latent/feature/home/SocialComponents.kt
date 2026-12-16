@@ -424,6 +424,7 @@ private fun spanLabel(sec: Long): String {
 @Composable
 private fun BoxScope.PostStamp(
     tag: String?,
+    tagColor: Color?,
     durationSec: Long,
     range: String,
     showFocus: Boolean,
@@ -434,11 +435,17 @@ private fun BoxScope.PostStamp(
     Column(modifier) {
         if (showFocus) {
             tag?.trim()?.takeIf(String::isNotEmpty)?.let { label ->
-                Text(
-                    label.uppercase(Locale.US),
-                    style = LatentTypography.sansSemibold.copy(fontSize = 12.sp, letterSpacing = 1.6.sp),
-                    color = LatentColors.Paper.copy(alpha = 0.9f),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (tagColor != null) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(tagColor))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        label.uppercase(Locale.US),
+                        style = LatentTypography.sansSemibold.copy(fontSize = 12.sp, letterSpacing = 1.6.sp),
+                        color = LatentColors.Paper.copy(alpha = 0.9f),
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
             }
         }
@@ -460,7 +467,7 @@ private fun BoxScope.PostStamp(
  * card with one row per tag and the clock time that stretch began.
  */
 @Composable
-private fun BoxScope.FocusStamp(s: Session, modifier: Modifier = Modifier) {
+private fun BoxScope.FocusStamp(s: Session, styles: com.blatant.latent.data.TagStyles, modifier: Modifier = Modifier) {
     val focuses = remember(s.id, s.focuses) { s.focuses.sortedBy { it.order } }
     val shape = RoundedCornerShape(14.dp)
     Column(
@@ -504,6 +511,13 @@ private fun BoxScope.FocusStamp(s: Session, modifier: Modifier = Modifier) {
                     color = LatentColors.Paper,
                     modifier = Modifier.width(56.dp),
                 )
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(LatentTagPalette.colorFor(f.label, styles)),
+                )
+                Spacer(Modifier.width(6.dp))
                 Text(
                     f.label,
                     style = LatentTypography.sans.copy(fontSize = 13.sp),
@@ -562,10 +576,15 @@ fun SessionCard(
     val mine by repo.myKudos.collectAsState()
     val given by remember(s.id) { derivedStateOf { s.id in mine } }
     val seed = s.tag?.takeIf(String::isNotBlank) ?: item.author.handle
-    val posterBrush = remember(seed, item.posterColors) {
+    // The author's server colours (work_types.color / tag_styles_v3); the local
+    // hash palette only for a subject no source coloured.
+    val authorStyles = com.blatant.latent.core.ownerTagStyles(item.author.id)
+    val serverTint = s.tagColor ?: authorStyles.argb(s.tag)
+    val posterBrush = remember(seed, item.posterColors, serverTint) {
         // Six colours sampled from the clip itself, when the backend sent them;
-        // otherwise a tint hashed from the tag so cards still differ.
-        if (item.posterColors.size >= 2) paletteGradient(item.posterColors) else posterGradient(seed)
+        // otherwise the tag's server colour (or a hash of it) so cards still differ.
+        if (item.posterColors.size >= 2) paletteGradient(item.posterColors)
+        else posterGradient(serverTint?.let(::Color) ?: LatentTagPalette.forTag(seed))
     }
     val localThumb = remember(s.thumbnailLocalPath) { s.thumbnailLocalPath?.let(::File) }
     val slides = remember(s.id, s.media, s.videoLocalPath, s.videoRemoteUrl, s.thumbnailRemoteUrl, localThumb) {
@@ -802,10 +821,11 @@ fun SessionCard(
                 .graphicsLayer { alpha = slideOneVisibility(pager.currentPage, pager.currentPageOffsetFraction) }
                 .padding(16.dp)
             when {
-                plan.multiFocus -> FocusStamp(s, stampModifier)
+                plan.multiFocus -> FocusStamp(s, authorStyles, stampModifier)
                 !plan.visible -> Unit
                 else -> PostStamp(
                     tag = s.tag,
+                    tagColor = serverTint?.let(::Color) ?: s.tag?.takeIf(String::isNotBlank)?.let(LatentTagPalette::forTag),
                     durationSec = s.durationSec,
                     range = range,
                     showFocus = plan.showFocus,
@@ -1183,8 +1203,7 @@ private val PosterVignette = Brush.radialGradient(
 )
 
 /** A warm, tag-tinted stand-in while the poster loads or when there is none. */
-private fun posterGradient(seed: String): Brush {
-    val tint = LatentTagPalette.forTag(seed)
+private fun posterGradient(tint: Color): Brush {
     return Brush.linearGradient(
         listOf(
             lerpColor(LatentColors.Control, tint, 0.28f),

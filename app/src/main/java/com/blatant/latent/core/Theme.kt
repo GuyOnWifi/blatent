@@ -6,6 +6,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -62,8 +66,19 @@ object LatentTagPalette {
     }
 }
 
-/** Tag styles fetched for the profile on screen, available to its charts and legends. */
-val LocalTagStyles = staticCompositionLocalOf { TagStyles.Empty }
+/**
+ * Server tag colours in scope: app-wide from `TagColors` (provided in
+ * LatentRoot), narrowed to one person's sheet on their profile.
+ */
+val LocalTagStyles = compositionLocalOf { TagStyles.Empty }
+
+/** [tag]'s colour: the row's own server colour, then [LocalTagStyles], then the local palette. */
+@Composable
+@ReadOnlyComposable
+fun tagColor(tag: String?, serverArgb: Int? = null, fallback: Color = LatentColors.Text3): Color {
+    serverArgb?.let { return Color(it) }
+    return LatentTagPalette.colorFor(tag, LocalTagStyles.current, fallback)
+}
 
 object LatentTypography {
     val serif = TextStyle(
@@ -184,4 +199,21 @@ fun formatDuration(totalSeconds: Long): String {
         m > 0 -> "${m}m ${s}s"
         else -> "${s}s"
     }
+}
+/**
+ * [ownerId]'s server tag colours (falling back to everyone's), recomposing as
+ * [com.blatant.latent.data.TagColors] learns more. For cards about one person.
+ */
+@Composable
+fun ownerTagStyles(ownerId: String?): TagStyles {
+    val all by com.blatant.latent.data.TagColors.styles.collectAsState()
+    return androidx.compose.runtime.remember(all, ownerId) {
+        if (ownerId.isNullOrBlank()) all else com.blatant.latent.data.TagColors.forOwner(ownerId)
+    }
+}
+
+/** Ink or paper, whichever reads on [background] (a server colour can be light or dark). */
+fun readableOn(background: Color): Color {
+    val l = 0.2126f * background.red + 0.7152f * background.green + 0.0722f * background.blue
+    return if (l > 0.55f) LatentColors.OnAccent else LatentColors.Paper
 }

@@ -49,8 +49,66 @@ data class TagStyles(val styles: List<TagStyle> = emptyList()) {
         })
     }
 
+    /**
+     * These styles with [other]'s filling the gaps: a tag already styled here
+     * keeps its colour, tags only [other] knows are appended in its order.
+     */
+    fun mergedWith(other: TagStyles): TagStyles {
+        if (other.isEmpty) return this
+        if (isEmpty) return other
+        val out = LinkedHashMap<String, TagStyle>()
+        styles.forEach { out.putIfAbsent(it.tag.lowercase(Locale.ROOT), it) }
+        other.styles.forEach { out.putIfAbsent(it.tag.lowercase(Locale.ROOT), it) }
+        return TagStyles(out.values.mapIndexed { i, s -> s.copy(order = i) })
+    }
+
+    /** [tag] restyled to [argb] (replacing any old colour, keeping its place), or appended. */
+    fun with(tag: String, argb: Int): TagStyles {
+        val label = tag.trim()
+        if (label.isEmpty()) return this
+        val key = label.lowercase(Locale.ROOT)
+        val existing = styles.indexOfFirst { it.tag.lowercase(Locale.ROOT) == key }
+        if (existing >= 0) {
+            if (styles[existing].colorArgb == argb) return this
+            return TagStyles(styles.toMutableList().also { it[existing] = it[existing].copy(colorArgb = argb) })
+        }
+        return TagStyles(styles + TagStyle(label, argb, styles.size))
+    }
+
+    /** `label\tRRGGBB` lines (alpha kept as AARRGGBB when not opaque), for the Prefs cache. */
+    fun encode(): String = styles.joinToString("\n") { "${it.tag.replace('\t', ' ').replace('\n', ' ')}\t${hex(it.colorArgb)}" }
+
     companion object {
         val Empty = TagStyles()
+
+        /** Reverses [encode]; malformed lines are skipped. */
+        fun decode(encoded: String?): TagStyles {
+            if (encoded.isNullOrBlank()) return Empty
+            val out = LinkedHashMap<String, TagStyle>()
+            encoded.lineSequence().forEach { line ->
+                val parts = line.split('\t')
+                if (parts.size != 2) return@forEach
+                val tag = parts[0].trim().takeIf(String::isNotEmpty) ?: return@forEach
+                val argb = colorArgb(parts[1]) ?: return@forEach
+                out.putIfAbsent(tag, TagStyle(tag, argb, out.size))
+            }
+            return if (out.isEmpty()) Empty else TagStyles(out.values.toList())
+        }
+
+        /**
+         * A server colour as opaque-by-default ARGB: `RRGGBB` (the wire form,
+         * no '#'), `#RRGGBB`, `AARRGGBB`, short hex, `rgb()` or a palette name.
+         * Null/blank/garbage answers null so callers keep the local palette.
+         */
+        fun colorArgb(raw: String?): Int? = raw?.let { parseColorString(it) }
+
+        /** [colorArgb] for a JSON value (string, number, null). */
+        fun colorArgb(element: JsonElement?): Int? = parseColor(element)
+
+        /** `RRGGBB`, or `AARRGGBB` when the colour isn't opaque. */
+        fun hex(argb: Int): String =
+            if ((argb ushr 24) == 0xFF) String.format(Locale.ROOT, "%06X", argb and 0xFFFFFF)
+            else String.format(Locale.ROOT, "%08X", argb)
 
         private data class RawStyle(val tag: String, val argb: Int, val order: Int?)
 

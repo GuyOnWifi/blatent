@@ -145,6 +145,9 @@ class SessionRepository(private val db: AppDatabase) {
                         ?: ((o["work_type"] as? JsonObject)
                             ?: (o["work_type"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull() as? JsonObject)
                             ?.string("label")
+                    ((o["work_type"] as? JsonObject)
+                        ?: (o["work_type"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull() as? JsonObject)
+                        ?.let { wt -> TagColors.observe(me, wt.string("label"), TagStyles.colorArgb(wt["color"])) }
                     dao.upsert(SessionRow(
                         id = id, ownerId = me, startedAtSec = started,
                         durationSec = o.long("duration_secs") ?: 0L,
@@ -308,10 +311,12 @@ class SessionRepository(private val db: AppDatabase) {
     private suspend fun workTypeId(me: String, label: String): String {
         workTypes[label]?.let { return it }
         val table = Supabase.client.from("work_types")
-        val id = table.select(Columns.raw("id")) {
+        val found = table.select(Columns.raw("id, color")) {
             filter { eq("owner_id", me); eq("label", label) }
             limit(1)
-        }.decodeList<JsonObject>().firstOrNull()?.get("id")?.jsonPrimitive?.content
+        }.decodeList<JsonObject>().firstOrNull()
+        found?.let { TagColors.observe(me, label, TagStyles.colorArgb(it["color"])) }
+        val id = found?.get("id")?.jsonPrimitive?.content
             ?: table.insert(buildJsonObject {
                 put("owner_id", me)
                 put("label", label)
@@ -377,7 +382,7 @@ class SessionRepository(private val db: AppDatabase) {
         private const val HISTORY_PAGE = 500L
         private const val HISTORY_COLUMNS =
             "id, owner_id, started_at, duration_secs, visibility, feed_published_at, note, " +
-                "song:post_card->song, work_type:work_types(label), session_tags(label, seconds, sort_order)"
+                "song:post_card->song, work_type:work_types(label, color), session_tags(label, seconds, sort_order)"
         /** Launch, sign-in and the profile all call syncOwnHistory; one at a time. */
         private val syncMutex = kotlinx.coroutines.sync.Mutex()
     }

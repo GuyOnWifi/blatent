@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.time.DayOfWeek
 
@@ -60,6 +61,8 @@ object Prefs {
     private val STREAK_WEEK_START = stringPreferencesKey("streak_week_start")
     private val STREAK_WEEK_START_CHANGED = longPreferencesKey("streak_week_start_changed_at")
     private val BLOCKED_ACCOUNTS = stringPreferencesKey("blocked_accounts")
+    /** Server tag colours (tag_styles_v3 / work_types.color) cached per owner; see TagColors. */
+    private val TAG_COLOR_CACHE = stringPreferencesKey("tag_color_cache")
 
     /**
      * Start of the newest session, mirrored here so the daily reminder worker
@@ -261,6 +264,11 @@ object Prefs {
     }
     suspend fun setBlockedAccounts(handles: Set<String>) =
         store.edit { it[BLOCKED_ACCOUNTS] = handles.joinToString(",") }
+    /** The cached server tag colours, or null before the first save. */
+    suspend fun tagColorCache(): String? = runCatching { store.data.first()[TAG_COLOR_CACHE] }.getOrNull()
+    suspend fun setTagColorCache(encoded: String?) = store.edit {
+        if (encoded == null) it.remove(TAG_COLOR_CACHE) else it[TAG_COLOR_CACHE] = encoded
+    }
     suspend fun setSpeed(speed: Float) = store.edit { it[SPEED] = speed.toString() }
     suspend fun setClockStyle(id: String) = store.edit { it[CLOCK_STYLE] = id }
     suspend fun setDefaultPrivacy(privacy: Privacy) = store.edit { it[DEFAULT_PRIVACY] = privacy.wire }

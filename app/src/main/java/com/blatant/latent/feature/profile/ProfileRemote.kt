@@ -3,6 +3,7 @@ package com.blatant.latent.feature.profile
 import com.blatant.latent.data.FriendProfile
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
+import com.blatant.latent.data.TagColors
 import com.blatant.latent.data.TagStyles
 import com.blatant.latent.data.remote.MediaUrls
 import com.blatant.latent.data.remote.PostPeople
@@ -73,30 +74,38 @@ internal object ProfileRemote {
      * then keeps its local palette and weight order.
      */
     suspend fun tagStyles(userId: String?): TagStyles {
-        if (!Supabase.enabled) return TagStyles.Empty
-        return runCatching {
+        if (!Supabase.enabled) return TagColors.forOwner(userId)
+        return TagColors.refresh(userId ?: currentUserId(), force = true)
+    }
+
+    /**
+     * A friend's per-subject colours from `rpc/friend_session_stats_v3`
+     * (`work_type_color`, sometimes null). Recorded in [TagColors] for that
+     * friend and returned as their merged sheet; never throws.
+     */
+    suspend fun friendStatsColors(userId: String): TagStyles {
+        if (!Supabase.enabled) return TagColors.forOwner(userId)
+        val sheet = runCatching {
             withNetworkTimeout {
-                val candidates = buildList {
-                    if (!userId.isNullOrBlank()) {
-                        add(buildJsonObject { put("p_user_id", userId) })
-                        add(buildJsonObject { put("p_owner_id", userId) })
-                        add(buildJsonObject { put("p_user_ids", JsonArray(listOf(JsonPrimitive(userId)))) })
-                    }
-                    add(buildJsonObject {})
-                }
-                var element: JsonElement? = null
+                val candidates = listOf(
+                    buildJsonObject { put("p_user_id", userId) },
+                    buildJsonObject { put("p_friend_id", userId) },
+                    buildJsonObject { put("p_owner_id", userId) },
+                )
                 for (args in candidates) {
                     val answer = runCatching {
-                        Supabase.client.postgrest.rpc("tag_styles_v3", args).decodeAsOrNull<JsonElement>()
+                        Supabase.client.postgrest.rpc("friend_session_stats_v3", args).decodeAsOrNull<JsonElement>()
                     }.getOrNull()
                     if (answer != null && answer !is JsonNull) {
-                        element = answer
-                        break
+                        val parsed = TagColors.parseWorkTypeColors(answer)
+                        if (!parsed.isEmpty) return@withNetworkTimeout parsed
                     }
                 }
-                TagStyles.parse(element)
+                TagStyles.Empty
             }
         }.getOrDefault(TagStyles.Empty)
+        TagColors.observeAll(userId, sheet)
+        return TagColors.forOwner(userId)
     }
 
     private suspend fun FriendProfile.withFriendCount(): FriendProfile {
@@ -132,7 +141,7 @@ internal object ProfileRemote {
     suspend fun sharedSessions(userId: String): List<Session> {
         val sessions = withNetworkTimeout {
             val rows = Supabase.client.from("sessions")
-                .select(Columns.raw("id, started_at, duration_secs, visibility, feed_published_at, work_type:work_types(label), kudos(count), comments(count)")) {
+                .select(Columns.raw("id, owner_id, started_at, duration_secs, visibility, feed_published_at, work_type:work_types(label, color), kudos(count), comments(count)")) {
                     filter {
                         eq("owner_id", userId)
                         neq("visibility", Privacy.Private.wire)
@@ -158,7 +167,7 @@ internal object ProfileRemote {
         val sessions = withNetworkTimeout {
             ids.chunked(100).flatMap { batch ->
                 Supabase.client.from("sessions")
-                    .select(Columns.raw("id, started_at, duration_secs, visibility, feed_published_at, work_type:work_types(label), kudos(count), comments(count)")) {
+                    .select(Columns.raw("id, owner_id, started_at, duration_secs, visibility, feed_published_at, work_type:work_types(label, color), kudos(count), comments(count)")) {
                         filter {
                             isIn("id", batch)
                             neq("visibility", Privacy.Private.wire)
@@ -279,6 +288,9 @@ internal object ProfileRemote {
             startedAtSec = epochSec("started_at") ?: return null,
             durationSec = long("duration_secs") ?: 0L,
             tag = (get("work_type") as? JsonObject)?.str("label"),
+            tagColor = (get("work_type") as? JsonObject)?.let { wt ->
+                TagStyles.colorArgb(wt["color"]).also { TagColors.observe(str("owner_id"), wt.str("label"), it) }
+            },
             note = str("note"),
             privacy = Privacy.fromWire(str("visibility")),
             kudosCount = count("kudos"),

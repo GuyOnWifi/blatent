@@ -558,12 +558,13 @@ private fun ClipPreview(
     modifier: Modifier = Modifier,
 ) {
     val seed = clip?.tag?.takeIf { it.isNotBlank() } ?: fallbackName
-    val brush = remember(clip?.posterColors, seed) {
+    val seedTint = com.blatant.latent.core.tagColor(seed)
+    val brush = remember(clip?.posterColors, seedTint) {
         val colors = clip?.posterColors.orEmpty()
         if (colors.size >= 2) {
             Brush.linearGradient(colors.take(6).map { Color(it) })
         } else {
-            val tint = LatentTagPalette.forTag(seed)
+            val tint = seedTint
             Brush.linearGradient(
                 listOf(lerpColor(LatentColors.Control, tint, 0.35f), LatentColors.Surface)
             )

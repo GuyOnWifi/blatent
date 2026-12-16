@@ -446,7 +446,7 @@ private fun DayPopover(
             } else {
                 Spacer(Modifier.height(8.dp))
                 tags.forEach { slice ->
-                    val color = slice.tag?.let(LatentTagPalette::forTag) ?: LatentColors.Text3
+                    val color = LatentTagPalette.colorFor(slice.tag, com.blatant.latent.core.LocalTagStyles.current)
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,

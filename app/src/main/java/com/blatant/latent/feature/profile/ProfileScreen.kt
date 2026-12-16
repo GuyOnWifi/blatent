@@ -383,7 +383,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     val reading = ui.loading && ui.sessions.isEmpty() && ui.displayName.isBlank() && ui.emptyReason == null
     val showPage = ui.hasProfile && !reading
 
-    CompositionLocalProvider(LocalTagStyles provides ui.tagStyles) {
+    CompositionLocalProvider(LocalTagStyles provides ui.tagStyles.mergedWith(LocalTagStyles.current)) {
     Column(Modifier.fillMaxSize().background(LatentColors.Ink)) {
         Header(
             handle = ui.handle,

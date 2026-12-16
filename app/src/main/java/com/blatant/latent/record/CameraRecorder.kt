@@ -14,6 +14,8 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
+import android.graphics.ImageFormat
+import android.graphics.YuvImage
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -54,6 +56,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
 
 /** What a finished recording left on disk. Either may be missing. */
@@ -159,9 +162,17 @@ object CameraRecorder {
         )
         .build()
 
+    // YUV straight through, like native's AVCaptureVideoDataOutput: the
+    // analysis stream stays YUV 4:2:0 and reaches the encoder's YUV planes
+    // without ever being converted to RGB, which avoids washed-out colours.
+    //
+    // Optional future step (off): an "HDR+ stills" switch could bind an
+    // ImageCapture use case and take a still every sample interval. Left out
+    // for now: JPEG stills would have to be decoded back to YUV, double the
+    // stream's heat/battery cost, and needs a long Pixel battery test.
     private val analysis = ImageAnalysis.Builder()
         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
         .setResolutionSelector(
             ResolutionSelector.Builder()
                 .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
@@ -183,7 +194,12 @@ object CameraRecorder {
     private val completedSegments = mutableListOf<File>()
     private var partSeq = 2
     private var lastFrameAtMs = 0L
-    private var lastFrame: Bitmap? = null
+    // Last kept frame as NV21 for the session thumbnail, plus one reusable
+    // scratch buffer for the YUV rotation/mirror/crop transform.
+    private var lastFrameYuv: ByteArray? = null
+    private var lastFrameWidth = 0
+    private var lastFrameHeight = 0
+    private var yuvScratch: ByteArray? = null
     @Volatile private var intervalMs = BASE_INTERVAL_MS
     @Volatile private var mirrorFrames = true
 
@@ -280,8 +296,7 @@ object CameraRecorder {
             encoderFile = target
             encoderSessionId = sessionId
             lastFrameAtMs = 0L // first frame right away, so even short sessions get a picture
-            lastFrame?.recycle()
-            lastFrame = null
+            clearLastFrame()
         }
         main.launch {
             if (resetZoom) this@CameraRecorder.resetZoom()
@@ -345,15 +360,21 @@ object CameraRecorder {
                 parts.filter { it.absolutePath != final.absolutePath }.forEach { it.delete() }
             }
         }
-        val thumb = lastFrame?.let { frame ->
-            val file = sessionFile(sessionId, "jpg")
+        val thumb = lastFrameYuv?.let { frame ->
+            val w = lastFrameWidth
+            val h = lastFrameHeight
             runCatching {
-                file.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-                file.absolutePath
+                val file = sessionFile(sessionId, "jpg")
+                val yuvImage = YuvImage(frame, ImageFormat.NV21, w, h, null)
+                file.outputStream().use { out ->
+                    if (!yuvImage.compressToJpeg(Rect(0, 0, w, h), 85, out)) {
+                        error("jpeg encode failed")
+                    }
+                }
+                file.absolutePath.takeIf { file.length() > 0 }
             }.getOrNull()
         }
-        lastFrame?.recycle()
-        lastFrame = null
+        clearLastFrame()
         RecordedMedia(videoPath, thumb)
     }.also { withContext(Dispatchers.Main) { refresh() } }
 
@@ -372,10 +393,15 @@ object CameraRecorder {
             trackedSessionId = null
             partSeq = 2
             encoderSessionId = null
-            lastFrame?.recycle()
-            lastFrame = null
+            clearLastFrame()
         }
         main.launch { refresh() }
+    }
+
+    private fun clearLastFrame() {
+        lastFrameYuv = null
+        lastFrameWidth = 0
+        lastFrameHeight = 0
     }
 
     private fun sessionFile(id: String, ext: String) =
@@ -802,40 +828,253 @@ object CameraRecorder {
             return
         }
         lastFrameAtMs = now
-        val frame = try {
-            val raw = proxy.toBitmap()
-            val rotation = proxy.imageInfo.rotationDegrees
-            fit(raw, rotation, mirrorFrames, enc.width, enc.height).also { raw.recycle() }
+        val w = enc.width
+        val h = enc.height
+        val size = w * h * 3 / 2
+        val scratch = yuvScratch?.takeIf { it.size == size }
+            ?: ByteArray(size).also { yuvScratch = it }
+        val ok = try {
+            if (proxy.format != ImageFormat.YUV_420_888) {
+                Log.w(TAG, "unexpected analysis format ${proxy.format}")
+                false
+            } else {
+                transformYuv(proxy, proxy.imageInfo.rotationDegrees, mirrorFrames, w, h, scratch)
+                true
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "frame grab failed", t)
-            null
+            false
         } finally {
             proxy.close()
         }
-        frame ?: return
-        runCatching { enc.addFrame(frame) }.onFailure { Log.w(TAG, "encode failed", it) }
-        lastFrame?.recycle()
-        lastFrame = frame
+        if (!ok) return
+        runCatching { enc.addFrame(scratch) }.onFailure { Log.w(TAG, "encode failed", it) }
+        lastFrameYuv = scratch.copyOf()
+        lastFrameWidth = w
+        lastFrameHeight = h
     }
 
     /**
-     * Rotates the sensor frame upright, mirrors the selfie lens (so the video
-     * looks like the preview did), and center-crops it to fill [w] x [h].
+     * Rotates the sensor YUV frame upright, mirrors the selfie lens (so the
+     * video looks like the preview did), and center-crops/scales it to fill
+     * [dstW] x [dstH], writing NV21. Stays in YUV the whole way: luma and
+     * chroma are copied (nearest-sampled only when scaling) and never pass
+     * through RGB, preserving the camera's colours.
      */
-    private fun fit(src: Bitmap, rotation: Int, mirror: Boolean, w: Int, h: Int): Bitmap {
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val turned = rotation % 180 != 0
-        val rw = if (turned) src.height else src.width
-        val rh = if (turned) src.width else src.height
-        val scale = max(w.toFloat() / rw, h.toFloat() / rh)
-        val m = Matrix().apply {
-            postTranslate(-src.width / 2f, -src.height / 2f)
-            postRotate(rotation.toFloat())
-            if (mirror) postScale(-1f, 1f)
-            postScale(scale, scale)
-            postTranslate(w / 2f, h / 2f)
+    private fun transformYuv(
+        proxy: ImageProxy,
+        rotation: Int,
+        mirror: Boolean,
+        dstW: Int,
+        dstH: Int,
+        out: ByteArray,
+    ) {
+        val srcW = proxy.width
+        val srcH = proxy.height
+        val planes = proxy.planes
+        val yP = planes[0]
+        val uP = planes[1]
+        val vP = planes[2]
+        val rot = ((rotation % 360) + 360) % 360
+        val turned = rot == 90 || rot == 270
+        val uprightW = if (turned) srcH else srcW
+        val uprightH = if (turned) srcW else srcH
+        val scale = max(dstW.toFloat() / uprightW, dstH.toFloat() / uprightH)
+        // The usual 1280x720 camera frame needs only a 90/270 rotation and,
+        // for the selfie lens, a mirror. Copy those exact with no resampling.
+        if ((rot == 0 || rot == 90 || rot == 180 || rot == 270) &&
+            abs(scale - 1f) < 1e-4f && uprightW == dstW && uprightH == dstH
+        ) {
+            copyExact(yP, uP, vP, srcW, srcH, dstW, dstH, rot, mirror, out)
+        } else {
+            copyScaled(yP, uP, vP, srcW, srcH, dstW, dstH, rot, mirror, scale, out)
         }
-        Canvas(out).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
-        return out
+    }
+
+    /** Exact plane-to-plane rotation/mirror, no scaling or cropping needed. */
+    private fun copyExact(
+        yP: ImageProxy.PlaneProxy,
+        uP: ImageProxy.PlaneProxy,
+        vP: ImageProxy.PlaneProxy,
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int,
+        rot: Int,
+        mirror: Boolean,
+        out: ByteArray,
+    ) {
+        val yBuf = yP.buffer
+        val yRow = yP.rowStride
+        val yPix = yP.pixelStride
+        when (rot) {
+            0 -> for (oy in 0 until dstH) {
+                val srcRow = oy * yRow
+                val dstRow = oy * dstW
+                for (ox in 0 until dstW) {
+                    val sx = if (mirror) srcW - 1 - ox else ox
+                    out[dstRow + ox] = yBuf.get(srcRow + sx * yPix)
+                }
+            }
+            90 -> for (oy in 0 until dstH) {
+                val sx = oy
+                val dstRow = oy * dstW
+                for (ox in 0 until dstW) {
+                    val sy = if (mirror) ox else srcH - 1 - ox
+                    out[dstRow + ox] = yBuf.get(sy * yRow + sx * yPix)
+                }
+            }
+            180 -> for (oy in 0 until dstH) {
+                val srcRow = (srcH - 1 - oy) * yRow
+                val dstRow = oy * dstW
+                for (ox in 0 until dstW) {
+                    val sx = if (mirror) ox else srcW - 1 - ox
+                    out[dstRow + ox] = yBuf.get(srcRow + sx * yPix)
+                }
+            }
+            else -> for (oy in 0 until dstH) {
+                val sx = srcW - 1 - oy
+                val dstRow = oy * dstW
+                for (ox in 0 until dstW) {
+                    val sy = if (mirror) srcH - 1 - ox else ox
+                    out[dstRow + ox] = yBuf.get(sy * yRow + sx * yPix)
+                }
+            }
+        }
+
+        val uBuf = uP.buffer
+        val vBuf = vP.buffer
+        val uRow = uP.rowStride
+        val vRow = vP.rowStride
+        val uPix = uP.pixelStride
+        val vPix = vP.pixelStride
+        val srcCW = srcW / 2
+        val srcCH = srcH / 2
+        val dstCW = dstW / 2
+        val dstCH = dstH / 2
+        val chromaOff = dstW * dstH
+        fun putChroma(ox: Int, oy: Int, sx: Int, sy: Int) {
+            val u = uBuf.get(sy * uRow + sx * uPix).toInt() and 0xFF
+            val v = vBuf.get(sy * vRow + sx * vPix).toInt() and 0xFF
+            val o = chromaOff + (oy * dstCW + ox) * 2
+            out[o] = v.toByte()
+            out[o + 1] = u.toByte()
+        }
+        when (rot) {
+            0 -> for (oy in 0 until dstCH) {
+                for (ox in 0 until dstCW) {
+                    putChroma(ox, oy, if (mirror) srcCW - 1 - ox else ox, oy)
+                }
+            }
+            90 -> for (oy in 0 until dstCH) {
+                for (ox in 0 until dstCW) {
+                    putChroma(ox, oy, oy, if (mirror) ox else srcCH - 1 - ox)
+                }
+            }
+            180 -> for (oy in 0 until dstCH) {
+                for (ox in 0 until dstCW) {
+                    putChroma(ox, oy, if (mirror) ox else srcCW - 1 - ox, srcCH - 1 - oy)
+                }
+            }
+            else -> for (oy in 0 until dstCH) {
+                for (ox in 0 until dstCW) {
+                    putChroma(ox, oy, srcCW - 1 - oy, if (mirror) srcCH - 1 - ox else ox)
+                }
+            }
+        }
+    }
+
+    /**
+     * Rotation + mirror + center-crop/scale sampled directly in YUV. Only
+     * used when the analysis resolution isn't exactly the output size; the
+     * inverse mapping is axis-aligned, so each output sample lands on the
+     * nearest source luma/chroma sample.
+     */
+    private fun copyScaled(
+        yP: ImageProxy.PlaneProxy,
+        uP: ImageProxy.PlaneProxy,
+        vP: ImageProxy.PlaneProxy,
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int,
+        rot: Int,
+        mirror: Boolean,
+        scale: Float,
+        out: ByteArray,
+    ) {
+        val invScale = 1f / scale
+        val mirrorSign = if (mirror) -1f else 1f
+        val xSlope = invScale * mirrorSign
+        val xConst = -(dstW / 2f) * invScale * mirrorSign
+        val ySlope = invScale
+        val yConst = -(dstH / 2f) * invScale
+        // Inverse of rotate -> mirror -> scale, as affine coefficients in
+        // output pixel coordinates: sx = pxX*tx + pyX*ty + pX, sy = pxY*tx + pyY*ty + pY.
+        val pxX: Float
+        val pyX: Float
+        val pX: Float
+        val pxY: Float
+        val pyY: Float
+        val pY: Float
+        when (rot) {
+            90 -> {
+                pxX = 0f; pyX = ySlope; pX = yConst + srcW / 2f
+                pxY = -xSlope; pyY = 0f; pY = -xConst + srcH / 2f
+            }
+            180 -> {
+                pxX = -xSlope; pyX = 0f; pX = -xConst + srcW / 2f
+                pxY = 0f; pyY = -ySlope; pY = -yConst + srcH / 2f
+            }
+            270 -> {
+                pxX = 0f; pyX = -ySlope; pX = -yConst + srcW / 2f
+                pxY = xSlope; pyY = 0f; pY = xConst + srcH / 2f
+            }
+            else -> {
+                pxX = xSlope; pyX = 0f; pX = xConst + srcW / 2f
+                pxY = 0f; pyY = ySlope; pY = yConst + srcH / 2f
+            }
+        }
+
+        val yBuf = yP.buffer
+        val yRow = yP.rowStride
+        val yPix = yP.pixelStride
+        for (oy in 0 until dstH) {
+            val ty = oy + 0.5f
+            val dstRow = oy * dstW
+            for (ox in 0 until dstW) {
+                val tx = ox + 0.5f
+                val sx = floor(pxX * tx + pyX * ty + pX).toInt().coerceIn(0, srcW - 1)
+                val sy = floor(pxY * tx + pyY * ty + pY).toInt().coerceIn(0, srcH - 1)
+                out[dstRow + ox] = yBuf.get(sy * yRow + sx * yPix)
+            }
+        }
+
+        val uBuf = uP.buffer
+        val vBuf = vP.buffer
+        val uRow = uP.rowStride
+        val vRow = vP.rowStride
+        val uPix = uP.pixelStride
+        val vPix = vP.pixelStride
+        val srcCW = (srcW + 1) / 2
+        val srcCH = (srcH + 1) / 2
+        val dstCW = dstW / 2
+        val dstCH = dstH / 2
+        val chromaOff = dstW * dstH
+        for (cy in 0 until dstCH) {
+            val ty = cy * 2f + 1f
+            for (cx in 0 until dstCW) {
+                val tx = cx * 2f + 1f
+                val sxF = pxX * tx + pyX * ty + pX
+                val syF = pxY * tx + pyY * ty + pY
+                val scx = floor(sxF / 2f).toInt().coerceIn(0, srcCW - 1)
+                val scy = floor(syF / 2f).toInt().coerceIn(0, srcCH - 1)
+                val u = uBuf.get(scy * uRow + scx * uPix).toInt() and 0xFF
+                val v = vBuf.get(scy * vRow + scx * vPix).toInt() and 0xFF
+                val o = chromaOff + (cy * dstCW + cx) * 2
+                out[o] = v.toByte()
+                out[o + 1] = u.toByte()
+            }
+        }
     }
 }

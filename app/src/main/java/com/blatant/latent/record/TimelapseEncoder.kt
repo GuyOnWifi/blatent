@@ -1,6 +1,6 @@
 package com.blatant.latent.record
 
-import android.graphics.Bitmap
+import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -12,8 +12,9 @@ import java.io.File
  * Turns a slow trickle of still frames into a smooth 30 fps timelapse.
  *
  * CameraX 1.7's camera-video has no timelapse mode (the Recorder only records
- * real time), so we do it by hand: every few seconds a frame arrives as a
- * Bitmap, we convert it to YUV, hand it to an H.264 MediaCodec with a made-up
+ * real time), so we do it by hand: every few seconds a frame arrives as YUV
+ * 4:2:0 (NV21), straight from CameraX's image analysis stream with no RGB
+ * round-trip, we copy its planes into an H.264 MediaCodec with a made-up
  * timestamp one 30th of a second after the last one, and MediaMuxer writes it
  * into an mp4. Two hours of work become a couple of minutes of video.
  *
@@ -31,7 +32,6 @@ class TimelapseEncoder(
     private var muxerStarted = false
     private var frameIndex = 0L
     private val info = MediaCodec.BufferInfo()
-    private var argb = IntArray(width * height)
 
     val framesWritten: Long get() = frameIndex
 
@@ -43,9 +43,11 @@ class TimelapseEncoder(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
             )
-            setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            // A keyframe every 5 s of playback instead of every second: fewer
+            // wasted I-frames in a clip that is mostly replayed start to finish.
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_FRAME_INTERVAL_SEC)
         }
         codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
             configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -54,10 +56,12 @@ class TimelapseEncoder(
         muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     }
 
-    /** Appends one frame. [frame] must already be [width] x [height]. */
-    fun addFrame(frame: Bitmap) {
+    /** Appends one frame. [nv21] must be [width] x [height] in NV21 (Y, then interleaved VU). */
+    fun addFrame(nv21: ByteArray) {
         ensureStarted()
         val c = codec ?: return
+        val size = width * height * 3 / 2
+        if (nv21.size < size) return
         val index = c.dequeueInputBuffer(TIMEOUT_US)
         if (index < 0) {
             // the encoder is backed up; drop this frame rather than stall the camera
@@ -69,9 +73,7 @@ class TimelapseEncoder(
             c.queueInputBuffer(index, 0, 0, ptsUs(), 0)
             return
         }
-        frame.getPixels(argb, 0, width, 0, 0, width, height)
-        writeYuv(image, argb)
-        val size = width * height * 3 / 2
+        writeNv21(image, nv21)
         c.queueInputBuffer(index, 0, size, ptsUs(), 0)
         frameIndex++
         drain(endOfStream = false)
@@ -151,10 +153,14 @@ class TimelapseEncoder(
     }
 
     /**
-     * ARGB to YUV 4:2:0 (BT.601, limited range), written plane by plane so it
-     * works whatever layout the device's encoder prefers (I420, NV12, NV21).
+     * Copies NV21 straight into the encoder's YUV planes, preserving the
+     * camera's luma and chroma values. Written plane by plane so it works
+     * whatever layout the device's encoder prefers (I420, NV12, NV21).
+     *
+     * NV21 has V before U in its interleaved chroma half; the encoder's input
+     * Image exposes separate U (plane 1) and V (plane 2) views either way.
      */
-    private fun writeYuv(image: android.media.Image, px: IntArray) {
+    private fun writeNv21(image: Image, nv21: ByteArray) {
         val planes = image.planes
         val y = planes[0]
         val u = planes[1]
@@ -163,28 +169,29 @@ class TimelapseEncoder(
         val yRow = y.rowStride
         val yPix = y.pixelStride
         for (row in 0 until height) {
-            val base = row * width
+            val src = row * width
+            val dst = row * yRow
             for (col in 0 until width) {
-                val c = px[base + col]
-                val r = (c shr 16) and 0xFF
-                val g = (c shr 8) and 0xFF
-                val b = c and 0xFF
-                val luma = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
-                yBuf.put(row * yRow + col * yPix, luma.toByte())
+                yBuf.put(dst + col * yPix, nv21[src + col])
             }
         }
         val uBuf = u.buffer
         val vBuf = v.buffer
-        for (row in 0 until height / 2) {
-            for (col in 0 until width / 2) {
-                val c = px[(row * 2) * width + col * 2]
-                val r = (c shr 16) and 0xFF
-                val g = (c shr 8) and 0xFF
-                val b = c and 0xFF
-                val cb = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
-                val cr = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
-                uBuf.put(row * u.rowStride + col * u.pixelStride, cb.toByte())
-                vBuf.put(row * v.rowStride + col * v.pixelStride, cr.toByte())
+        val uRow = u.rowStride
+        val vRow = v.rowStride
+        val uPix = u.pixelStride
+        val vPix = v.pixelStride
+        val ySize = width * height
+        val cw = width / 2
+        val ch = height / 2
+        for (row in 0 until ch) {
+            val src = ySize + row * width
+            val dstU = row * uRow
+            val dstV = row * vRow
+            for (col in 0 until cw) {
+                val i = src + col * 2
+                uBuf.put(dstU + col * uPix, nv21[i + 1])
+                vBuf.put(dstV + col * vPix, nv21[i])
             }
         }
     }
@@ -192,5 +199,9 @@ class TimelapseEncoder(
     private companion object {
         const val TAG = "TimelapseEncoder"
         const val TIMEOUT_US = 10_000L
+
+        /** Native clips run around 5.6 Mbps; 6 Mbps keeps 720p detail. */
+        const val BIT_RATE = 6_000_000
+        const val KEY_FRAME_INTERVAL_SEC = 5
     }
 }

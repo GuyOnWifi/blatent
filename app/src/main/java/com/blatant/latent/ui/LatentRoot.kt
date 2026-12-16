@@ -142,13 +142,34 @@ fun LatentRoot(nav: NavHostController) {
         com.blatant.latent.data.remote.Supabase.userId.collect { com.blatant.latent.data.TagColors.setSignedIn(it) }
     }
     val tagStyles by com.blatant.latent.data.TagColors.styles.collectAsState()
+    // Where the graph starts, read once from Prefs. Null until known; the splash
+    // stays up at least that long so the blank frame never shows.
+    val startRoute = remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { startRoute.value = launchStartRoute() }
+    var splashUp by remember { mutableStateOf(!LaunchSplash.done) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    // Everything off-screen (Home feed and live list, friends, inbox, activity,
+    // profile) warms up once Record is showing, on background threads.
+    LaunchedEffect(splashUp) { if (!splashUp) LaunchPrewarm.start(ctx) }
     androidx.compose.runtime.CompositionLocalProvider(com.blatant.latent.core.LocalTagStyles provides tagStyles) {
-        LatentRootContent(nav)
+        Box(Modifier.fillMaxSize()) {
+            LatentRootContent(nav, startRoute.value, splashUp)
+            if (splashUp) {
+                LaunchSplashOverlay(ready = startRoute.value != null, onFinished = { splashUp = false })
+            }
+        }
     }
 }
 
+/**
+ * Cold start lands on Record: the camera is the app. A first launch still
+ * opens on the Welcome flow, which itself ends on Record.
+ */
+private suspend fun launchStartRoute(): String =
+    if (Prefs.welcomeSeen.first()) Routes.RECORD else Routes.WELCOME
+
 @Composable
-private fun LatentRootContent(nav: NavHostController) {
+private fun LatentRootContent(nav: NavHostController, start: String?, splashUp: Boolean) {
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
     val rootScope = rememberCoroutineScope()
@@ -221,7 +242,7 @@ private fun LatentRootContent(nav: NavHostController) {
         }
         Prefs.setLastOpenedSec(now)
     }
-    if (surveyOpen) RetentionSurvey { surveyOpen = false }
+    if (surveyOpen && !splashUp) RetentionSurvey { surveyOpen = false }
 
     // No bottom tab pill while a session is on Record (recording, paused,
     // review or dimmed); it returns as soon as the session ends.
@@ -277,12 +298,10 @@ private fun LatentRootContent(nav: NavHostController) {
         // also call statusBarsPadding() (Home, Messages, Activity...) resolve it to zero
         // instead of stacking a second status-bar band above their header.
         Box(Modifier.fillMaxSize().padding(contentPad).consumeWindowInsets(contentPad)) {
-            // First launch opens on the welcome flow; wait for the saved answer so the
-            // graph is built once with the right start. (Blank ink for a frame or two.)
-            // Read once: the flow flips to "seen" the moment Welcome appears, and a changed
-            // startDestination would rebuild the graph out from under it.
-            var start by remember { mutableStateOf<String?>(null) }
-            LaunchedEffect(Unit) { start = if (Prefs.welcomeSeen.first()) Routes.HOME else Routes.WELCOME }
+            // First launch opens on the welcome flow, everyone else on Record; wait for
+            // the saved answer so the graph is built once with the right start (the
+            // splash covers the wait). Read once: the flow flips to "seen" the moment
+            // Welcome appears, and a changed startDestination would rebuild the graph.
             val startRoute = start ?: return@Box
             // Navigation's stock transitions are a 700ms fade with a slight scale,
             // which reads as a zoom-out on every tap — and it is most of the ~0.9s
@@ -407,10 +426,9 @@ private fun LatentRootContent(nav: NavHostController) {
     LaunchedEffect(route) { backing.value = false }
     androidx.activity.compose.BackHandler(enabled = route != null && route in Routes.TAB_ROUTES) {
         when {
-            route == Routes.RECORD -> nav.navigate(Routes.HOME) {
-                popUpTo(Routes.HOME) { inclusive = true }
-                launchSingleTop = true
-            }
+            // Record can be the root (cold start lands there): goTab rebuilds Home
+            // as the root when it isn't on the stack, instead of stacking it on top.
+            route == Routes.RECORD -> goTab(nav, route, Routes.HOME)
             backing.value -> (ctx as? android.app.Activity)?.finish()
             else -> {
                 backing.value = true

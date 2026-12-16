@@ -132,8 +132,12 @@ fun HomeScreen(nav: NavHostController) {
     val repo = SocialRepository.shared
     // The repo reports loading / failed / empty separately, so a slow or refused
     // answer can never masquerade as "Loading your friends…" forever.
-    val feed by remember { repo.feed() }.collectAsStateWithLifecycle(initialValue = FeedState())
-    val liveNow by remember { repo.liveNow() }.collectAsStateWithLifecycle(initialValue = LiveNowState())
+    // Launch prewarm fills these caches while Record is up, so the first frame of
+    // Home already has cards and rings instead of a loading pass.
+    val feed by remember { repo.feed() }
+        .collectAsStateWithLifecycle(initialValue = remember { repo.peekFeed() ?: FeedState() })
+    val liveNow by remember { repo.liveNow() }
+        .collectAsStateWithLifecycle(initialValue = remember { repo.peekLive() ?: LiveNowState() })
     val friends by FriendsRepository.state.collectAsStateWithLifecycle()
     val signedIn = rememberSignedIn()
     // The paper-plane wears an unread dot when a message is waiting.

@@ -216,18 +216,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
     )
 
     /** Pull your own profile row down from Supabase when signed in, so the header isn't "You". */
-    private suspend fun refreshMe() {
-        if (!Supabase.enabled) return
-        val id = ProfileRemote.currentUserId() ?: return
-        runCatching { ProfileRemote.profileById(id) }.getOrNull()?.let {
-            // Keep the cached created_at if this answer somehow lacks it, so the
-            // stats stepper never briefly loses its floor.
-            val cachedCreated = db.profileDao().observeAllOnce().firstOrNull { r -> r.id == ME_ID }?.createdAtSec
-            db.profileDao().upsert(
-                it.toRow().copy(id = ME_ID, createdAtSec = it.createdAtSec ?: cachedCreated)
-            )
-        }
-    }
+    private suspend fun refreshMe() = refreshMyProfileRow()
 
     fun saveMe(displayName: String, newHandle: String, bio: String) {
         viewModelScope.launch { saveMyProfile(displayName, newHandle, bio) }
@@ -257,6 +246,25 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         const val OFFLINE_PROFILE = "Friends' profiles load from the cloud, and this build isn't connected."
         const val OFFLINE_SESSIONS = "Their sessions load from the cloud, and this build isn't connected."
         const val UNREACHABLE = "Couldn't reach Latent. Pull this page up again in a bit."
+    }
+}
+
+/**
+ * Pulls your own profile row down from Supabase into the Room "me" row, so the
+ * header isn't "You". Shared by the profile page and the launch prewarm.
+ */
+suspend fun refreshMyProfileRow() {
+    if (!Supabase.enabled) return
+    val db = AppDatabase.instance
+    val id = ProfileRemote.currentUserId() ?: return
+    runCatching { ProfileRemote.profileById(id) }.getOrNull()?.let {
+        // Keep the cached created_at if this answer somehow lacks it, so the
+        // stats stepper never briefly loses its floor.
+        val cachedCreated = db.profileDao().observeAllOnce()
+            .firstOrNull { r -> r.id == ProfileViewModel.ME_ID }?.createdAtSec
+        db.profileDao().upsert(
+            it.toRow().copy(id = ProfileViewModel.ME_ID, createdAtSec = it.createdAtSec ?: cachedCreated)
+        )
     }
 }
 

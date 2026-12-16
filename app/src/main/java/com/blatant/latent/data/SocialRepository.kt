@@ -176,6 +176,43 @@ class SocialRepository(private val db: AppDatabase) {
     @Volatile
     private var cachedFeed: FeedState? = null
 
+    /** The last live list that loaded, so Home's rings paint before the network answers. */
+    @Volatile
+    private var cachedLive: LiveNowState? = null
+
+    /** Last feed answer, for Home's first frame (null when nothing is cached). */
+    fun peekFeed(): FeedState? = cachedFeed
+
+    /** Last live answer, for Home's first frame (null when nothing is cached). */
+    fun peekLive(): LiveNowState? = cachedLive
+
+    /**
+     * Fills the feed and live caches in the background (launch prewarm), so the
+     * first visit to Home paints real cards and rings instead of "Loading".
+     * Media URLs are signed here too; posters are prefetched by the caller.
+     */
+    suspend fun prewarm(owner: String) {
+        if (!Supabase.enabled || myId != owner) return
+        if (owner != cacheOwner) {
+            cachedFeed = null
+            cachedLive = null
+            cacheOwner = owner
+        }
+        kotlinx.coroutines.coroutineScope {
+            launch {
+                val items = fetchFeed(withMedia = false) ?: return@launch
+                if (cacheOwner != owner) return@launch
+                if (cachedFeed == null) cachedFeed = FeedState(items, loaded = true)
+                val full = withMedia(items)
+                if (cacheOwner == owner) cachedFeed = FeedState(full, loaded = true)
+            }
+            launch {
+                val live = fetchLive() ?: return@launch
+                if (cacheOwner == owner) cachedLive = LiveNowState(live, loaded = true)
+            }
+        }
+    }
+
     /** Is this card yours? Decides whether a menu may offer to delete it. */
     fun isMine(item: FeedItem): Boolean =
         item.author.id == "me" || (myId != null && item.author.id == myId)
@@ -287,6 +324,7 @@ class SocialRepository(private val db: AppDatabase) {
             // A different account must never see the previous one's cached feed.
             if (owner != cacheOwner) {
                 cachedFeed = null
+                cachedLive = null
                 cacheOwner = owner
             }
             if (owner == null) flowOf(empty) else block()
@@ -730,13 +768,16 @@ class SocialRepository(private val db: AppDatabase) {
     /** Friends locked in right now, newest start first, each with its presence.started_at. */
     fun liveNow(): Flow<LiveNowState> = whenSignedIn(LiveNowState(loaded = true)) {
         flow {
-            var last: List<LiveNowUser> = emptyList()
+            // Same idea as the feed: paint the last answer, then refresh it.
+            val cached = cachedLive
+            if (cached != null) emit(cached)
+            var last: List<LiveNowUser> = cached?.users ?: emptyList()
             val first = fetchLive()
             if (first == null) {
-                emit(LiveNowState(loaded = true, failed = true))
+                emit(LiveNowState(last, loaded = true, failed = true))
             } else {
                 last = first
-                emit(LiveNowState(last, loaded = true))
+                emit(LiveNowState(last, loaded = true).also { cachedLive = it })
             }
             changes("live", listOf("presence")).collect {
                 val next = fetchLive()
@@ -744,7 +785,7 @@ class SocialRepository(private val db: AppDatabase) {
                     emit(LiveNowState(last, loaded = true, failed = true))
                 } else {
                     last = next
-                    emit(LiveNowState(last, loaded = true))
+                    emit(LiveNowState(last, loaded = true).also { cachedLive = it })
                 }
             }
         }

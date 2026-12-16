@@ -24,8 +24,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * A tiny copy of the record button: a butter squircle inside a ring of short
- * radial ticks. Draws to whatever square it is given, so callers size it.
+ * A tiny copy of the record button: a butter rounded square, a clear gap, then
+ * a ring of fine, dot-like radial ticks (the splash "L." and every wordmark).
+ * Draws to whatever square it is given, so callers size it.
  */
 @Composable
 fun MiniRecordButton(
@@ -37,13 +38,12 @@ fun MiniRecordButton(
         val d = size.minDimension
         // Right-aligned in a wider box: the spare width is the gap after the last letter.
         val c = Offset(size.width - d / 2f, size.height / 2f)
-        // Ring: proportions of the full 96dp button (ticks 40..46 of a 48 radius).
-        val ticks = 20
-        val outer = d / 2f - d * 0.03f
-        val inner = outer - d * 0.13f
-        val stroke = (d * 0.045f).coerceAtLeast(0.75f)
-        for (i in 0 until ticks) {
-            val a = (2 * PI * i / ticks).toFloat()
+        // Ring: many short, thin ticks so it reads as a dotted ring, not spokes.
+        val stroke = (d * MINI_TICK_STROKE).coerceAtLeast(0.6f)
+        val outer = d / 2f - stroke / 2f
+        val inner = outer - d * MINI_TICK_LENGTH
+        for (i in 0 until MINI_TICKS) {
+            val a = (2 * PI * i / MINI_TICKS).toFloat()
             drawLine(
                 color = tickColor,
                 start = Offset(c.x + inner * cos(a), c.y + inner * sin(a)),
@@ -52,16 +52,23 @@ fun MiniRecordButton(
                 cap = StrokeCap.Round,
             )
         }
-        // Squircle: a touch larger than the stop state so it reads at text size.
-        val side = d * 0.5f
+        // Rounded square, sized so its corners keep a visible gap to the ring.
+        val side = d * MINI_SQUARE
         drawRoundRect(
             color = color,
             topLeft = Offset(c.x - side / 2f, c.y - side / 2f),
             size = Size(side, side),
-            cornerRadius = CornerRadius(side * 0.3f),
+            cornerRadius = CornerRadius(side * MINI_SQUARE_CORNER),
         )
     }
 }
+
+/** Ring proportions, as fractions of the drawn diameter. */
+private const val MINI_TICKS = 28
+private const val MINI_TICK_LENGTH = 0.085f
+private const val MINI_TICK_STROKE = 0.032f
+private const val MINI_SQUARE = 0.48f
+private const val MINI_SQUARE_CORNER = 0.28f
 
 /** Inline-content id for the accent period; pair with [AccentPeriodInlineContent]. */
 const val ACCENT_PERIOD_ID = "latent.accentPeriod"

@@ -28,7 +28,6 @@ import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.background
@@ -757,17 +756,15 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // dimmed copy is centred on it and turned by the same angle, which lines
         // up in every pose; the top-left of a rotated layer does not.
         var clockCenter by remember { mutableStateOf<Offset?>(null) }
-        // With the display pane open the clock rises above it, so its live
-        // dim preview is not hidden under the controls.
-        val clockLift by animateDpAsState(
-            targetValue = if (showDisplayPane) (-250).dp else (-64).dp,
-            animationSpec = tween(300, easing = FastOutSlowInEasing),
-            label = "clockLift",
-        )
+        // Top of the clock in root pixels: the display panel above it stops here.
+        var clockTop by remember { mutableStateOf<Float?>(null) }
+        // The clock never moves for the display panel: the panel is a compact
+        // card in the upper part, and the clock stays put below it, previewing
+        // the dim levels live.
         Column(
             Modifier
                 .align(Alignment.Center)
-                .offset(y = clockLift)
+                .offset(y = (-64).dp)
                 .graphicsLayer { rotationZ = uprightRotation.value }
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -780,7 +777,11 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     // Layout stays where it is (the pill below keeps its spot);
                     // while dimmed this copy is hidden and a copy above the black
                     // layer draws at the clock's own brightness.
-                    .onGloballyPositioned { clockCenter = it.boundsInRoot().center }
+                    .onGloballyPositioned {
+                        val b = it.boundsInRoot()
+                        clockCenter = b.center
+                        clockTop = b.top
+                    }
                     .graphicsLayer { alpha = if (dimShown && dimProgress.value > 0f) 0f else 1f },
                 style = clockStyle,
             )
@@ -1187,8 +1188,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             }
         }
 
-        // The display pane sits over the lower part of the screen while it is
-        // open and takes its taps; the clock moves up above it to show the dim.
+        // The display panel is a compact card under the sliders icon, above the
+        // clock; it takes the screen's taps while open (outside the card closes
+        // it). The clock stays centred below it showing the live dim.
         if (showDisplayPane) {
           // Above the dim layer (9) and the clock copy (10): the screen behind
           // previews the dim levels while the pane itself stays readable.
@@ -1196,6 +1198,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             RecordDisplayPane(
                 onLiveVideo = { liveDimVideo = it },
                 onLiveClock = { liveDimClock = it },
+                clockTopInRoot = clockTop,
                 dimVideo = dimVideoBrightness,
                 dimClock = dimClockBrightness,
                 dimDelaySec = dimDelaySec,

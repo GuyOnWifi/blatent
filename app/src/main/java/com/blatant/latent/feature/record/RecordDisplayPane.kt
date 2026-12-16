@@ -46,20 +46,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
 import kotlin.math.roundToInt
 
 /**
- * The pane behind the sliders button on Record. Video and clock dimming are
+ * The panel behind the sliders button on Record. Video and clock dimming are
  * separate levels, the dim delay is a choice, and the timer alarm has three
  * modes. Only the on-screen preview dims: camera exposure and the recorded clip
  * keep their normal brightness.
  *
- * The pane is a live preview: it sits low on a see-through background, so the
- * screen above (clock and preview) shows the dim levels while you drag
- * ([onLiveVideo] / [onLiveClock] report every move), and the controls keep a
- * dark scrim of their own so they stay readable at any level.
+ * It is a compact right-aligned card hung under the sliders icon in the upper
+ * part of the screen, not a sheet: the clock stays where it is in the middle
+ * (below the card) and previews the dim levels live while you drag
+ * ([onLiveVideo] / [onLiveClock] report every move). The card keeps its own
+ * dark background so it stays readable at any level. [clockTopInRoot] is the
+ * top of the clock in root pixels; the card never grows past it (it scrolls
+ * instead on short screens).
  */
 @Composable
 internal fun RecordDisplayPane(
@@ -74,33 +86,41 @@ internal fun RecordDisplayPane(
     onClose: () -> Unit,
     onLiveVideo: (Float) -> Unit = {},
     onLiveClock: (Float) -> Unit = {},
+    clockTopInRoot: Float? = null,
 ) {
     var liveVideo by remember { mutableFloatStateOf(dimVideo) }
     LaunchedEffect(dimVideo) { liveVideo = dimVideo }
+    var paneTopInRoot by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    // Room between the card's top and the clock, less a small gap.
+    val maxHeight: Dp = clockTopInRoot
+        ?.let { with(density) { (it - paneTopInRoot).toDp() } - 14.dp }
+        ?.coerceAtLeast(160.dp)
+        ?: Dp.Unspecified
     Box(
         Modifier
             .fillMaxSize()
-            // The pane owns the screen: taps must not reach the record button under it.
-            // A tap on the see-through part above the controls closes it.
+            // The panel owns the screen's taps: they must not reach the record
+            // button under it. A tap anywhere outside the card closes it.
             .pointerInput(Unit) { detectTapGestures(onTap = { onClose() }) },
     ) {
         Column(
             Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.Transparent,
-                            LatentColors.Ink.copy(alpha = 0.78f),
-                            LatentColors.Ink.copy(alpha = 0.9f),
-                        )
-                    )
-                )
-                // Taps on the controls area must not close the pane.
+                .align(Alignment.TopEnd)
+                .topSafePadding()
+                // Under the sliders icon (6dp inset + its touch target).
+                .padding(top = 54.dp, end = 10.dp)
+                .fillMaxWidth(0.7f)
+                .widthIn(min = 270.dp)
+                .onGloballyPositioned { paneTopInRoot = it.positionInRoot().y }
+                .heightIn(max = maxHeight)
+                .clip(RoundedCornerShape(22.dp))
+                .background(LatentColors.Ink.copy(alpha = 0.86f))
+                // Taps on the card must not close it.
                 .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-                .padding(horizontal = 22.dp)
-                .padding(top = 40.dp, bottom = 28.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.End,
         ) {
             BrightnessBlock(
                 label = "Video Brightness",
@@ -113,7 +133,7 @@ internal fun RecordDisplayPane(
                     onLiveVideo(it)
                 },
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(8.dp))
             BrightnessBlock(
                 label = "Clock Brightness",
                 value = dimClock,
@@ -123,9 +143,9 @@ internal fun RecordDisplayPane(
                 onLive = onLiveClock,
             )
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(12.dp))
             SegmentHeader("Automatic Dimming", Icons.Rounded.Bedtime)
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -138,18 +158,12 @@ internal fun RecordDisplayPane(
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                DimCopy.automatic(dimDelaySec, liveVideo),
-                Modifier.fillMaxWidth(),
-                style = PaneCaption,
-                color = LatentColors.Text3,
-                textAlign = TextAlign.End,
-            )
+            Spacer(Modifier.height(4.dp))
+            PaneHelp(DimCopy.automatic(dimDelaySec, liveVideo))
 
-            Spacer(Modifier.height(20.dp))
-            SegmentHeader("Alarm", Icons.Rounded.Schedule)
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
+            SegmentHeader("Alarm", Icons.Rounded.Alarm)
+            Spacer(Modifier.height(6.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -162,19 +176,27 @@ internal fun RecordDisplayPane(
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                DimCopy.alarm(alarmMode),
-                Modifier.fillMaxWidth(),
-                style = PaneCaption,
-                color = LatentColors.Text3,
-                textAlign = TextAlign.End,
-            )
+            Spacer(Modifier.height(4.dp))
+            PaneHelp(DimCopy.alarm(alarmMode))
         }
     }
 }
 
-private val PaneCaption = LatentTypography.sans.copy(fontSize = 13.sp, lineHeight = 18.sp)
+/** One line of right-aligned help under a row. */
+@Composable
+private fun PaneHelp(text: String) {
+    Text(
+        text,
+        Modifier.fillMaxWidth(),
+        style = PaneCaption,
+        color = LatentColors.Text3,
+        textAlign = TextAlign.End,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+private val PaneCaption = LatentTypography.sans.copy(fontSize = 12.sp, lineHeight = 16.sp)
 
 @Composable
 private fun BrightnessBlock(
@@ -202,22 +224,21 @@ private fun BrightnessBlock(
     ) {
         Text(
             label,
-            style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
+            style = LatentTypography.sansSemibold.copy(fontSize = 15.sp),
             color = LatentColors.Paper,
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             "${DimLevels.percent(local)}",
             // Fixed width: 0 vs 100 must not shift the title left and right.
-            Modifier.width(34.dp),
-            style = LatentTypography.sans.copy(fontSize = 16.sp),
-            color = LatentColors.Paper,
+            Modifier.width(32.dp),
+            style = LatentTypography.sansSemibold.copy(fontSize = 15.sp),
+            color = LatentColors.Accent,
             textAlign = TextAlign.End,
         )
-        Spacer(Modifier.width(10.dp))
-        Icon(icon, null, Modifier.size(20.dp), tint = LatentColors.Paper)
+        Spacer(Modifier.width(8.dp))
+        Icon(icon, null, Modifier.size(18.dp), tint = LatentColors.Paper)
     }
-    Spacer(Modifier.height(4.dp))
     Slider(
         value = local,
         onValueChange = {
@@ -230,7 +251,7 @@ private fun BrightnessBlock(
             onChange(local)
         },
         valueRange = 0f..1f,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+        modifier = Modifier.fillMaxWidth().height(36.dp),
         colors = SliderDefaults.colors(
             activeTickColor = Color.Transparent,
             inactiveTickColor = Color.Transparent,
@@ -239,7 +260,7 @@ private fun BrightnessBlock(
         thumb = {
             Box(
                 Modifier
-                    .size(width = 28.dp, height = 34.dp)
+                    .size(width = 24.dp, height = 28.dp)
                     .clip(RoundedCornerShape(50))
                     .background(LatentColors.Paper)
             )
@@ -266,13 +287,7 @@ private fun BrightnessBlock(
             }
         },
     )
-    Text(
-        caption(local),
-        Modifier.fillMaxWidth(),
-        style = PaneCaption,
-        color = LatentColors.Text3,
-        textAlign = TextAlign.End,
-    )
+    PaneHelp(caption(local))
 }
 
 @Composable
@@ -284,11 +299,11 @@ private fun SegmentHeader(label: String, icon: androidx.compose.ui.graphics.vect
     ) {
         Text(
             label,
-            style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
+            style = LatentTypography.sansSemibold.copy(fontSize = 15.sp),
             color = LatentColors.Paper,
         )
-        Spacer(Modifier.width(10.dp))
-        Icon(icon, null, Modifier.size(20.dp), tint = LatentColors.Paper)
+        Spacer(Modifier.width(8.dp))
+        Icon(icon, null, Modifier.size(18.dp), tint = LatentColors.Paper)
     }
 }
 
@@ -296,9 +311,9 @@ private fun SegmentHeader(label: String, icon: androidx.compose.ui.graphics.vect
 private fun Segment(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .padding(horizontal = 4.dp)
-            .height(40.dp)
-            .width(88.dp)
+            .padding(start = 4.dp)
+            .height(34.dp)
+            .width(76.dp)
             .clip(RoundedCornerShape(50))
             .background(if (selected) LatentColors.Accent else Color.Transparent)
             .clickable(role = Role.RadioButton, onClickLabel = label, onClick = onClick),
@@ -306,7 +321,7 @@ private fun Segment(label: String, selected: Boolean, onClick: () -> Unit) {
     ) {
         Text(
             label,
-            style = LatentTypography.sansSemibold.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+            style = LatentTypography.sansSemibold.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
             color = if (selected) LatentColors.OnAccent else LatentColors.Paper,
         )
     }

@@ -609,6 +609,16 @@ fun SessionCard(
                     .fillMaxSize()
                     .background(PosterScrim)
             )
+            // Mild vignette over the footage, still or moving: the edges fall away
+            // while the middle stays clear, so the author row and the stamp keep
+            // their contrast without a second dark band across the picture. Drawn
+            // after the player and before posterOverlay, so it also sits under the
+            // comment bubbles in session detail.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(PosterVignette)
+            )
             if (posterOverlay != null) {
                 posterOverlay()
             }
@@ -1019,6 +1029,16 @@ fun KudosHeart(given: Boolean, onToggle: () -> Unit) {
 private val PosterScrim = Brush.verticalGradient(
     0.55f to Color.Transparent,
     1f to Color.Black.copy(alpha = 0.6f),
+)
+
+/**
+ * A subtle edge fade for the footage. Transparent through the middle 60% so the
+ * clip is never dimmed where you are actually looking, falling to a 30% black at
+ * the borders. Shared by every card, like [PosterScrim].
+ */
+private val PosterVignette = Brush.radialGradient(
+    0.6f to Color.Transparent,
+    1f to Color.Black.copy(alpha = 0.3f),
 )
 
 /** A warm, tag-tinted stand-in while the poster loads or when there is none. */

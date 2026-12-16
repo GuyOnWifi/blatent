@@ -46,6 +46,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
@@ -831,19 +833,26 @@ private fun StoryGroupRing(group: StoryGroup, active: Boolean, onClick: () -> Un
         }
         Spacer(Modifier.height(7.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            when (group.status) {
-                RingStatus.Live -> Box(
-                    Modifier.size(7.dp).clip(CircleShape).background(LatentColors.Recording),
-                )
-                RingStatus.Nudged -> Text(
-                    "👋",
-                    style = LatentTypography.sans.copy(fontSize = 12.sp),
-                )
-                RingStatus.Done -> Text(
-                    "✓",
-                    style = LatentTypography.sansSemibold.copy(fontSize = 12.sp),
-                    color = LatentColors.Paper,
-                )
+            // One status gutter for all three: same 13 dp box, same optical centre,
+            // so the counts line up whether the mark is a disc or a glyph.
+            Box(Modifier.size(13.dp), contentAlignment = Alignment.Center) {
+                when (group.status) {
+                    RingStatus.Live -> Box(
+                        Modifier.size(7.dp).clip(CircleShape).background(LatentColors.Recording),
+                    )
+                    RingStatus.Nudged -> Icon(
+                        Icons.Rounded.WavingHand,
+                        contentDescription = null,
+                        tint = LatentColors.Paper,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    RingStatus.Done -> Icon(
+                        Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = LatentColors.Paper,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
             }
             Spacer(Modifier.width(4.dp))
             Text(

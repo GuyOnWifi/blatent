@@ -2,12 +2,13 @@ package com.blatant.latent.feature.record
 
 import android.Manifest
 import android.app.NotificationManager
-import android.content.res.Configuration
 import android.content.Intent
 import android.net.Uri
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import android.view.OrientationEventListener
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -81,7 +82,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -176,17 +176,25 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     var pillCenter by remember { mutableStateOf(Offset.Zero) }
     var pillBottomPx by remember { mutableStateOf(0f) }
     var rootTopPx by remember { mutableStateOf(0f) }
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-
-    // Landscape Record is a full-screen camera: the status and navigation bars
-    // step out of the way so the preview reaches every edge, and they come back
-    // the moment this screen is disposed (or the device turns upright).
+    // Record is locked to portrait: the layout stays fixed to the device's
+    // edges while the sensor-driven counter-rotation below turns glyphs upright.
     val rootView = LocalView.current
     val hostActivity = context.findActivity()
     val windowOwner = LocalLifecycleOwner.current
-    DisposableEffect(isLandscape, rootView, hostActivity, windowOwner) {
+    DisposableEffect(hostActivity) {
+        if (hostActivity == null) return@DisposableEffect onDispose { }
+        hostActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        onDispose {
+            hostActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    // Record is full-screen in every orientation: the status and navigation bars
+    // step out of the way so the preview reaches every edge, come back on a
+    // transient swipe, re-hide on resume, and restore on leaving.
+    DisposableEffect(rootView, hostActivity, windowOwner) {
         val window = hostActivity?.window
-        if (!isLandscape || window == null) return@DisposableEffect onDispose { }
+        if (window == null) return@DisposableEffect onDispose { }
         val controller = WindowCompat.getInsetsController(window, rootView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -202,6 +210,34 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             windowOwner.lifecycle.removeObserver(observer)
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
+    }
+
+    // Physical orientation from the sensors (works with system auto-rotate off):
+    // 0/90/180/270 clockwise from natural. Drives the in-place glyph rotation and
+    // the camera's target rotation without touching the running session.
+    var deviceOrientation by remember { mutableIntStateOf(0) }
+    val uprightRotation = rememberUprightRotation(deviceOrientation)
+    DisposableEffect(context) {
+        val listener = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == OrientationEventListener.ORIENTATION_UNKNOWN) return
+                val snapped = when (orientation) {
+                    in 45..134 -> 90
+                    in 135..224 -> 180
+                    in 225..314 -> 270
+                    else -> 0
+                }
+                if (snapped != deviceOrientation) deviceOrientation = snapped
+            }
+        }
+        if (listener.canDetectOrientation()) listener.enable()
+        onDispose { listener.disable() }
+    }
+    LaunchedEffect(deviceOrientation) {
+        // CameraRecorder.setDeviceRotation maps its argument straight onto a
+        // Surface rotation; pass the display-rotation equivalent of the sensor
+        // angle (UseCase.snapToSurfaceRotation maps sensor 90 to ROTATION_270).
+        CameraRecorder.setDeviceRotation((360 - deviceOrientation) % 360)
     }
 
     // Someone new going live brings the pill back, so the switch can never hide
@@ -501,9 +537,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
-        // Top-right icons stay exactly here in every orientation. Rotating the
-        // device must not move a control group across the screen; the glyphs are
-        // orientation-neutral, so the column simply stays put.
+        // The top-right icon group keeps its device-fixed position in every
+        // orientation; each glyph turns upright on the physical screen.
         val topIcons: @Composable () -> Unit = {
             OverlayIcon(
                 Icons.Rounded.Tune,
@@ -511,6 +546,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 onClick = { showDisplayPane = true },
                 enabled = !locked,
                 size = 22,
+                uprightRotation = uprightRotation,
             )
             OverlayIcon(
                 Icons.Rounded.Lock,
@@ -518,6 +554,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 onClick = { locked = !locked },
                 size = 22,
                 tint = if (locked) LatentColors.Accent else LatentColors.Paper,
+                uprightRotation = uprightRotation,
             )
             OverlayIcon(
                 Icons.Rounded.Edit,
@@ -531,50 +568,38 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 },
                 enabled = !locked,
                 size = 22,
+                uprightRotation = uprightRotation,
             )
             RecordStatusDot(
-                recording = recording,
+                pillVisible = showLockedIn,
                 modifier = Modifier.onGloballyPositioned {
                     val p = it.positionInRoot()
                     dotCenter = Offset(p.x + it.size.width / 2f, p.y + it.size.height / 2f)
                 },
                 onClick = { showLockedIn = !showLockedIn },
                 clickLabel = if (showLockedIn) "Hide friends locked in" else "Show friends locked in",
+                uprightRotation = uprightRotation,
             )
         }
-        // Still the same top-right group; a landscape phone is short, so it lies
-        // along the top edge there instead of down the side, leaving the middle
-        // of the frame for the clock and pill.
-        if (isLandscape) {
-            Row(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .graphicsLayer { alpha = if (dimmed) dimVideoBrightness else 1f }
-                    .padding(top = 2.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                topIcons()
-            }
-        } else {
-            Column(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .graphicsLayer { alpha = if (dimmed) dimVideoBrightness else 1f }
-                    .padding(top = 6.dp, end = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                topIcons()
-            }
+        Column(
+            Modifier
+                .align(Alignment.TopEnd)
+                .graphicsLayer { alpha = if (dimmed) dimVideoBrightness else 1f }
+                .padding(top = 6.dp, end = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            topIcons()
         }
 
         // Clock and pill are one group, sitting high in the camera preview so the
         // frame's middle stays readable: the pill directly under the timer (its
         // popout is anchored to the pill), clear of the icons above and the record
-        // button below in both orientations. It never moves sideways.
+        // button below. Their layout positions stay device-fixed; each turns
+        // upright on the physical screen.
         Column(
             Modifier
                 .align(Alignment.Center)
-                .offset(y = if (isLandscape) (-88).dp else (-64).dp)
+                .offset(y = (-64).dp)
                 .graphicsLayer { alpha = if (dimmed) dimClockBrightness else 1f }
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -583,6 +608,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 text = formatRecordClock(clockSeconds(session, mode, timerSec)),
                 caption = session?.phaseLabel
                     ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null,
+                modifier = Modifier.uprightCounterRotation(uprightRotation),
                 style = clockStyle,
             )
             // The switch folds the pill away into the red dot instead of blinking
@@ -616,6 +642,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                             pillBottomPx = p.y + it.size.height - rootTopPx
                         }
                         .graphicsLayer {
+                            rotationZ = uprightRotation.value
                             scaleX = pillScale
                             scaleY = pillScale
                             alpha = pillAlpha
@@ -638,6 +665,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     title = "Camera off",
                     subtitle = "Tap to allow filming",
                     modifier = Modifier
+                        .uprightCounterRotation(uprightRotation)
                         .clip(RoundedCornerShape(18.dp))
                         .clickable(role = Role.Button, onClick = ::requestCamera),
                 )
@@ -657,12 +685,13 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 icon = Icons.Rounded.AppBlocking,
                 title = "Apps blocked",
                 subtitle = if (silenced) "notifications off" else "leaving pauses the clock",
+                modifier = Modifier.uprightCounterRotation(uprightRotation),
             )
         }
 
-        // bottom: dim toast, zoom stops, controls. The five controls keep the
-        // same anchored row in every orientation, so nothing jumps when the
-        // device turns; a wide frame simply gets more room around the row.
+        // bottom: dim toast, zoom stops, controls. The row keeps its
+        // device-fixed position; each glyph/label turns upright on the physical
+        // screen instead of the row moving across the frame.
         val front by CameraRecorder.front.collectAsStateWithLifecycle()
         val lensLabel = stringResource(if (front) R.string.record_flip_front else R.string.record_flip_back)
 
@@ -685,6 +714,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 contentDescription = "Session library",
                 onClick = { nav.navigate(Routes.PROFILE) { launchSingleTop = true } },
                 enabled = !locked,
+                uprightRotation = uprightRotation,
             )
         }
         val clockControl: @Composable () -> Unit = {
@@ -697,6 +727,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     contentDescription = "Pause the clock",
                     onClick = { SessionManager.pause() },
                     enabled = running && !locked,
+                    uprightRotation = uprightRotation,
                 )
             } else {
                 OverlayIcon(
@@ -704,6 +735,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     contentDescription = "Clock mode",
                     onClick = { showModeSheet = true },
                     enabled = !locked,
+                    uprightRotation = uprightRotation,
                 )
             }
         }
@@ -713,6 +745,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 contentDescription = "Switch camera, ${lensLabel.lowercase()} camera",
                 onClick = { CameraRecorder.flipLens() },
                 enabled = showCamera && !locked,
+                uprightRotation = uprightRotation,
             )
         }
         val cameraControl: @Composable () -> Unit = {
@@ -724,6 +757,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     onClick = { toggleCamera() },
                     enabled = !locked,
                     tint = if (cameraOn) LatentColors.Accent else LatentColors.Paper,
+                    uprightRotation = uprightRotation,
                 )
             }
         }
@@ -740,7 +774,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 DimToast(
                     secondsLeft = dimCountdown ?: 1,
                     icon = Icons.Rounded.Bedtime,
-                    modifier = Modifier.padding(bottom = 14.dp),
+                    modifier = Modifier
+                        .padding(bottom = 14.dp)
+                        .uprightCounterRotation(uprightRotation),
                 )
             }
             AnimatedVisibility(
@@ -748,7 +784,11 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 enter = fadeIn(),
                 exit = fadeOut(),
             ) {
-                CameraOffPill(modifier = Modifier.padding(bottom = 14.dp))
+                CameraOffPill(
+                    modifier = Modifier
+                        .padding(bottom = 14.dp)
+                        .uprightCounterRotation(uprightRotation),
+                )
             }
             if (showCamera) {
                 ZoomPill(
@@ -756,7 +796,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     minRatio = zoom.minRatio,
                     maxRatio = zoom.maxRatio,
                     onPick = { CameraRecorder.setZoom(it) },
-                    modifier = Modifier.padding(bottom = 12.dp),
+                    modifier = Modifier
+                        .padding(bottom = 12.dp)
+                        .uprightCounterRotation(uprightRotation),
                 )
             }
             Row(
@@ -778,6 +820,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     recording = recording,
                     enabled = !saving && !locked,
                     onClick = finishOrStart,
+                    modifier = Modifier.uprightCounterRotation(uprightRotation),
                 )
                 // Right pair: lens flip first, then the camera toggle.
                 Row(
@@ -803,6 +846,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 LockedInPopout(
                     users = liveNow.users,
                     fetchedAt = liveFetchedAt,
+                    modifier = Modifier.uprightCounterRotation(uprightRotation),
                     onSettings = {
                         showLiveList = false
                         nav.navigate(Routes.SETTINGS)
@@ -837,12 +881,38 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 .align(Alignment.CenterEnd)
                 .padding(end = 16.dp),
         ) {
-            StatusChip(icon = Icons.Rounded.Bedtime, title = "Screen off", subtitle = "battery saved")
+            StatusChip(
+                icon = Icons.Rounded.Bedtime,
+                title = "Screen off",
+                subtitle = "battery saved",
+                modifier = Modifier.uprightCounterRotation(uprightRotation),
+            )
+        }
+
+        // Stopped session inside its 15-minute resume window: countdown with
+        // Resume / Save. Sits over the paused card (the stop itself pauses the
+        // clock) and never lets the clock or a camera tap leak through.
+        val resumeWin by RecordController.resumeWindow.collectAsStateWithLifecycle()
+        if (resumeWin.active) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(LatentColors.Ink.copy(alpha = 0.55f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {},
+                contentAlignment = Alignment.Center,
+            ) {
+                ResumeWindowPanel(
+                    modifier = Modifier.uprightCounterRotation(uprightRotation),
+                )
+            }
         }
 
         // paused: the clock stopped because you left, or you paused it
         val s = session
-        if (s != null && !s.running && s.pauseReason != null && !s.done && !saving) {
+        if (s != null && !s.running && s.pauseReason != null && !s.done && !saving && !resumeWin.active) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -860,7 +930,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     leftAtSec = if (s.pauseReason == PauseReason.LEFT_APP) s.pausedAtSec else null,
                     onResume = { RecordController.resume(context) },
                     onFinish = { RecordController.finish(context) },
-                    modifier = Modifier.padding(24.dp),
+                    modifier = Modifier
+                        .padding(24.dp)
+                        .uprightCounterRotation(uprightRotation),
                 )
             }
         }
@@ -872,7 +944,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     .background(LatentColors.Ink.copy(alpha = 0.8f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    modifier = Modifier.uprightCounterRotation(uprightRotation),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     CircularProgressIndicator(color = LatentColors.Accent, strokeWidth = 2.dp)
                     Spacer(Modifier.height(14.dp))
                     Text("Saving your session", style = LatentTypography.serif.copy(fontSize = 22.sp))

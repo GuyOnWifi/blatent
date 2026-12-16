@@ -1,6 +1,8 @@
 package com.blatant.latent.feature.record
 
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
@@ -9,6 +11,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -57,6 +61,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
@@ -81,6 +86,41 @@ import kotlin.math.sin
 
 /** Soft drop shadow so warm-white type stays legible over any camera scene. */
 internal val ScrimShadow = Shadow(Color.Black.copy(alpha = 0.45f), Offset(0f, 2f), blurRadius = 14f)
+
+/**
+ * Counter-rotation for glyphs and labels while Record stays locked to portrait:
+ * the layout keeps its device-fixed position, the drawn content turns upright
+ * on the physical screen. Reading the state inside graphicsLayer keeps the
+ * 250 ms turn off the composition path.
+ */
+internal fun Modifier.uprightCounterRotation(rotation: State<Float>): Modifier =
+    graphicsLayer { rotationZ = rotation.value }
+
+private fun shortestAngleDelta(from: Float, to: Float): Float {
+    var delta = (to - from) % 360f
+    if (delta > 180f) delta -= 360f
+    if (delta < -180f) delta += 360f
+    return delta
+}
+
+/**
+ * Walks a snapped physical orientation (0/90/180/270, clockwise from natural,
+ * as reported by OrientationEventListener) into a smooth counter-rotation.
+ * Each turn is ~250 ms and always takes the short way around the circle.
+ */
+@Composable
+internal fun rememberUprightRotation(orientationDegrees: Int, durationMs: Int = 250): State<Float> {
+    val target = -orientationDegrees.toFloat()
+    var goal by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(target) {
+        goal += shortestAngleDelta(goal, target)
+    }
+    return animateFloatAsState(
+        targetValue = goal,
+        animationSpec = tween(durationMs, easing = FastOutSlowInEasing),
+        label = "uprightRotation",
+    )
+}
 
 /** The four clock faces offered by the Session clock sheet. */
 internal enum class ClockStyle(val id: String, val label: String) {
@@ -199,6 +239,7 @@ internal fun OverlayIcon(
     size: Int = 24,
     tint: Color = LatentColors.Paper,
     sparkle: Boolean = false,
+    uprightRotation: State<Float>? = null,
 ) {
     Box(
         modifier
@@ -208,7 +249,15 @@ internal fun OverlayIcon(
         contentAlignment = Alignment.Center,
     ) {
         val iconTint = tint.copy(alpha = if (enabled) 1f else 0.35f)
-        Box(Modifier.size(size.dp)) {
+        Box(
+            Modifier
+                .size(size.dp)
+                .then(
+                    if (uprightRotation != null) {
+                        Modifier.uprightCounterRotation(uprightRotation)
+                    } else Modifier
+                )
+        ) {
             Icon(
                 icon,
                 contentDescription = contentDescription,
@@ -294,27 +343,19 @@ internal fun LockedInPill(
     }
 }
 
-/** The top-right record indicator: a thin ring with the red dot inside. */
+/**
+ * The top-right Locked In switch: a ring that shows whether the pill is on
+ * screen, not whether a session is recording. Pill showing = butter ring with
+ * a red centre; pill hidden = a plain warm-white ring.
+ */
 @Composable
 internal fun RecordStatusDot(
-    recording: Boolean,
+    pillVisible: Boolean,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    clickLabel: String = "Showing friends locked in",
+    clickLabel: String = "Toggle friends locked in",
+    uprightRotation: State<Float>? = null,
 ) {
-    // While recording the centre stays solidly red and a soft halo breathes
-    // around it. Pulsing the centre's alpha (the old behaviour) let it fade to
-    // almost paper, which read as "not recording" in a screenshot.
-    val halo = if (recording) {
-        val pulse = rememberInfiniteTransition(label = "recordDot")
-        val scale by pulse.animateFloat(
-            initialValue = 0.72f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-            label = "dotHalo",
-        )
-        scale
-    } else 1f
     Box(
         modifier
             .size(48.dp)
@@ -327,34 +368,35 @@ internal fun RecordStatusDot(
                 } else Modifier
             )
             .semantics {
-                contentDescription = when {
-                    recording && onClick != null -> "Recording, $clickLabel"
-                    recording -> "Recording"
-                    onClick != null -> clickLabel
-                    else -> "Not recording"
+                contentDescription = if (pillVisible) {
+                    "Locked In pill shown. $clickLabel"
+                } else {
+                    "Locked In pill hidden. $clickLabel"
                 }
             },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(28.dp)) {
+        Canvas(
+            Modifier
+                .size(28.dp)
+                .then(
+                    if (uprightRotation != null) {
+                        Modifier.uprightCounterRotation(uprightRotation)
+                    } else Modifier
+                )
+        ) {
             val radius = size.minDimension / 2f
-            // The iPhone draws a paper ring with a paper disc: a target, not a
-            // red light. It only turns red while a session is actually running.
             drawCircle(
-                color = LatentColors.Paper.copy(alpha = 0.92f),
+                color = if (pillVisible) LatentColors.Accent else LatentColors.Paper,
                 radius = radius - 1.dp.toPx(),
                 style = Stroke(width = 2.dp.toPx()),
             )
-            if (recording) {
+            if (pillVisible) {
                 drawCircle(
-                    color = LatentColors.Recording.copy(alpha = 0.22f * halo),
-                    radius = radius * 0.88f,
+                    color = LatentColors.Recording,
+                    radius = radius * 0.5f,
                 )
             }
-            drawCircle(
-                color = if (recording) LatentColors.Recording else LatentColors.Paper,
-                radius = radius * 0.5f,
-            )
         }
     }
 }

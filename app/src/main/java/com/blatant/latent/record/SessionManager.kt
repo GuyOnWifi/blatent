@@ -112,9 +112,27 @@ object SessionManager {
      */
     fun restoreLeftover(): Boolean {
         if (_state.value != null) return false
-        val restored = LiveSessionStore.load(appContext, nowSec()) ?: return false
+        val ctx = appContext
+        val restored = LiveSessionStore.load(ctx, nowSec())
+        if (restored == null) {
+            if (ctx != null) RecordController.onAppStarted(ctx)
+            return false
+        }
         _state.value = restored
+        if (ctx != null) RecordController.onAppStarted(ctx)
         return true
+    }
+
+    /**
+     * Used by the resume-window restore/worker path to reload the clock from
+     * disk without re-entering [restoreLeftover] and its startup hook.
+     */
+    internal fun restoreFromDiskIfNeeded(): ActiveSession? {
+        _state.value?.let { return it }
+        val ctx = appContext ?: return null
+        val restored = LiveSessionStore.load(ctx, nowSec()) ?: return null
+        _state.value = restored
+        return restored
     }
 
     private fun nowSec() = System.currentTimeMillis() / 1000

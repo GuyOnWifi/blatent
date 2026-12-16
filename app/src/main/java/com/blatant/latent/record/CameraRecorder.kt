@@ -21,6 +21,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.SystemClock
+import android.view.Surface
 import android.util.Log
 import android.util.Size
 import androidx.camera.camera2.interop.applyCamera2InteropAsync
@@ -95,6 +96,13 @@ object CameraRecorder {
     /** Face metering only needs to follow at a few Hz; avoid reconfiguring the stream every frame. */
     private const val FACE_METERING_INTERVAL_MS = 1_200L
 
+    /**
+     * Temporal averaging: up to this many YUV frames from each save window are
+     * averaged into one timelapse frame. sqrt(N) less sensor/ISO noise, cheap
+     * enough to stay on the analysis thread.
+     */
+    private const val MAX_AVERAGE_FRAMES = 12
+
     private lateinit var appContext: Context
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "latent-timelapse") }
@@ -160,6 +168,8 @@ object CameraRecorder {
                 )
                 .build()
         )
+        // Preview stabilization crops the 1.0x frame and softens detail; keep the native view.
+        .setPreviewStabilizationEnabled(false)
         .build()
 
     // YUV straight through, like native's AVCaptureVideoDataOutput: the
@@ -202,6 +212,18 @@ object CameraRecorder {
     private var yuvScratch: ByteArray? = null
     @Volatile private var intervalMs = BASE_INTERVAL_MS
     @Volatile private var mirrorFrames = true
+
+    /** Device display rotation in degrees (0/90/180/270) supplied by the UI. */
+    @Volatile private var deviceRotationDegrees = 0
+    /** Orientation locked for the current session's encoder segments. */
+    private var sessionLandscape = false
+    private var orientationTrackedSession: String? = null
+
+    // Temporal averaging accumulator (touched only on [executor]).
+    private var avgSum: IntArray? = null
+    private var avgCount = 0
+    private var avgWidth = 0
+    private var avgHeight = 0
 
     private var initialized = false
 
@@ -284,25 +306,60 @@ object CameraRecorder {
     /** Re-checks camera permission after the system dialog. Main thread. */
     fun onPermissionChanged() = refresh()
 
+    /**
+     * Device rotation in degrees (clockwise display rotation: 0/90/180/270).
+     * Applies it to the preview/analysis targetRotation so the saved timelapse
+     * is upright when the phone is held in landscape, and locks the encoder's
+     * landscape/portrait dimensions for the next segment. Safe from any thread.
+     */
+    fun setDeviceRotation(degrees: Int) {
+        val norm = (((degrees % 360) + 360) % 360 + 45) / 90 * 90 % 360
+        deviceRotationDegrees = norm
+        val surfaceRotation = when (norm) {
+            90 -> Surface.ROTATION_90
+            180 -> Surface.ROTATION_180
+            270 -> Surface.ROTATION_270
+            else -> Surface.ROTATION_0
+        }
+        main.launch {
+            runCatching { preview.setTargetRotation(surfaceRotation) }
+                .onFailure { Log.w(TAG, "preview rotation failed", it) }
+            runCatching { analysis.setTargetRotation(surfaceRotation) }
+                .onFailure { Log.w(TAG, "analysis rotation failed", it) }
+        }
+    }
+
     /** Opens a fresh timelapse file for [sessionId]. Frames flow while the session runs. */
     fun beginSession(sessionId: String, resetZoom: Boolean = true) {
         val file = sessionFile(sessionId, "mp4")
         executor.execute {
             encoder?.abandon()
+            if (orientationTrackedSession != sessionId) {
+                orientationTrackedSession = sessionId
+                sessionLandscape = deviceRotationDegrees == 90 || deviceRotationDegrees == 270
+            }
             if (trackedSessionId != sessionId) {
                 trackedSessionId = sessionId
                 completedSegments.clear()
                 partSeq = 2
+                // A resume after process death has no in-memory segment list:
+                // whatever the previous process already wrote to the final path
+                // is the first segment, and new frames go into a part that gets
+                // merged on endSession instead of overwriting the old clip.
+                if (file.exists() && file.length() > 0) completedSegments.add(file)
             }
             // After a camera-off pause the first segment already owns the final
             // path, so the next stretch records into its own part and gets merged
             // when the session ends.
             val target = if (completedSegments.isEmpty()) file
             else sessionFile(sessionId, "part${partSeq++}.mp4")
-            encoder = TimelapseEncoder(target)
+            val w = if (sessionLandscape) 1280 else 720
+            val h = if (sessionLandscape) 720 else 1280
+            encoder = TimelapseEncoder(target, width = w, height = h)
             encoderFile = target
             encoderSessionId = sessionId
             lastFrameAtMs = 0L // first frame right away, so even short sessions get a picture
+            resetAverage()
             clearLastFrame()
         }
         main.launch {
@@ -316,20 +373,35 @@ object CameraRecorder {
      * the encoder, while the clock keeps running in [SessionManager].
      */
     fun pauseSession(sessionId: String) {
-        executor.execute {
-            if (encoderSessionId != sessionId) return@execute
-            val enc = encoder ?: return@execute
-            val file = encoderFile ?: sessionFile(sessionId, "mp4")
-            encoder = null
-            encoderFile = null
-            val hasVideo = enc.finish()
-            if (hasVideo) {
-                completedSegments.add(file)
-            } else if (file != sessionFile(sessionId, "mp4")) {
-                file.delete()
-            }
-        }
+        executor.execute { closeCurrentSegment(sessionId) }
         main.launch { refresh() }
+    }
+
+    /**
+     * Suspending variant used when opening the resume window: closes the current
+     * segment, flushes the averaged tail, and hands back the clip on disk (if
+     * any) so the window can persist the unfinished clip info.
+     */
+    suspend fun pauseSessionAndClip(sessionId: String): String? = withContext(encoderDispatcher) {
+        closeCurrentSegment(sessionId)
+        clipFor(sessionId)?.absolutePath
+    }.also { main.launch { refresh() } }
+
+    /** Runs on the encoder thread. Closes the current segment without discarding it. */
+    private fun closeCurrentSegment(sessionId: String) {
+        if (encoderSessionId != sessionId) return
+        val enc = encoder ?: return
+        val file = encoderFile ?: sessionFile(sessionId, "mp4")
+        flushAverageToEncoder(enc, enc.width, enc.height)
+        resetAverage()
+        encoder = null
+        encoderFile = null
+        val hasVideo = enc.finish()
+        if (hasVideo) {
+            completedSegments.add(file)
+        } else if (file != sessionFile(sessionId, "mp4")) {
+            file.delete()
+        }
     }
 
     /**
@@ -341,6 +413,8 @@ object CameraRecorder {
         if (encoderSessionId == sessionId || trackedSessionId == sessionId) {
             encoder?.let { enc ->
                 val file = encoderFile ?: final
+                flushAverageToEncoder(enc, enc.width, enc.height)
+                resetAverage()
                 encoder = null
                 encoderFile = null
                 if (enc.finish()) completedSegments.add(file)
@@ -350,6 +424,7 @@ object CameraRecorder {
             encoderSessionId = null
             trackedSessionId = null
         }
+        resetAverage()
         val parts = completedSegments.toList()
         completedSegments.clear()
         partSeq = 2
@@ -400,6 +475,7 @@ object CameraRecorder {
             trackedSessionId = null
             partSeq = 2
             encoderSessionId = null
+            resetAverage()
             clearLastFrame()
         }
         main.launch { refresh() }
@@ -588,7 +664,11 @@ object CameraRecorder {
     @Suppress("DEPRECATION")
     private fun applyCameraTuning(target: Camera, front: Boolean) {
         val info = target.cameraInfo
-        val lowLightSupported = runCatching { info.isLowLightBoostSupported() }.getOrDefault(false)
+        val lowLightSupported = runCatching {
+            val pm = appContext.packageManager
+            val hasCameraFeature = pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+            hasCameraFeature && info.isLowLightBoostSupported()
+        }.getOrDefault(false)
         if (lowLightSupported) {
             runCatching {
                 val boost = target.cameraControl.enableLowLightBoostAsync(true)
@@ -647,7 +727,11 @@ object CameraRecorder {
 
         val fpsRange = runCatching {
             val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
-            ranges.firstOrNull { it.lower == 15 && it.upper == 30 }
+            // Prefer a fixed 15 fps ceiling so AE can stretch exposure time in
+            // dim light instead of raising ISO/digital gain to hit 30 fps. Fall
+            // back to the old 15-30 range when [15,15] isn't advertised.
+            ranges.firstOrNull { it.lower == 15 && it.upper == 15 }
+                ?: ranges.firstOrNull { it.lower == 15 && it.upper == 30 }
                 ?: ranges.filter { it.upper <= 30 && it.lower <= 15 }
                     .maxByOrNull { it.upper * 100 + it.lower }
         }.getOrNull()
@@ -705,6 +789,30 @@ object CameraRecorder {
                 if (supports(ch, CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)) {
                     setCaptureRequestOption(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
                 }
+                // Video stabilization crops the 1.0x view and rescales frames,
+                // costing sharpness; both front and back lenses keep it off.
+                if (supports(
+                        ch,
+                        CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                    )
+                ) {
+                    setCaptureRequestOption(
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                    )
+                }
+                if (supports(
+                        ch,
+                        CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+                    )
+                ) {
+                    setCaptureRequestOption(
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+                    )
+                }
                 // AE target range 15-30 fps (when the lens supports it) lets exposures run
                 // longer in dim light instead of pinning the sensor at 30 fps.
                 fpsRange?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
@@ -713,6 +821,22 @@ object CameraRecorder {
                     afMode?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, it) }
                     if (supports(ch, CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES, CaptureRequest.CONTROL_AWB_MODE_AUTO)) {
                         setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+                    }
+                    // Low Light Boost via Camera2Interop: only when the lens advertises
+                    // support and the AE mode exists in its available modes. runCatching
+                    // around the interop call keeps unsupported HALs from crashing.
+                    if (lowLightSupported && supports(
+                            ch,
+                            CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES,
+                            CaptureRequest.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY,
+                        )
+                    ) {
+                        runCatching {
+                            setCaptureRequestOption(
+                                CaptureRequest.CONTROL_AE_MODE,
+                                CaptureRequest.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY,
+                            )
+                        }.onFailure { Log.w(TAG, "low light boost option failed", it) }
                     }
                     // When Low Light Boost is available, let CameraX drive the AE mode:
                     // enabling boost switches it to ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY.
@@ -825,39 +949,130 @@ object CameraRecorder {
         }.onFailure { Log.w(TAG, "face metering update failed", it) }
     }
 
-    /** Runs on [executor]. Keeps one frame every [intervalMs] and drops the rest. */
+    /**
+     * Runs on [executor]. The analysis stream delivers 15-30 YUV frames per
+     * second while the timelapse wants one every [intervalMs]. Instead of
+     * throwing frames away, up to [MAX_AVERAGE_FRAMES] frames from each save
+     * window are buffered and averaged into one timelapse frame: simple
+     * per-pixel mean in NV21 (Y, then VU), which cuts sensor/ISO noise by
+     * roughly sqrt(N) without touching exposure or colour. The very first
+     * frame of a session is still saved immediately so short sessions get a
+     * picture. Sizes are checked defensively; a mismatch just resets the
+     * accumulator.
+     */
     private fun onFrame(proxy: ImageProxy) {
         val enc = encoder
-        val now = SystemClock.elapsedRealtime()
-        if (enc == null || (lastFrameAtMs != 0L && now - lastFrameAtMs < intervalMs)) {
+        if (enc == null) {
             proxy.close()
             return
         }
-        lastFrameAtMs = now
+        val now = SystemClock.elapsedRealtime()
         val w = enc.width
         val h = enc.height
         val size = w * h * 3 / 2
+        val firstWindow = lastFrameAtMs == 0L
+        val boundary = !firstWindow && now - lastFrameAtMs >= intervalMs
+        if (boundary) {
+            val hadAverage = avgCount > 0
+            if (hadAverage) flushAverageToEncoder(enc, w, h)
+            resetAverage()
+            lastFrameAtMs = now
+            if (!hadAverage) {
+                // Sparse stream: save this frame directly, like the old path.
+                val frame = readTransformedFrame(proxy, w, h, size) ?: return
+                emitFrame(enc, frame, w, h)
+                return
+            }
+        }
+        if (firstWindow) {
+            lastFrameAtMs = now
+            val frame = readTransformedFrame(proxy, w, h, size) ?: return
+            emitFrame(enc, frame, w, h)
+            return
+        }
+        if (avgCount >= MAX_AVERAGE_FRAMES) {
+            proxy.close()
+            return
+        }
+        val frame = readTransformedFrame(proxy, w, h, size) ?: return
+        accumulateAverage(frame, size, w, h)
+    }
+
+    /** Rotates/mirrors [proxy] into a scratch NV21 buffer and always closes it. */
+    private fun readTransformedFrame(
+        proxy: ImageProxy,
+        w: Int,
+        h: Int,
+        size: Int,
+    ): ByteArray? {
         val scratch = yuvScratch?.takeIf { it.size == size }
             ?: ByteArray(size).also { yuvScratch = it }
-        val ok = try {
+        return try {
             if (proxy.format != ImageFormat.YUV_420_888) {
                 Log.w(TAG, "unexpected analysis format ${proxy.format}")
-                false
+                null
+            } else if (proxy.width <= 0 || proxy.height <= 0) {
+                null
             } else {
                 transformYuv(proxy, proxy.imageInfo.rotationDegrees, mirrorFrames, w, h, scratch)
-                true
+                scratch
             }
         } catch (t: Throwable) {
             Log.w(TAG, "frame grab failed", t)
-            false
+            null
         } finally {
-            proxy.close()
+            runCatching { proxy.close() }
         }
-        if (!ok) return
-        runCatching { enc.addFrame(scratch) }.onFailure { Log.w(TAG, "encode failed", it) }
-        lastFrameYuv = scratch.copyOf()
+    }
+
+    private fun emitFrame(enc: TimelapseEncoder, frame: ByteArray, w: Int, h: Int) {
+        runCatching { enc.addFrame(frame) }.onFailure { Log.w(TAG, "encode failed", it) }
+        lastFrameYuv = frame.copyOf()
         lastFrameWidth = w
         lastFrameHeight = h
+    }
+
+    private fun accumulateAverage(frame: ByteArray, size: Int, w: Int, h: Int) {
+        if (avgCount >= MAX_AVERAGE_FRAMES) return
+        var sum = avgSum
+        if (sum == null || sum.size != size || (avgCount > 0 && (avgWidth != w || avgHeight != h))) {
+            sum = IntArray(size)
+            avgSum = sum
+            avgCount = 0
+        }
+        if (avgCount == 0) {
+            sum.fill(0)
+            avgWidth = w
+            avgHeight = h
+        }
+        for (i in 0 until size) {
+            sum[i] += frame[i].toInt() and 0xFF
+        }
+        avgCount++
+    }
+
+    /** Averages the buffered window and feeds it to [enc]. Caller resets after. */
+    private fun flushAverageToEncoder(enc: TimelapseEncoder, w: Int, h: Int) {
+        val count = avgCount
+        val sum = avgSum
+        if (count <= 0 || sum == null || avgWidth != w || avgHeight != h) return
+        val size = w * h * 3 / 2
+        if (sum.size < size) return
+        val out = yuvScratch?.takeIf { it.size == size }
+            ?: ByteArray(size).also { yuvScratch = it }
+        for (i in 0 until size) {
+            out[i] = ((sum[i] + count / 2) / count).toByte()
+        }
+        emitFrame(enc, out, w, h)
+        avgCount = 0
+        avgWidth = 0
+        avgHeight = 0
+    }
+
+    private fun resetAverage() {
+        avgCount = 0
+        avgWidth = 0
+        avgHeight = 0
     }
 
     /**

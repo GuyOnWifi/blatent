@@ -6,22 +6,27 @@ import android.content.Intent
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.blatant.latent.data.Prefs
+import com.blatant.latent.data.Session
 import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.local.AppDatabase
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * The one place a session begins and ends. Wraps [SessionManager] (the clock)
@@ -30,6 +35,11 @@ import kotlinx.coroutines.withContext
  *
  * The record screen, the notification's Finish button and the service's
  * auto-finish all come through here, so a session is saved exactly once.
+ *
+ * Stopping a running session opens a 15-minute [ResumeWindow] instead of
+ * saving immediately: the same session stays alive (paused) and can be resumed
+ * with its clock, clip and timelapse intact, or saved at any time / when the
+ * deadline passes.
  */
 object RecordController {
 
@@ -52,7 +62,12 @@ object RecordController {
     /** true while we hold Do Not Disturb on your behalf. */
     val notificationsSilenced: StateFlow<Boolean> = _notificationsSilenced.asStateFlow()
 
+    /** The 15-minute resume window state for the UI (countdown + actions). */
+    val resumeWindow: StateFlow<ResumeWindowState> = ResumeWindow.state
+
     private var priorInterruptionFilter: Int? = null
+    private var resumeTickerJob: Job? = null
+    private val finalizeMutex = Mutex()
 
     fun consumeFinished() {
         _finishedId.value = null
@@ -115,14 +130,23 @@ object RecordController {
         ContextCompat.startForegroundService(app, Intent(app, SessionService::class.java))
     }
 
-    /** Finishes and saves in the background; watch [finishedId] for the result. */
     /**
      * Resume after a pause — including after the process died and the session was
      * restored from disk, when neither the camera nor the ticker is running yet.
+     * If the session is sitting in its 15-minute resume window this also closes
+     * the window and continues the same session/clip.
      */
     fun resume(context: Context) {
         val app = context.applicationContext
         val s = SessionManager.state.value ?: return
+        val published = ResumeWindow.state.value
+        val stored = ResumeWindow.peekStored(app)
+        val inWindow = (published.active && published.sessionId == s.id) ||
+            stored?.sessionId == s.id
+        if (inWindow) {
+            resumeStoppedSessionInternal(app, s)
+            return
+        }
         SessionManager.resume()
         CameraRecorder.init(app)
         if (s.cameraOn && CameraRecorder.hasPermission(app)) {
@@ -131,9 +155,238 @@ object RecordController {
         ContextCompat.startForegroundService(app, Intent(app, SessionService::class.java))
     }
 
+    /**
+     * The record screen's stop/finish path. The first tap on a running session
+     * opens the 15-minute resume window (clock paused, camera segment closed but
+     * session + clip preserved) instead of saving straight away. A tap while
+     * already in the window is Save/Done and finishes immediately.
+     */
     fun finish(context: Context) {
         val app = context.applicationContext
-        scope.launch { finishAndSave(app) }
+        scope.launch {
+            val s = SessionManager.state.value ?: return@launch
+            val published = ResumeWindow.state.value
+            val stored = ResumeWindow.peekStored(app)
+            val alreadyStopped = (published.active && published.sessionId == s.id) ||
+                stored?.sessionId == s.id
+            if (s.done || alreadyStopped) {
+                finalizeResumeWindow(app)
+            } else {
+                openResumeWindow(app)
+            }
+        }
+    }
+
+    /**
+     * Resume the stopped session from the resume window: clears the countdown,
+     * cancels the auto-save, continues the SAME session (clock, accumulated
+     * duration, clip and timelapse all carry on) and restarts the foreground
+     * service/camera.
+     */
+    fun resumeStoppedSession(context: Context) {
+        val app = context.applicationContext
+        val s = SessionManager.state.value ?: run {
+            SessionManager.attach(app)
+            SessionManager.restoreFromDiskIfNeeded()
+        } ?: return
+        resumeStoppedSessionInternal(app, s)
+    }
+
+    private fun resumeStoppedSessionInternal(app: Context, s: ActiveSession) {
+        clearResumeWindow(app)
+        SessionManager.resume()
+        val resumed = SessionManager.state.value
+        if (resumed == null) return
+        if (!resumed.running) {
+            // e.g. a timer that was already done: nothing to resume, save it.
+            if (resumed.done) scope.launch { finalizeResumeWindow(app) }
+            return
+        }
+        CameraRecorder.init(app)
+        if (resumed.cameraOn && CameraRecorder.hasPermission(app)) {
+            CameraRecorder.beginSession(resumed.id, resetZoom = false)
+        }
+        silenceNotifications(app)
+        ContextCompat.startForegroundService(app, Intent(app, SessionService::class.java))
+    }
+
+    /** Save/Done from the resume window: finish and save right away. */
+    fun saveStoppedSession(context: Context) {
+        val app = context.applicationContext
+        scope.launch { finalizeResumeWindow(app) }
+    }
+
+    /** Suspending variant of [saveStoppedSession] returning the saved session id. */
+    suspend fun saveStoppedSessionNow(context: Context): String? =
+        finalizeResumeWindow(context.applicationContext)
+
+    /**
+     * Restores a persisted resume window when the Record screen appears (or on
+     * app start via SessionManager.restoreLeftover): future deadline -> live
+     * countdown + auto-save re-armed; past deadline -> finish/save as a draft.
+     */
+    fun restorePendingResumeWindow(context: Context) {
+        val app = context.applicationContext
+        scope.launch { restorePendingResumeWindowNow(app) }
+    }
+
+    internal fun onAppStarted(context: Context) = restorePendingResumeWindow(context)
+
+    private suspend fun restorePendingResumeWindowNow(app: Context): ResumeWindowState? =
+        finalizeMutex.withLock {
+            val stored = ResumeWindow.restore(app) ?: return@withLock null
+            val id = stored.sessionId ?: run {
+                clearResumeWindow(app)
+                return@withLock null
+            }
+            val now = System.currentTimeMillis()
+            if (stored.deadlineMs > now) {
+                if (SessionManager.state.value == null) {
+                    SessionManager.attach(app)
+                    SessionManager.restoreFromDiskIfNeeded()
+                }
+                val cur = SessionManager.state.value
+                if (cur == null || cur.id != id) {
+                    // The live clock is missing/different: keep the work as a draft.
+                    saveDraftFromStore(app, stored)
+                    clearResumeWindow(app)
+                    return@withLock null
+                }
+                if (cur.running) SessionManager.pause()
+                startResumeTicker(app)
+                ResumeWindow.scheduleAutoSave(app, stored.deadlineMs)
+                stored.copy(
+                    active = true,
+                    remainingSec = (stored.deadlineMs - now + 999L) / 1000L,
+                )
+            } else {
+                // Deadline passed while the process was dead/backgrounded: save a draft.
+                if (SessionManager.state.value == null) {
+                    SessionManager.attach(app)
+                    SessionManager.restoreFromDiskIfNeeded()
+                }
+                finalizeResumeWindowLocked(app)
+                null
+            }
+        }
+
+    /** Opens the resume window: pause the clock, stop capture, keep the clip. */
+    private suspend fun openResumeWindow(app: Context) {
+        val s = SessionManager.state.value ?: return
+        if (s.done) {
+            finishAndSave(app)
+            return
+        }
+        val published = ResumeWindow.state.value
+        if (published.active && published.sessionId == s.id) {
+            finalizeResumeWindow(app)
+            return
+        }
+        SessionManager.pause()
+        val paused = SessionManager.state.value ?: s
+        CameraRecorder.init(app)
+        val clip = if (paused.cameraOn) {
+            CameraRecorder.pauseSessionAndClip(paused.id)
+        } else {
+            CameraRecorder.clipFor(paused.id)?.absolutePath
+        }
+        val resolvedClip = clip ?: CameraRecorder.clipFor(paused.id)?.absolutePath
+        ResumeWindow.open(app, paused, resolvedClip)
+        startResumeTicker(app)
+    }
+
+    /**
+     * Deadline-driven countdown ticker. Reads the wall-clock deadline each tick
+     * and auto-saves when it passes; WorkManager is the process-death backup.
+     */
+    private fun startResumeTicker(app: Context) {
+        resumeTickerJob?.cancel()
+        resumeTickerJob = scope.launch {
+            while (isActive) {
+                val st = ResumeWindow.state.value
+                if (!st.active || st.sessionId == null) break
+                val now = System.currentTimeMillis()
+                val left = st.deadlineMs - now
+                ResumeWindow.updateRemaining(now)
+                if (left <= 0L) {
+                    finalizeResumeWindow(app)
+                    break
+                }
+                delay(minOf(left, 1000L).coerceAtLeast(50L))
+            }
+        }
+    }
+
+    internal suspend fun finalizeResumeWindow(context: Context): String? =
+        finalizeMutex.withLock { finalizeResumeWindowLocked(context.applicationContext) }
+
+    private suspend fun finalizeResumeWindowLocked(app: Context): String? {
+        val published = ResumeWindow.state.value
+        val stored = ResumeWindow.peekStored(app)
+        val pendingId = stored?.sessionId ?: published.sessionId?.takeIf { published.active }
+        if (pendingId == null) return finishAndSave(app)
+        if (SessionManager.state.value == null) {
+            SessionManager.attach(app)
+            SessionManager.restoreFromDiskIfNeeded()
+        }
+        val current = SessionManager.state.value
+        if (current == null || current.id != pendingId) {
+            // The live clock is gone (or belongs to another session). Persist a
+            // draft from the stored window metadata so the work isn't lost.
+            val meta = stored ?: published
+            val saved = saveDraftFromStore(app, meta)
+            clearResumeWindow(app)
+            return saved
+        }
+        return finishAndSave(app)
+    }
+
+    /** Last-resort save when only the persisted resume-window metadata remains. */
+    private suspend fun saveDraftFromStore(app: Context, meta: ResumeWindowState): String? {
+        val id = meta.sessionId ?: return null
+        CameraRecorder.init(app)
+        val clip = runCatching { CameraRecorder.clipFor(id)?.absolutePath }.getOrNull()
+            ?: meta.clipPath?.takeIf { File(it).exists() && File(it).length() > 0 }
+        val thumb = File(File(app.filesDir, "sessions"), "$id.jpg")
+            .takeIf { it.exists() && it.length() > 0 }?.absolutePath
+        if (meta.durationSec < 1 && clip == null) return null
+        return withContext(NonCancellable) {
+            _saving.value = true
+            try {
+                restoreNotifications(app)
+                val tag = runCatching { Prefs.tags.first().firstOrNull() }.getOrNull()
+                val privacy = runCatching { Prefs.defaultPrivacy.first() }.getOrNull()
+                val base = Session(
+                    id = id,
+                    startedAtSec = meta.startedAtSec,
+                    durationSec = meta.durationSec,
+                    videoLocalPath = clip,
+                    thumbnailLocalPath = thumb,
+                )
+                val full = base.copy(tag = tag, privacy = privacy ?: base.privacy)
+                val repo = SessionRepository(AppDatabase.instance)
+                withContext(Dispatchers.IO) { repo.save(full) }
+                _finishedId.value = full.id
+                scope.launch(Dispatchers.IO) {
+                    runCatching { repo.pushDirty() }.onFailure { Log.w(TAG, "cloud push failed", it) }
+                    runCatching {
+                        com.blatant.latent.data.remote.MediaUploads.upload(
+                            sessionId = full.id,
+                            videoPath = full.videoLocalPath,
+                            thumbPath = full.thumbnailLocalPath,
+                            durationSec = full.durationSec,
+                        )
+                    }.onFailure { Log.w(TAG, "media upload failed", it) }
+                }
+                full.id
+            } finally {
+                _saving.value = false
+            }
+        }
+    }
+
+    private fun clearResumeWindow(app: Context) {
+        runCatching { ResumeWindow.clear(app) }
     }
 
     /**
@@ -144,6 +397,7 @@ object RecordController {
     suspend fun finishAndSave(context: Context): String? = withContext(NonCancellable) {
         val app = context.applicationContext
         val session = SessionManager.finish() ?: return@withContext null
+        clearResumeWindow(app)
         _saving.value = true
         try {
             restoreNotifications(app)
@@ -157,7 +411,7 @@ object RecordController {
 
             // a tap-and-untap is not a session; nothing to edit, nothing to save
             if (session.durationSec < 1 && media.videoPath == null) {
-                media.thumbnailPath?.let { java.io.File(it).delete() }
+                media.thumbnailPath?.let { File(it).delete() }
                 return@withContext null
             }
 
@@ -195,6 +449,7 @@ object RecordController {
     fun discard(context: Context) {
         val app = context.applicationContext
         if (SessionManager.state.value == null) return
+        clearResumeWindow(app)
         SessionManager.cancel()
         CameraRecorder.abandonSession()
         restoreNotifications(app)

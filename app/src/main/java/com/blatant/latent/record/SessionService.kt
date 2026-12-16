@@ -83,7 +83,14 @@ class SessionService : Service() {
 
         when (intent?.action) {
             ACTION_PAUSE -> SessionManager.pause()
-            ACTION_RESUME -> if (SessionManager.state.value?.leftApp == false) SessionManager.resume()
+            ACTION_RESUME -> {
+                val rw = RecordController.resumeWindow.value
+                if (rw.active) {
+                    RecordController.resumeStoppedSession(this)
+                } else if (SessionManager.state.value?.leftApp == false) {
+                    SessionManager.resume()
+                }
+            }
             ACTION_FINISH -> finishSession()
         }
 
@@ -117,9 +124,12 @@ class SessionService : Service() {
             }
             if (next <= now) next = now + 1000
             val s = SessionManager.state.value ?: continue
+            val rw = RecordController.resumeWindow.value
             when {
                 // a timer that reached its goal finishes itself and opens the editor
                 s.done -> finishSession()
+                // the 15-minute resume window deadline passed: save it
+                rw.active && rw.sessionId == s.id && System.currentTimeMillis() >= rw.deadlineMs -> finishSession()
                 // "your session waits 15 minutes for you to come back"
                 s.leftApp && SessionManager.pausedForSec() >= LEFT_APP_GRACE_SEC -> finishSession()
             }
@@ -238,8 +248,10 @@ class SessionService : Service() {
             "REC ${formatClock(it.displaySec)} · $mode"
         } ?: "Latent"
 
+        val rw = RecordController.resumeWindow.value.takeIf { it.active && it.sessionId == s?.id }
         val text = when {
             s == null -> "Saving your session"
+            rw != null -> "Stopped. Resume or save within 15 minutes."
             s.leftApp -> "You left Latent. The clock waits 15 minutes for you."
             !s.running -> "Paused. The clock waits for you."
             else -> "Recording · ${formatClock(s.accumulatedSec)} worked"
@@ -267,7 +279,10 @@ class SessionService : Service() {
                     action(1, if (paused) ACTION_RESUME else ACTION_PAUSE),
                 )
         }
-        if (s != null) builder.addAction(0, "Finish", action(2, ACTION_FINISH))
+        if (s != null) {
+            val finishLabel = if (rw != null) "Save" else "Finish"
+            builder.addAction(0, finishLabel, action(2, ACTION_FINISH))
+        }
         return builder.build()
     }
 

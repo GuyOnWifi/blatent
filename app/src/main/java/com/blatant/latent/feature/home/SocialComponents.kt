@@ -157,11 +157,36 @@ fun rememberNowSecState(): State<Long> {
     val now = remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(1000)
+            // Wake on the wall-clock second boundary so every ticker on screen
+            // (Home rings, Live card, Record list, Profile) flips together.
+            val ms = System.currentTimeMillis()
+            delay(1000 - ms % 1000 + 5)
             now.longValue = System.currentTimeMillis() / 1000
         }
     }
     return now
+}
+
+/**
+ * The shared live timer: `now - startedAtSec`, re-read every second. Every live
+ * clock (Home ring, Live card, Record locked-in list, friend profile) is this one
+ * Text, so they can't disagree or drift.
+ */
+@Composable
+fun LiveTimerText(
+    startedAtSec: Long,
+    style: androidx.compose.ui.text.TextStyle,
+    modifier: Modifier = Modifier,
+    color: androidx.compose.ui.graphics.Color = LatentColors.Recording,
+    now: State<Long> = rememberNowSecState(),
+) {
+    Text(
+        liveClock(com.blatant.latent.data.liveElapsedSec(startedAtSec, now.value)),
+        style = style,
+        color = color,
+        maxLines = 1,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -169,8 +194,8 @@ fun rememberNowSec(): Long = rememberNowSecState().value
 
 /**
  * Red dot, "Live now", and a row of friends recording right this second. Each
- * clock keeps running on-device from the moment we fetched it, so it ticks
- * without hammering the server.
+ * clock is now minus the server's started_at, so it ticks on-device without
+ * hammering the server and never drifts from the other screens.
  */
 @Composable
 fun LiveNowCard(
@@ -182,7 +207,6 @@ fun LiveNowCard(
     onProfile: ((String) -> Unit)? = null,
     onUser: ((LiveNowUser) -> Unit)? = null,
 ) {
-    val fetchedAt = remember(users) { System.currentTimeMillis() / 1000 }
     // Deliberately not unwrapped here: reading `.value` in this scope would
     // recompose the whole card every second. The clock Text reads it instead.
     val now = rememberNowSecState()
@@ -238,7 +262,7 @@ fun LiveNowCard(
                         onProfile != null -> { { onProfile(u.handle) } }
                         else -> null
                     }
-                    LiveFriend(u, now = now, fetchedAt = fetchedAt, onClick = onClick)
+                    LiveFriend(u, now = now, onClick = onClick)
                 }
             }
         }
@@ -257,7 +281,7 @@ private fun studyingNow(users: List<LiveNowUser>): String {
 }
 
 @Composable
-private fun LiveFriend(user: LiveNowUser, now: State<Long>, fetchedAt: Long, onClick: (() -> Unit)? = null) {
+private fun LiveFriend(user: LiveNowUser, now: State<Long>, onClick: (() -> Unit)? = null) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -295,18 +319,8 @@ private fun LiveFriend(user: LiveNowUser, now: State<Long>, fetchedAt: Long, onC
         )
         // Narrowest possible reader of the ticker: a leaf Text recomposes each
         // second, not the avatar, handle or the rest of the card.
-        LiveClockText(user.elapsedSec, fetchedAt, now)
+        LiveTimerText(user.startedAtSec, style = LatentTypography.mono, now = now)
     }
-}
-
-@Composable
-private fun LiveClockText(baseElapsed: Long, fetchedAt: Long, now: State<Long>) {
-    val elapsed = (baseElapsed + (now.value - fetchedAt)).coerceAtLeast(0)
-    Text(
-        liveClock(elapsed),
-        style = LatentTypography.mono,
-        color = LatentColors.Recording,
-    )
 }
 
 /** "56:19" under an hour, "1:32:13" past it — matches the iPhone. */

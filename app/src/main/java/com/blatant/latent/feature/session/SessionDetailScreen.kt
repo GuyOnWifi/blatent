@@ -362,6 +362,8 @@ private fun DetailCard(
         // The card plays the clip on its first slide itself, so a carousel's photos
         // stay swipeable and the stamp keeps riding on top of the footage.
         autoPlay = playing && source != null,
+        // Single overflow lives in the History header, not duplicated on the card.
+        showMenu = false,
         posterOverlay = {
             // iOS floats the newest comments over the clip as speech bubbles, so the
             // video reads as something people are reacting to. We show the two most

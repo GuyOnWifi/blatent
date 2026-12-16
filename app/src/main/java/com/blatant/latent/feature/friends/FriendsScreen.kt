@@ -452,7 +452,7 @@ fun FriendsScreen(nav: NavHostController) {
                                 enabled = anyoneLeft && "nudge-many" !in busy,
                                 role = Role.Button,
                                 onClickLabel = "Nudge friends who haven't logged today",
-                            ) { nudgeMany() }
+                            ) { com.blatant.latent.feature.nudge.NudgeGate.guard { nudgeMany() } }
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
                         color = if (anyoneLeft) LatentColors.Accent else LatentColors.Text3,
@@ -472,9 +472,11 @@ fun FriendsScreen(nav: NavHostController) {
                         CheckedToday()
                     } else {
                         NudgeHand(enabled = true) {
-                            NudgeSheetPrompt.show(
-                                NudgeTarget(p.handle, p.displayName.ifBlank { p.handle }, p.avatarUrl)
-                            )
+                            com.blatant.latent.feature.nudge.NudgeGate.guard {
+                                NudgeSheetPrompt.show(
+                                    NudgeTarget(p.handle, p.displayName.ifBlank { p.handle }, p.avatarUrl)
+                                )
+                            }
                         }
                     }
                 }

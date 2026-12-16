@@ -85,6 +85,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -109,6 +110,7 @@ import com.blatant.latent.feature.activity.ActivityItem
 import com.blatant.latent.feature.activity.ActivityKind
 import com.blatant.latent.feature.activity.ActivityRepository
 import com.blatant.latent.feature.nudge.NudgeSheetPrompt
+import com.blatant.latent.feature.nudge.NudgeGate
 import com.blatant.latent.feature.nudge.NudgeTarget
 import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
@@ -325,6 +327,11 @@ fun HomeScreen(nav: NavHostController) {
                             expandedGroup = if (expandedGroup == key) null else key
                         },
                         onOpenFriend = { handle -> nav.navigate(Routes.friend(handle)) },
+                        // Native: tapping someone in the waving-hand row needs your
+                        // own 25 minutes today; past that, it opens them as before.
+                        onOpenNudgeable = { handle ->
+                            NudgeGate.guard { nav.navigate(Routes.friend(handle)) }
+                        },
                     )
                     Spacer(Modifier.height(10.dp))
                 }
@@ -680,8 +687,8 @@ private data class StoryRing(
     val handle: String,
     val displayName: String,
     val avatarUrl: String?,
-    /** Live only: how long they've been running, for the red timer under the name. */
-    val elapsedSec: Long? = null,
+    /** Live only: presence.started_at, for the red timer under the name. */
+    val startedAtSec: Long? = null,
 )
 
 private data class StoryGroup(val status: RingStatus, val people: List<StoryRing>)
@@ -709,7 +716,7 @@ private fun storyGroups(
         val h = u.handle.trim()
         if (h.isBlank()) continue
         if (seenLive.add(h.lowercase())) {
-            liveRings += StoryRing(h, u.displayName.ifBlank { h }, u.avatarUrl, u.elapsedSec)
+            liveRings += StoryRing(h, u.displayName.ifBlank { h }, u.avatarUrl, u.startedAtSec)
         }
     }
     // Done and nudged come from native list_nudge_statuses only; live people
@@ -745,6 +752,7 @@ private fun StoryRings(
     expanded: String?,
     onToggle: (String) -> Unit,
     onOpenFriend: (String) -> Unit,
+    onOpenNudgeable: (String) -> Unit = onOpenFriend,
 ) {
     val open = groups.firstOrNull { it.status.key == expanded }
     // The group being closed keeps its people on screen while the spring runs
@@ -774,7 +782,9 @@ private fun StoryRings(
     val shown = open ?: lastOpen?.takeIf { progress.isRunning || p > 0f }
     val density = LocalDensity.current
     val screenW = LocalConfiguration.current.screenWidthDp.dp
-    val d = screenW * 0.19f
+    // Native measurements (fraction of screen width): ring 17.9%, label up to
+    // 18.5%, centre-to-centre 21.5% in the opened row.
+    val d = screenW * 0.179f
     val stackOffset = d * 0.2f
     val third = screenW / 3
     val collapsedHeight = d + 26.dp
@@ -784,8 +794,8 @@ private fun StoryRings(
     val backTouch = 48.dp
     val backVisual = 44.dp
     val openStart = 12.dp
-    val openGap = 10.dp
-    val slotW = d + 12.dp
+    val slotW = screenW * 0.185f
+    val openGap = screenW * 0.215f - slotW
     val openedCount = (shown?.people?.size ?: 0).coerceAtLeast(1)
     val openedWidth = openStart + backTouch + 6.dp + slotW * openedCount + openGap * (openedCount - 1) + 18.dp
     val contentWidth = if (open != null || p > 0.001f) maxOf(screenW, openedWidth) else screenW
@@ -834,7 +844,7 @@ private fun StoryRings(
                     val endBaseSlot = openStart + backTouch + 6.dp
                     g.people.forEachIndexed { i, ring ->
                         val stackIdx = if (i < 3) i else 2
-                        val startSlotLeft = startLeft + stackOffset * stackIdx.toFloat() - 6.dp
+                        val startSlotLeft = startLeft + stackOffset * stackIdx.toFloat() - (slotW - d) / 2
                         val endSlotLeft = endBaseSlot + (slotW + openGap) * i.toFloat()
                         val x = startSlotLeft + (endSlotLeft - startSlotLeft) * p
                         Box(
@@ -846,10 +856,14 @@ private fun StoryRings(
                                 status = g.status,
                                 ring = ring,
                                 diameter = d,
+                                slotW = slotW,
                                 badgeAlpha = p,
                                 labelAlpha = p,
                                 onClick = {
-                                    if (p > 0.9f) onOpenFriend(ring.handle)
+                                    if (p > 0.9f) {
+                                        if (g.status == RingStatus.Nudged) onOpenNudgeable(ring.handle)
+                                        else onOpenFriend(ring.handle)
+                                    }
                                     else if (p < 0.05f) onToggle(g.status.key)
                                 },
                             )
@@ -995,22 +1009,11 @@ private fun PersonColumn(
     status: RingStatus,
     ring: StoryRing,
     diameter: Dp,
+    slotW: Dp,
     badgeAlpha: Float,
     labelAlpha: Float,
     onClick: () -> Unit,
 ) {
-    var liveSec by remember(ring.handle, ring.elapsedSec) {
-        mutableLongStateOf(ring.elapsedSec ?: 0L)
-    }
-    if (status == RingStatus.Live && ring.elapsedSec != null) {
-        LaunchedEffect(ring.handle, ring.elapsedSec) {
-            while (true) {
-                delay(1_000)
-                liveSec++
-            }
-        }
-    }
-    val slotW = diameter + 12.dp
     Column(
         Modifier
             .width(slotW)
@@ -1077,15 +1080,17 @@ private fun PersonColumn(
                     style = LatentTypography.sans.copy(fontSize = 13.sp),
                     color = LatentColors.Paper,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.width(slotW),
                 )
-                if (status == RingStatus.Live && ring.elapsedSec != null) {
+                val started = ring.startedAtSec
+                if (status == RingStatus.Live && started != null) {
                     Spacer(Modifier.height(2.dp))
-                    Text(
-                        formatClock(liveSec),
+                    LiveTimerText(
+                        started,
                         style = LatentTypography.mono.copy(fontSize = 12.sp),
-                        color = LatentColors.Recording,
-                        maxLines = 1,
                     )
                 }
             }

@@ -932,7 +932,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     // waits 15 minutes for you to come back", so a manual Pause
                     // shows the live countdown and auto-saves as a draft too.
                     leftAtSec = s.pausedAtSec,
-                    pausedBeforeSec = s.pausedTotalSec,
                     onResume = { RecordController.resume(context) },
                     onFinish = { RecordController.finish(context) },
                     modifier = Modifier

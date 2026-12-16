@@ -45,12 +45,6 @@ data class ActiveSession(
     val pauseReason: PauseReason? = null,
     /** Wall-clock second the clock stopped; drives the 15 minute grace. */
     val pausedAtSec: Long? = null,
-    /**
-     * Paused wall time already spent earlier in this session. The 15-minute
-     * grace is one budget for the whole session, so pausing/resuming repeatedly
-     * cannot reset the countdown or keep a stopped session alive forever.
-     */
-    val pausedTotalSec: Long = 0,
 ) {
     /**
      * What the big clock shows. A stopwatch counts up, a timer counts down to
@@ -178,14 +172,7 @@ object SessionManager {
 
     fun resume() = mutate {
         if (it.done) it
-        else it.copy(
-            running = true,
-            leftApp = false,
-            pauseReason = null,
-            pausedAtSec = null,
-            // Bank the paused stretch into the session's one grace budget.
-            pausedTotalSec = it.pausedTotalSec + (it.pausedAtSec?.let { at -> (nowSec() - at).coerceAtLeast(0) } ?: 0L),
-        )
+        else it.copy(running = true, leftApp = false, pauseReason = null, pausedAtSec = null)
     }
 
     /** Called when the app leaves the foreground: the clock stops, honestly. */
@@ -206,11 +193,11 @@ object SessionManager {
      */
     fun onAppForeground() = mutate { it.copy(leftApp = false) }
 
-    /** Seconds the session has spent paused so far (this pause plus earlier ones). */
+    /** Seconds the session has been sitting paused, or 0 while it runs. */
     fun pausedForSec(): Long {
         val s = _state.value ?: return 0
-        val at = s.pausedAtSec ?: return s.pausedTotalSec
-        return s.pausedTotalSec + (nowSec() - at).coerceAtLeast(0)
+        val at = s.pausedAtSec ?: return 0
+        return (nowSec() - at).coerceAtLeast(0)
     }
 
     /** One second of time. Driven by the service's ticker. */

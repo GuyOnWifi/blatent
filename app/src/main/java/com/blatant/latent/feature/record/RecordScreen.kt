@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
@@ -463,7 +464,21 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 }
             },
     ) {
-        if (showCamera) CameraPreview(Modifier.fillMaxSize())
+        // Native shows the camera in a rounded viewer, never under the status
+        // bar/cutout and never under the bottom nav pill; the controls may sit
+        // over its lower edge. Clipped so it never spills into a neighbouring
+        // pager page while swiping.
+        if (showCamera) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(TopSafeInsets)
+                    .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = bottomInset + 196.dp)
+                    .clip(RoundedCornerShape(24.dp))
+            ) {
+                CameraPreview(Modifier.fillMaxSize())
+            }
+        }
 
         // a whisper of shade at top and bottom so the clock and controls read on bright scenes
         if (showCamera) RecordEdgeShade()

@@ -34,6 +34,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -469,14 +470,25 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // over its lower edge. Clipped so it never spills into a neighbouring
         // pager page while swiping.
         if (showCamera) {
+            // Native viewer: exact 9:16 at full screen width (no side margins),
+            // rounded, starting just below the status bar/cutout, running under
+            // the record controls but stopping above the nav pill. Clipped so it
+            // never spills into a neighbouring pager page while swiping.
             Box(
                 Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(TopSafeInsets)
-                    .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = bottomInset + 196.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .padding(bottom = bottomInset)
             ) {
-                CameraPreview(Modifier.fillMaxSize())
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .aspectRatio(9f / 16f)
+                        .clip(RoundedCornerShape(24.dp))
+                ) {
+                    CameraPreview(Modifier.fillMaxSize())
+                }
             }
         }
 

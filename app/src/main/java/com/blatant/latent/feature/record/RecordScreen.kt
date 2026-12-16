@@ -29,6 +29,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -137,6 +141,11 @@ private const val DIM_IDLE_MS = 4_000L
 private const val DIM_COUNTDOWN_SEC = 5
 /** Dimming fades in over this long instead of switching at once. */
 private const val DIM_FADE_MS = 1_800
+/** A wake fades the dim (and the clock group's move) back out over this long. */
+private const val WAKE_FADE_MS = 450
+/** Clock width as a share of the screen's short side: recording, and dimmed. */
+private const val CLOCK_ACTIVE_WIDTH = 0.27f
+private const val CLOCK_DIMMED_WIDTH = 0.50f
 // Dim brightness is computed from the two sliders: the panel runs at the
 // brighter of them and the other group's pixels are scaled down to match.
 
@@ -197,6 +206,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     var rootTopPx by remember { mutableStateOf(0f) }
     var rootLeftPx by remember { mutableStateOf(0f) }
     var rootHeightPx by remember { mutableStateOf(0) }
+    var rootWidthPx by remember { mutableStateOf(0) }
     // Top edge of the bottom control column, so sideways top icons never land on it.
     var controlsTopPx by remember { mutableStateOf<Float?>(null) }
     // Bottom of the Locked In pill on the paused screen (its popout hangs from it).
@@ -504,17 +514,38 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     }
     val dimNonClockAlpha = dimLevels.nonClockAlpha
     val dimClockAlpha = dimLevels.clockAlpha
-    // 0 = normal, 1 = fully dimmed. Dims fade in gradually; a wake is instant.
-    // The preview shows the end state at once so dragging feels direct.
+    // 0 = normal, 1 = fully dimmed. Dims fade in gradually and a wake fades
+    // back out quickly. The preview shows the end state at once so dragging
+    // feels direct, and closing it snaps back.
     val dimProgress = remember { Animatable(0f) }
+    // Whether the current dim came from idling (fade out on wake) or the preview.
+    val fadeOutOnWake = remember { booleanArrayOf(false) }
     LaunchedEffect(dimmed, previewing) {
         when {
-            previewing -> dimProgress.snapTo(1f)
-            dimmed -> dimProgress.animateTo(1f, tween(DIM_FADE_MS, easing = LinearEasing))
+            previewing -> {
+                fadeOutOnWake[0] = false
+                dimProgress.snapTo(1f)
+            }
+            dimmed -> {
+                fadeOutOnWake[0] = true
+                dimProgress.animateTo(1f, tween(DIM_FADE_MS, easing = LinearEasing))
+            }
+            fadeOutOnWake[0] -> {
+                dimProgress.animateTo(0f, tween(WAKE_FADE_MS, easing = LinearEasing))
+                fadeOutOnWake[0] = false
+            }
             else -> dimProgress.snapTo(0f)
         }
     }
-    val dimShown = dimmed || previewing
+    // 0 = clock group in its normal spot and size, 1 = big and centred. Only a
+    // real dim moves it; the display pane preview keeps the clock where it is.
+    val dimLayout = remember { Animatable(0f) }
+    LaunchedEffect(dimmed) {
+        if (dimmed) dimLayout.animateTo(1f, tween(DIM_FADE_MS, easing = FastOutSlowInEasing))
+        else dimLayout.animateTo(0f, tween(WAKE_FADE_MS, easing = FastOutSlowInEasing))
+    }
+    val dimFading by remember { derivedStateOf { dimProgress.value > 0f } }
+    val dimShown = dimmed || previewing || dimFading
 
     DisposableEffect(Unit) {
         onDispose {
@@ -525,7 +556,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             }
         }
     }
-    LaunchedEffect(dimmed, previewing, dimLevels.panel, sysBrightness) {
+    LaunchedEffect(previewing, dimLevels.panel, sysBrightness) {
         val window = context.findActivity()?.window ?: return@LaunchedEffect
         fun setBrightness(value: Float) {
             window.attributes = window.attributes.apply { screenBrightness = value }
@@ -535,14 +566,17 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // and the black layer + relative alphas below put every non-clock
         // pixel at Video Brightness and the clock at Clock Brightness. The
         // preview keeps the panel as it is so the pane stays readable.
-        if (!dimmed || previewing) {
+        // The backlight follows dimProgress both ways, so a wake brings it back
+        // up as smoothly as the black layer fades.
+        if (previewing) {
             setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
             return@LaunchedEffect
         }
         val from = sysBrightness
         val to = dimLevels.panel
         snapshotFlow { dimProgress.value }.collect { t ->
-            setBrightness(from + (to - from) * t)
+            if (t <= 0f) setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+            else setBrightness(from + (to - from) * t)
         }
     }
 
@@ -594,6 +628,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 rootTopPx = p.y
                 rootLeftPx = p.x
                 rootHeightPx = it.size.height
+                rootWidthPx = it.size.width
             }
             .background(if (showCamera) LatentColors.Ink else Color.Black)
             .pointerInput(Unit) {
@@ -639,7 +674,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
 
         // Dimming is per pixel. This full-screen black layer sits above ALL
         // non-clock UI (icons, pill, ring, controls, popout, preview) and
-        // below the clock copy, with alpha 1 - video/max. The panel runs at
+        // below the clock group (lifted to z 10 while dim shows), with alpha 1 - video/max. The panel runs at
         // max(video, clock), so non-clock pixels come out at Video Brightness
         // (pure #000 when 0) and the clock alone is scaled by clock/max to land
         // at Clock Brightness.
@@ -756,39 +791,99 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // user sees it the pill stays directly under the timer with the portrait
         // gap, never overlapping the digits in landscape. The individual
         // children no longer rotate around their own centres.
-        // Visual centre of the (possibly rotated) clock in root coordinates. The
-        // dimmed copy is centred on it and turned by the same angle, which lines
-        // up in every pose; the top-left of a rotated layer does not.
-        var clockCenter by remember { mutableStateOf<Offset?>(null) }
+        //
+        // There is one clock, never a dimmed copy. While recording it grows to
+        // about CLOCK_ACTIVE_WIDTH of the screen; while dimmed it grows to about
+        // CLOCK_DIMMED_WIDTH and the whole group slides so the clock sits in the
+        // middle of the screen. Everything below the clock (pill, chips) shifts
+        // by the clock's growth so the gap stays the same. While dim is shown the
+        // group is lifted above the black layer and the clock and pill draw at
+        // the clock's own brightness; anything else in it at Video Brightness.
         // Top of the clock in root pixels: the display panel above it stops here.
         var clockTop by remember { mutableStateOf<Float?>(null) }
-        // The clock never moves for the display panel: the panel is a compact
-        // card in the upper part, and the clock stays put below it, previewing
-        // the dim levels live.
+        val clockText = formatRecordClock(clockSeconds(session, mode, timerSec))
+        var clockSize by remember { mutableStateOf(IntSize.Zero) }
+        var groupHeightPx by remember { mutableStateOf(0) }
+        // Width of the clock per text length and style, captured once, so the
+        // scale does not wobble as proportional digits tick; a new length
+        // (9:59 to 10:00) eases to its own scale.
+        val clockRefWidths = remember { mutableStateMapOf<String, Int>() }
+        val clockKey = "${clockStyle.id}:${clockText.length}"
+        val clockRefW = (clockRefWidths[clockKey] ?: clockSize.width).toFloat()
+        val shortSidePx = minOf(rootWidthPx, rootHeightPx).toFloat()
+        val activeScaleTarget = if (running && clockRefW > 0f && shortSidePx > 0f) {
+            (CLOCK_ACTIVE_WIDTH * shortSidePx / clockRefW).coerceAtLeast(1f)
+        } else 1f
+        val dimScaleTarget = if (clockRefW > 0f && shortSidePx > 0f) {
+            (CLOCK_DIMMED_WIDTH * shortSidePx / clockRefW).coerceAtLeast(activeScaleTarget)
+        } else activeScaleTarget
+        val activeScale by animateFloatAsState(
+            targetValue = activeScaleTarget,
+            animationSpec = tween(500, easing = FastOutSlowInEasing),
+            label = "clockActiveScale",
+        )
+        val dimScale by animateFloatAsState(
+            targetValue = dimScaleTarget,
+            animationSpec = tween(500, easing = FastOutSlowInEasing),
+            label = "clockDimScale",
+        )
+        fun clockScale(): Float = activeScale + (dimScale - activeScale) * dimLayout.value
+        // Extra room the scaled clock takes below its layout box (it scales
+        // about its centre); the rest of the group moves down by this much.
+        fun belowClockShift(): Float = (clockScale() - 1f) * clockSize.height / 2f
+        // Brightness of the clock and pill: fully lit, fading to Clock Brightness.
+        fun clockLayerAlpha(): Float = 1f + (dimClockAlpha - 1f) * dimProgress.value
+        fun otherLayerAlpha(): Float = 1f + (dimNonClockAlpha - 1f) * dimProgress.value
+        val groupLiftPx = with(LocalDensity.current) { 64.dp.toPx() }
         Column(
             Modifier
                 .align(Alignment.Center)
                 .offset(y = (-64).dp)
+                .zIndex(if (dimShown) 10f else 0f)
+                .onSizeChanged { groupHeightPx = it.height }
+                .graphicsLayer {
+                    // Slide (in screen space) so the clock's centre lands on
+                    // the screen's centre. The clock's centre relative to the
+                    // group centre is turned with the group.
+                    val t = dimLayout.value
+                    if (t > 0f) {
+                        val local = clockSize.height / 2f - groupHeightPx / 2f
+                        val rad = Math.toRadians(uprightRotation.value.toDouble())
+                        val dx = -local * kotlin.math.sin(rad).toFloat()
+                        val dy = local * kotlin.math.cos(rad).toFloat()
+                        translationX = -dx * t
+                        translationY = (groupLiftPx - dy) * t
+                    }
+                }
                 .graphicsLayer { rotationZ = uprightRotation.value }
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             SessionClock(
-                text = formatRecordClock(clockSeconds(session, mode, timerSec)),
+                text = clockText,
                 caption = session?.phaseLabel
                     ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null,
                 modifier = Modifier
-                    // Layout stays where it is (the pill below keeps its spot);
-                    // while dimmed this copy is hidden and a copy above the black
-                    // layer draws at the clock's own brightness.
-                    .onGloballyPositioned {
-                        val b = it.boundsInRoot()
-                        clockCenter = b.center
-                        clockTop = b.top
+                    .onSizeChanged {
+                        clockSize = it
+                        if (it.width > 0 && clockKey !in clockRefWidths) {
+                            clockRefWidths[clockKey] = it.width
+                        }
                     }
-                    .graphicsLayer { alpha = if (dimShown && dimProgress.value > 0f) 0f else 1f },
+                    .graphicsLayer {
+                        val sc = clockScale()
+                        scaleX = sc
+                        scaleY = sc
+                        alpha = clockLayerAlpha()
+                    }
+                    .onGloballyPositioned { clockTop = it.boundsInRoot().top },
                 style = clockStyle,
             )
+            // Below the clock: shifted down by the clock's growth.
+            Column(
+                Modifier.graphicsLayer { translationY = belowClockShift() },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
             // One-time dimming notice sits between the clock and the pill inside
             // the same rotated group; expanding pushes the pill down smoothly and
             // collapsing brings it back up.
@@ -832,6 +927,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 Spacer(Modifier.height(18.dp))
                 LockedInPill(
                     users = liveNow.users,
+                    // Dimmed, the pill keeps its outline but drops its fill.
+                    outline = dimProgress.value,
                     modifier = Modifier
                         .onGloballyPositioned {
                             val p = it.positionInRoot()
@@ -845,7 +942,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                         .graphicsLayer {
                             scaleX = pillScale
                             scaleY = pillScale
-                            alpha = pillAlpha
+                            alpha = pillAlpha * clockLayerAlpha()
                             translationX = pillShift.x
                             translationY = pillShift.y
                         },
@@ -865,10 +962,12 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     title = "Camera off",
                     subtitle = "Tap to allow filming",
                     modifier = Modifier
+                        .graphicsLayer { alpha = otherLayerAlpha() }
                         .uprightCounterRotation(uprightRotation)
                         .clip(RoundedCornerShape(18.dp))
                         .clickable(role = Role.Button, onClick = ::requestCamera),
                 )
+            }
             }
         }
 
@@ -1125,7 +1224,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    // Above everything (icons 5, popout 6, black layer 9, clock 10):
+                    // Above everything (icons 5, popout 6, black layer 9, clock group 10):
                     // a tap in the dark must only wake, never hit an unseen control.
                     .zIndex(11f)
                     .clickable(
@@ -1213,44 +1312,11 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             }
         }
 
-        // Clock copy above the black dim layer, at its own relative brightness.
-        // It starts fully lit (matching the normal clock) and fades with the dim.
-        if (dimShown) {
-            clockCenter?.let { c ->
-                Box(
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .zIndex(10f)
-                        .layout { measurable, constraints ->
-                            val p = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
-                            layout(p.width, p.height) {
-                                p.place(
-                                    (c.x - rootLeftPx - p.width / 2f).roundToInt(),
-                                    (c.y - rootTopPx - p.height / 2f).roundToInt(),
-                                )
-                            }
-                        }
-                        .graphicsLayer {
-                            val t = dimProgress.value
-                            alpha = 1f + (dimClockAlpha - 1f) * t
-                        },
-                ) {
-                    SessionClock(
-                        text = formatRecordClock(clockSeconds(session, mode, timerSec)),
-                        caption = session?.phaseLabel
-                            ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null,
-                        modifier = Modifier.uprightCounterRotation(uprightRotation),
-                        style = clockStyle,
-                    )
-                }
-            }
-        }
-
         // The display panel is a compact card under the sliders icon, above the
         // clock; it takes the screen's taps while open (outside the card closes
         // it). The clock stays centred below it showing the live dim.
         if (showDisplayPane) {
-          // Above the dim layer (9) and the clock copy (10): the screen behind
+          // Above the dim layer (9) and the clock group (10): the screen behind
           // previews the dim levels while the pane itself stays readable.
           Box(Modifier.fillMaxSize().zIndex(12f)) {
             RecordDisplayPane(

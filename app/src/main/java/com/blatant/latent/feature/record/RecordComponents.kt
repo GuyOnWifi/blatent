@@ -322,6 +322,8 @@ internal fun LockedInPill(
     users: List<LiveNowUser>,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    /** 0 = normal filled pill, 1 = dimmed outline style (no fill). */
+    outline: Float = 0f,
 ) {
     if (users.isEmpty()) return
     val first = users.first()
@@ -330,8 +332,16 @@ internal fun LockedInPill(
     Row(
         modifier
             .clip(CircleShape)
-            .background(LatentColors.Ink.copy(alpha = 0.55f))
-            .border(1.dp, LatentColors.Border, CircleShape)
+            .background(LatentColors.Ink.copy(alpha = 0.55f * (1f - outline.coerceIn(0f, 1f))))
+            .border(
+                1.dp,
+                androidx.compose.ui.graphics.lerp(
+                    LatentColors.Border,
+                    LatentColors.Paper.copy(alpha = 0.6f),
+                    outline.coerceIn(0f, 1f),
+                ),
+                CircleShape,
+            )
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

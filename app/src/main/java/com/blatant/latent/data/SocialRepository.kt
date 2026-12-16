@@ -5,6 +5,7 @@ import com.blatant.latent.data.remote.runCatchingCancellable
 import com.blatant.latent.analytics.Analytics
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.remote.CommentKudos
+import com.blatant.latent.data.remote.Engagement
 import com.blatant.latent.data.remote.KudosCounts
 import com.blatant.latent.data.remote.MediaUrls
 import com.blatant.latent.data.remote.PostPeople
@@ -344,50 +345,65 @@ class SocialRepository(private val db: AppDatabase) {
         val pageIds = items.map { it.session.id }
         return coroutineScope {
             // Kudos counts/names only need the session ids, so they run in parallel
-            // with the media lookup + signed URL mint instead of after them.
+            // with the media lookup + signed URL mint instead of after them. The
+            // native engagement RPC names the top givers even when they aren't your
+            // friends (profiles RLS hid them from the per-post kudos join, so the
+            // "Kudos from …" line never drew); the old per-post query stays as the
+            // fallback when the RPC is unavailable.
             val kudosJob = async {
-                runCatchingCancellable { KudosCounts.fetch(pageIds) }.getOrNull()
+                runCatchingCancellable { Engagement.fetch(pageIds) }
+                    .onFailure { android.util.Log.w("FeedKudos", "list_session_engagement_v2 failed", it) }
+                    .getOrNull()
+                    ?.takeIf { it.counts.isNotEmpty() || it.kudosers.isNotEmpty() }
+                    ?: runCatchingCancellable { KudosCounts.fetch(pageIds) }.getOrNull()?.let { k ->
+                        Engagement.Summary(
+                            counts = k.counts,
+                            kudosers = k.names.mapValues { (_, n) -> n.map { FriendProfile(id = "", handle = it, displayName = it) } },
+                            mine = k.mine,
+                        )
+                    }
             }
             // People tagged in these posts, for the "In this post" sheet. Best-effort
             // and outside the main query so an unavailable tagging table never blocks
             // the feed or drops media.
             val peopleJob = async { PostPeople.forSessions(pageIds) }
-            val rows = runCatchingCancellable {
-                Supabase.client.from("media")
-                    .select(Columns.raw("id, session_id, kind, storage_key, thumbnail_key, preview, position")) {
-                        filter { isIn("session_id", pageIds) }
-                        limit(500)
-                    }
-                    .decodeList<JsonObject>()
-            }.onFailure { android.util.Log.w("FeedMedia", "media query failed", it) }.getOrDefault(emptyList())
-            // A session can hold a timelapse plus image slides ordered by `position`.
-            // The clip is the timelapse row; the cover is the first image, or the
-            // timelapse's own poster when there is no image. Picking row 0 blindly
-            // dropped the video for any session whose first row was an image.
-            val bySession = rows.groupBy { it.str("session_id").orEmpty() }
-            val chosen = items.associate { item ->
-                val media = bySession[item.session.id].orEmpty()
-                val video = media.filter { it.str("kind") == "timelapse" }
-                    .minByOrNull { it.long("position") ?: Long.MAX_VALUE }
-                val cover = media.filter { it.str("kind") == "image" }
-                    .minByOrNull { it.long("position") ?: Long.MAX_VALUE }
-                item.session.id to (video to cover)
-            }
+            suspend fun mediaRows(columns: String) = Supabase.client.from("media")
+                .select(Columns.raw(columns)) {
+                    filter { isIn("session_id", pageIds) }
+                    limit(500)
+                }
+                .decodeList<JsonObject>()
+            // width/height are best-effort; never lose the media over them.
+            val rows = runCatchingCancellable { mediaRows(MEDIA_COLUMNS) }
+                .onFailure { android.util.Log.w("FeedMedia", "media query with size failed, retrying without", it) }
+                .getOrNull()
+                ?: runCatchingCancellable { mediaRows(MEDIA_COLUMNS_BASIC) }
+                    .onFailure { android.util.Log.w("FeedMedia", "media query failed", it) }
+                    .getOrDefault(emptyList())
+            // A session can hold a timelapse plus image slides ordered by `position`:
+            // every row is a carousel slide. The clip is still the first timelapse and
+            // the cover the first slide's poster, for the callers that only want one.
+            val bySession: Map<String, List<JsonObject>> = rows
+                .filter { PostMedia.kindOf(it.str("kind")) != null }
+                .groupBy { it.str("session_id").orEmpty() }
+                .mapValues { (_, list) ->
+                    val byId = list.associateBy { it.str("id").orEmpty() }
+                    PostMedia.ordered(list.map { it.toBareMedia() }).mapNotNull { byId[it.id] }
+                }
             // Ask the backend for signed R2 URLs for every media row on screen (one
             // batched call per 50 ids). This is the only way clips load: the bucket is
             // private and the link is minted per media id, 15 minutes at a time.
             val signed = runCatchingCancellable {
-                MediaUrls.signed(chosen.values.flatMap { (video, cover) -> listOfNotNull(video?.str("id"), cover?.str("id")) })
+                MediaUrls.signed(bySession.values.flatten().mapNotNull { it.str("id") })
             }.getOrDefault(emptyMap())
-            android.util.Log.i("FeedMedia", "rows=${rows.size} chosen=${chosen.size} signed=${signed.size}")
+            android.util.Log.i("FeedMedia", "rows=${rows.size} sessions=${bySession.size} signed=${signed.size}")
             // Fallback for objects uploaded somewhere else by older builds (a
             // "remote" pointer key) — resolved from the key itself, no probing needed.
             val urls = coroutineScope {
-                chosen.values.flatMap { (video, cover) ->
-                    listOfNotNull(video, cover).flatMap { row ->
-                        listOfNotNull(row.str("storage_key"), row.str("thumbnail_key"))
-                    }.filter { MediaUrls.remoteTarget(it) != null }
-                }.distinct().map { key -> async { key to MediaUrls.resolve(key) } }.awaitAll().toMap()
+                bySession.values.flatten().flatMap { row ->
+                    listOfNotNull(row.str("storage_key"), row.str("thumbnail_key"))
+                }.filter { MediaUrls.remoteTarget(it) != null }
+                    .distinct().map { key -> async { key to MediaUrls.resolve(key) } }.awaitAll().toMap()
             }
             val kudos = kudosJob.await()
             val people = peopleJob.await()
@@ -395,32 +411,43 @@ class SocialRepository(private val db: AppDatabase) {
                 _myKudos.update { mine -> mine - pageIds.toSet() + kudos.mine }
             }
             items.map { item ->
-                val (video, cover) = chosen[item.session.id] ?: (null to null)
+                val mediaRows = bySession[item.session.id].orEmpty()
                 var out = item
-                if (video != null || cover != null) {
-                    val videoSigned = video?.str("id")?.let { signed[it] }
-                    val coverSigned = cover?.str("id")?.let { signed[it] }
-                    val posterKey = cover?.str("thumbnail_key") ?: video?.str("thumbnail_key")
+                if (mediaRows.isNotEmpty()) {
+                    val slides = mediaRows.map { row ->
+                        val sig = row.str("id")?.let { signed[it] }
+                        val stored = row.str("storage_key")?.let { urls[it] }
+                        val thumb = sig?.thumbnail ?: row.str("thumbnail_key")?.let { urls[it] }
+                        val bare = row.toBareMedia()
+                        bare.copy(
+                            url = sig?.playback ?: stored,
+                            // An image is its own poster when the row has no separate thumb.
+                            thumbnailUrl = thumb ?: if (!bare.isVideo) (sig?.playback ?: stored) else null,
+                        )
+                    }
+                    val video = slides.firstOrNull { it.isVideo }
+                    val cover = slides.first()
+                    val coverRow = mediaRows.firstOrNull { it.str("id") == cover.id }
                     out = item.copy(
                         session = item.session.copy(
-                            videoRemoteUrl = videoSigned?.playback ?: video?.str("storage_key")?.let { urls[it] },
-                            thumbnailRemoteUrl = coverSigned?.thumbnail
-                                ?: videoSigned?.thumbnail
-                                ?: posterKey?.let { urls[it] }
-                                ?: cover?.str("storage_key")?.let { urls[it] },
+                            videoRemoteUrl = video?.url,
+                            thumbnailRemoteUrl = cover.thumbnailUrl
+                                ?: slides.firstNotNullOfOrNull { it.thumbnailUrl },
+                            media = slides,
                         ),
-                        posterColors = previewPalette((cover ?: video)?.str("preview")),
+                        posterColors = previewPalette(coverRow?.str("preview")),
                     )
                 }
                 val info = kudos
                 if (info != null) {
                     val count = info.counts[item.session.id]
-                    if (count != null || info.names[item.session.id] != null) {
+                    val top = info.kudosers[item.session.id]
+                    if (count != null || top != null) {
                         out = out.copy(
                             session = if (count != null) out.session.copy(kudosCount = count) else out.session,
                             // first names, the way the card says "Kudos from Shlok and 7 others"
-                            // (a non-friend's profile is hidden by RLS, so they're simply not named)
                             kudosUsers = info.names[item.session.id].orEmpty(),
+                            kudosers = top.orEmpty(),
                         )
                     }
                 }
@@ -1171,6 +1198,12 @@ class SocialRepository(private val db: AppDatabase) {
                 // bounded parallel per-session queries in [withMedia].
                 "comments(count)"
 
+        private const val MEDIA_COLUMNS_BASIC =
+            "id, session_id, kind, storage_key, thumbnail_key, preview, position"
+
+        /** Plus the recorded frame size, so a sideways clip can be letterboxed up front. */
+        private const val MEDIA_COLUMNS = "$MEDIA_COLUMNS_BASIC, width, height"
+
         /** One shared instance, so kudos taps are seen by every screen. */
         val shared: SocialRepository by lazy { SocialRepository(AppDatabase.instance) }
     }
@@ -1272,6 +1305,15 @@ private fun previewPalette(preview: String?): List<Int> {
         (0xFF shl 24) or (r shl 16) or (g shl 8) or b
     }
 }
+
+/** A `media` row as a slide, before its signed URLs are known. */
+private fun JsonObject.toBareMedia(): PostMedia = PostMedia(
+    id = str("id").orEmpty(),
+    kind = PostMedia.kindOf(str("kind")) ?: PostMedia.Kind.Image,
+    position = long("position")?.toInt(),
+    width = long("width")?.toInt(),
+    height = long("height")?.toInt(),
+)
 
 /** PostgREST returns embedded counts as `[{"count": n}]`. */
 private fun JsonObject.count(key: String): Int? {

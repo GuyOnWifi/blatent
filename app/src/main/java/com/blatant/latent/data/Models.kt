@@ -84,9 +84,69 @@ data class PostCard(
     val described: Boolean
         get() = showFocus != null || showDuration != null || showTime != null || hidesStamp != null
 
-    /** The stamp is part of the card render, so drawing ours would double it. */
+    /**
+     * The clip card lists a `stamp` overlay: the author placed the stamp on the
+     * clip. Native draws these overlays live over the media (they are not burned
+     * into the uploaded mp4), so this asks for the stamp rather than hiding it.
+     */
     val stampEmbedded: Boolean
         get() = embeddedKinds.any { it.equals("stamp", ignoreCase = true) }
+}
+
+/**
+ * One slide of a post's carousel: a `media` row. A post can carry its timelapse
+ * plus photos the author added, ordered by `position`. [url] is the playable clip
+ * for a video and the full picture for an image; [thumbnailUrl] is the poster.
+ * [width]/[height] come straight from the row when the uploader recorded them.
+ */
+data class PostMedia(
+    val id: String,
+    val kind: Kind,
+    val url: String? = null,
+    val thumbnailUrl: String? = null,
+    val position: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+) {
+    enum class Kind { Video, Image }
+
+    val isVideo: Boolean get() = kind == Kind.Video
+
+    /** width / height, or null when the row didn't record a size. */
+    val aspect: Float?
+        get() = if ((width ?: 0) > 0 && (height ?: 0) > 0) width!!.toFloat() / height!! else null
+
+    companion object {
+        /** `media.kind` on the wire; anything else (audio, card renders) is not a slide. */
+        fun kindOf(wire: String?): Kind? = when (wire?.lowercase()) {
+            "timelapse", "video", "clip" -> Kind.Video
+            "image", "photo" -> Kind.Image
+            else -> null
+        }
+
+        /**
+         * Slides in the order the author arranged them: `position` ascending, rows
+         * without a position last, and on a tie the clip before photos.
+         */
+        fun ordered(media: List<PostMedia>): List<PostMedia> =
+            media.withIndex().sortedWith(
+                compareBy<IndexedValue<PostMedia>> { it.value.position ?: Int.MAX_VALUE }
+                    .thenBy { if (it.value.isVideo) 0 else 1 }
+                    .thenBy { it.index },
+            ).map { it.value }
+
+        /**
+         * Whether a slide is drawn letterboxed (whole frame, black bars) rather than
+         * cropped to fill the card. Photos always fit; a clip fits once it is known to
+         * be sideways (wider than tall). A portrait clip keeps filling the card.
+         */
+        fun fits(kind: Kind, width: Int?, height: Int?): Boolean {
+            if (kind == Kind.Image) return true
+            val w = width ?: return false
+            val h = height ?: return false
+            return w > 0 && h > 0 && w > h
+        }
+    }
 }
 
 /** Someone tagged in a post. */
@@ -124,6 +184,12 @@ data class Session(
      * the backend has no tagging table reachable from this build).
      */
     val taggedPeople: List<FriendProfile> = emptyList(),
+    /**
+     * Every slide of the post (timelapse, then added photos), ordered by position.
+     * Empty until the media pass fills it; [videoRemoteUrl]/[thumbnailRemoteUrl]
+     * still carry the first clip and cover for callers that only want one.
+     */
+    val media: List<PostMedia> = emptyList(),
 )
 
 /** A person on Latent: your streak, your numbers, your grid. */
@@ -194,4 +260,10 @@ data class FeedItem(
     val posterColors: List<Int> = emptyList(),
     /** The track attached to the post (`sessions.post_card.song`), when the author picked one. */
     val song: Song? = null,
+    /**
+     * The first few people behind the kudos, with their faces, for the overlapping
+     * avatars beside "Kudos from …". Same order as [kudosUsers]; may be empty even
+     * when [kudosUsers] is not (older fallback query had no avatars).
+     */
+    val kudosers: List<FriendProfile> = emptyList(),
 )

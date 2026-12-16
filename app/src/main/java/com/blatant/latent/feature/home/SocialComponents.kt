@@ -12,6 +12,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.ui.graphics.graphicsLayer
+import com.blatant.latent.data.PostMedia
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Box
@@ -349,9 +355,16 @@ private val PosterTextShadow = Shadow(Color.Black.copy(alpha = 0.55f), Offset(0f
  *
  * - No layout data at all: the legacy stamp, every part on.
  * - Layout data: only the parts the author asked for.
- * - A stamp already drawn into the media card, or an author-hidden stamp: nothing,
- *   so the clip never carries two stamps.
+ * - A `stamp` overlay on the clip card: the author placed the stamp on the clip.
+ *   Native draws card overlays live over the media (the uploaded mp4 is the raw
+ *   timelapse), so this draws the stamp, and it wins over `hidesStamp` (which iOS
+ *   sets when the stamp moved off the default slot into the overlay). With no
+ *   part flags on, the overlay keeps the legacy parts so it is never blank.
+ * - An author-hidden stamp with no overlay: nothing.
  * - Focus on with more than one tag: the multi-focus Time / Focus / Started card.
+ *
+ * The stamp belongs to the first slide of a carousel; the card fades it out as
+ * the pager moves off slide one.
  */
 internal data class StampPlan(
     val multiFocus: Boolean,
@@ -364,11 +377,14 @@ internal data class StampPlan(
 internal fun stampPlan(session: Session): StampPlan {
     val card = session.postCard
     val described = card?.described == true
-    val embedded = card?.stampEmbedded == true
-    val suppressed = embedded || (described && card?.hidesStamp == true)
-    val showFocus = if (described) card?.showFocus == true else true
-    val showDuration = if (described) card?.showDuration == true else true
-    val showTime = if (described) card?.showTime == true else true
+    val overlay = card?.stampEmbedded == true
+    val suppressed = !overlay && described && card?.hidesStamp == true
+    var showFocus = if (described) card?.showFocus == true else true
+    var showDuration = if (described) card?.showDuration == true else true
+    var showTime = if (described) card?.showTime == true else true
+    if (overlay && !showFocus && !showDuration && !showTime) {
+        showFocus = true; showDuration = true; showTime = true
+    }
     val multiFocus = showFocus && session.focuses.size > 1
     return StampPlan(
         multiFocus = multiFocus,
@@ -515,8 +531,6 @@ fun SessionCard(
     onToggleMute: (() -> Unit)? = null,
     /** Feed autoplay: draw the clip on the card itself, with no player chrome. */
     autoPlay: Boolean = false,
-    /** Overlay overflow menu (feed cards); hidden on detail where the header owns one. */
-    showMenu: Boolean = true,
 ) {
     val repo = SocialRepository.shared
     val scope = rememberCoroutineScope()
@@ -538,6 +552,11 @@ fun SessionCard(
         if (item.posterColors.size >= 2) paletteGradient(item.posterColors) else posterGradient(seed)
     }
     val localThumb = remember(s.thumbnailLocalPath) { s.thumbnailLocalPath?.let(::File) }
+    val slides = remember(s.id, s.media, s.videoLocalPath, s.videoRemoteUrl, s.thumbnailRemoteUrl, localThumb) {
+        cardSlides(s, localThumb)
+    }
+    val firstVideo = remember(slides) { slides.indexOfFirst { it.video != null } }
+    val pager = rememberPagerState(pageCount = { slides.size.coerceAtLeast(1) })
     val range = remember(s.startedAtSec, s.durationSec) { timeRange(s.startedAtSec, s.durationSec) }
     val sharedAt = remember(s.sharedAtSec, s.startedAtSec, s.durationSec) {
         s.sharedAtSec ?: (s.startedAtSec + s.durationSec)
@@ -564,44 +583,24 @@ fun SessionCard(
                 .clipToBounds()
                 .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
         ) {
-            val thumb: Any? = s.thumbnailRemoteUrl ?: localThumb
-            if (thumb != null) {
-                // Stable cache key: the signed URL's query changes every 10 minutes,
-                // so keying on the URL made Coil re-download every poster on every
-                // refresh. Same clip → same key → disk cache hit, instant poster.
-                val cacheKey = "thumb-" + s.id
-                val ctx = coil3.compose.LocalPlatformContext.current
-                val req = remember(thumb, cacheKey) {
-                    ImageRequest.Builder(ctx)
-                        .data(thumb)
-                        .memoryCacheKey(cacheKey)
-                        .diskCacheKey(cacheKey)
-                        .crossfade(true)
-                        .build()
-                }
-                AsyncImage(
-                    model = req,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+            // Every slide of the post (timelapse, then added photos), swiped
+            // sideways. A single-slide post draws the same way with no pager chrome.
+            // Feed autoplay plays the first clip only while its slide is showing;
+            // the layout never changes between the still and the moving picture.
+            if (slides.size > 1) {
+                HorizontalPager(
+                    state = pager,
                     modifier = Modifier.fillMaxSize(),
-                )
-            }
-            // Feed autoplay: the clip plays inside the same poster frame, so the
-            // layout does not change between the still and the moving picture.
-            // Muted until the viewer asks for sound; a tap still opens the post.
-            if (autoPlay) {
-                val source: android.net.Uri? = s.videoLocalPath
-                    ?.let { File(it) }
-                    ?.takeIf { it.exists() }
-                    ?.let { android.net.Uri.fromFile(it) }
-                    ?: s.videoRemoteUrl?.let { android.net.Uri.parse(it) }
-                if (source != null) {
-                    com.blatant.latent.feature.session.VideoSurface(
-                        uri = source,
+                    key = { slides[it].key },
+                ) { page ->
+                    SlideMedia(
+                        slide = slides[page],
+                        play = autoPlay && page == firstVideo && pager.currentPage == page,
                         muted = muted,
-                        modifier = Modifier.fillMaxSize(),
                     )
                 }
+            } else if (slides.isNotEmpty()) {
+                SlideMedia(slides[0], play = autoPlay && firstVideo == 0, muted = muted)
             }
             // a soft floor so the serif duration always reads
             Box(
@@ -621,6 +620,20 @@ fun SessionCard(
             )
             if (posterOverlay != null) {
                 posterOverlay()
+            }
+            if (slides.size > 1) {
+                if (pager.currentPage > 0) {
+                    CarouselArrow(
+                        forward = false,
+                        modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp),
+                    ) { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } }
+                }
+                if (pager.currentPage < slides.lastIndex) {
+                    CarouselArrow(
+                        forward = true,
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp),
+                    ) { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } }
+                }
             }
             // The author rides on the footage itself, over a soft top scrim: face,
             // name, the attached song, audience and the overflow menu. The same
@@ -691,7 +704,6 @@ fun SessionCard(
                         Icon(Icons.Rounded.Person, "In this post", Modifier.size(18.dp), tint = LatentColors.Paper)
                     }
                 }
-                if (showMenu) {
                 // Own posts delete; friends' posts share or open the profile. We have no
                 // report/block endpoint, so those rows stay absent rather than dead.
                 var menu by remember { mutableStateOf(false) }
@@ -759,16 +771,20 @@ fun SessionCard(
                         }
                     }
                 }
-                }
             }
 
             // Stamp: the post owns this. A post with layout flags is drawn exactly
             // as asked (label / duration / time range, a multi-focus card, or
             // nothing at all when the stamp is hidden or already part of the clip);
             // an older post with no format data keeps the legacy stamp.
+            // The stamp rides on the first slide and fades away as the pager leaves it.
             val plan = stampPlan(s)
+            val stampModifier = Modifier
+                .align(Alignment.BottomStart)
+                .graphicsLayer { alpha = slideOneVisibility(pager.currentPage, pager.currentPageOffsetFraction) }
+                .padding(16.dp)
             when {
-                plan.multiFocus -> FocusStamp(s, Modifier.align(Alignment.BottomStart).padding(16.dp))
+                plan.multiFocus -> FocusStamp(s, stampModifier)
                 !plan.visible -> Unit
                 else -> PostStamp(
                     tag = s.tag,
@@ -777,7 +793,7 @@ fun SessionCard(
                     showFocus = plan.showFocus,
                     showDuration = plan.showDuration,
                     showTime = plan.showTime,
-                    modifier = Modifier.align(Alignment.BottomStart).padding(16.dp),
+                    modifier = stampModifier,
                 )
             }
             // Mute toggle bottom-right. In the feed the card owns local state; the
@@ -802,6 +818,9 @@ fun SessionCard(
             }
         }
 
+        if (slides.size > 1) {
+            PageDots(count = slides.size, current = pager.currentPage, Modifier.padding(top = 10.dp))
+        }
         // actions
         Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
             // 44dp touch targets for two 22–24dp glyphs; the row is pulled 10dp left
@@ -848,7 +867,11 @@ fun SessionCard(
             }
             if (item.kudosUsers.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                KudosRow(item.kudosUsers, total = maxOf(count, item.kudosUsers.size))
+                KudosRow(
+                    item.kudosUsers,
+                    avatars = item.kudosUsers.indices.map { item.kudosers.getOrNull(it)?.avatarUrl },
+                    total = maxOf(count, item.kudosUsers.size),
+                )
             }
             Spacer(Modifier.height(10.dp))
             // One line, the way iOS writes it: first name in semibold then the
@@ -911,14 +934,167 @@ private fun shareSession(context: Context, item: FeedItem) {
     runCatching { context.startActivity(Intent.createChooser(send, "Share post")) }
 }
 
+/** "Kudos from Shlok", "Kudos from Shlok and 1 other", "Kudos from Shlok and 12 others". */
+internal fun kudosLine(first: String, total: Int): String {
+    val others = total - 1
+    return if (others <= 0) "Kudos from $first"
+    else "Kudos from $first and $others ${if (others == 1) "other" else "others"}"
+}
+
+/**
+ * How much of slide one is on screen, 1 while it is settled and 0 once the
+ * pager is a full page away: the stamp's alpha, so it belongs to the first slide.
+ */
+internal fun slideOneVisibility(currentPage: Int, offsetFraction: Float): Float =
+    (1f - kotlin.math.abs(currentPage + offsetFraction)).coerceIn(0f, 1f)
+
+/** One page of the card's media: a clip (with its poster) or a photo. */
+internal data class CardSlide(
+    val key: String,
+    /** Coil model for the still: a URL or a local File. */
+    val poster: Any?,
+    /** The clip to play, as a URI string, for a video slide. */
+    val video: String?,
+    val kind: PostMedia.Kind,
+    val width: Int? = null,
+    val height: Int? = null,
+)
+
+/**
+ * The slides a card shows. Remote posts carry every `media` row in order; a post
+ * without them (device-local, or before the media pass lands) is one slide built
+ * from its clip and poster, as the card has always drawn it.
+ */
+internal fun cardSlides(s: Session, localThumb: File?): List<CardSlide> {
+    val localVideo = s.videoLocalPath?.takeIf { File(it).exists() }?.let { "file://" + File(it).absolutePath }
+    if (s.media.isNotEmpty()) {
+        var usedLocal = false
+        return s.media.mapIndexed { i, m ->
+            val video = if (m.isVideo) {
+                // Your own clip plays from disk when it is still there.
+                (if (!usedLocal && localVideo != null) localVideo.also { usedLocal = true } else null) ?: m.url
+            } else null
+            CardSlide(
+                // Page one keeps the poster's long-standing cache key.
+                key = if (i == 0) "thumb-" + s.id else "media-" + m.id.ifBlank { "${s.id}-$i" },
+                poster = if (m.isVideo) m.thumbnailUrl ?: (if (i == 0) localThumb else null)
+                else m.url ?: m.thumbnailUrl,
+                video = video,
+                kind = m.kind,
+                width = m.width,
+                height = m.height,
+            )
+        }
+    }
+    val video = localVideo ?: s.videoRemoteUrl
+    return listOf(
+        CardSlide(
+            key = "thumb-" + s.id,
+            poster = s.thumbnailRemoteUrl ?: localThumb,
+            video = video,
+            kind = if (video != null) PostMedia.Kind.Video else PostMedia.Kind.Image,
+        ),
+    )
+}
+
+/**
+ * A slide's picture. Sideways clips and every photo are letterboxed on black,
+ * whole and uncropped, the way native shows them; a portrait clip fills the card.
+ * The size comes from the media row, else from the decoded poster, and the player
+ * re-checks it from the stream itself.
+ */
+@Composable
+private fun SlideMedia(slide: CardSlide, play: Boolean, muted: Boolean) {
+    var posterSize by remember(slide.key) { mutableStateOf<Pair<Int, Int>?>(null) }
+    val fit = PostMedia.fits(
+        slide.kind,
+        slide.width ?: posterSize?.first,
+        slide.height ?: posterSize?.second,
+    )
+    Box(Modifier.fillMaxSize().then(if (fit) Modifier.background(Color.Black) else Modifier)) {
+        if (slide.poster != null) {
+            // Stable cache key: the signed URL's query changes every 10 minutes,
+            // so keying on the URL made Coil re-download every poster on every
+            // refresh. Same slide → same key → disk cache hit, instant poster.
+            val ctx = coil3.compose.LocalPlatformContext.current
+            val req = remember(slide.poster, slide.key) {
+                ImageRequest.Builder(ctx)
+                    .data(slide.poster)
+                    .memoryCacheKey(slide.key)
+                    .diskCacheKey(slide.key)
+                    .crossfade(true)
+                    .build()
+            }
+            AsyncImage(
+                model = req,
+                contentDescription = null,
+                contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
+                onSuccess = { st ->
+                    val size = st.painter.intrinsicSize
+                    if (size.width > 0f && size.height > 0f) {
+                        posterSize = size.width.toInt() to size.height.toInt()
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (play && slide.video != null) {
+            com.blatant.latent.feature.session.VideoSurface(
+                uri = android.net.Uri.parse(slide.video),
+                muted = muted,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+/** The round < > buttons over a carousel. */
+@Composable
+private fun CarouselArrow(forward: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable(role = Role.Button, onClickLabel = if (forward) "Next" else "Previous", onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (forward) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+            contentDescription = if (forward) "Next" else "Previous",
+            tint = LatentColors.Paper,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+/** The page dots under a carousel card: the showing slide in paper, the rest dim. */
+@Composable
+private fun PageDots(count: Int, current: Int, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        repeat(count) { i ->
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (i == current) LatentColors.Paper else LatentColors.Text3.copy(alpha = 0.6f)),
+            )
+        }
+    }
+}
+
 /** Small overlapping faces plus "Kudos from Shlok and 7 others". */
 @Composable
-private fun KudosRow(names: List<String>, total: Int) {
+private fun KudosRow(names: List<String>, avatars: List<String?>, total: Int) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width((18 + 11 * (names.take(3).size - 1)).dp).height(18.dp)) {
             names.take(3).forEachIndexed { i, n ->
                 Avatar(
-                    null,
+                    avatars.getOrNull(i),
                     n,
                     18.dp,
                     Modifier
@@ -928,10 +1104,8 @@ private fun KudosRow(names: List<String>, total: Int) {
             }
         }
         Spacer(Modifier.width(8.dp))
-        val others = total - 1
         Text(
-            if (others <= 0) "Kudos from ${names.first()}"
-            else "Kudos from ${names.first()} and $others ${if (others == 1) "other" else "others"}",
+            kudosLine(names.first(), total),
             style = LatentTypography.sans.copy(fontSize = 13.sp),
             color = LatentColors.Text2,
         )

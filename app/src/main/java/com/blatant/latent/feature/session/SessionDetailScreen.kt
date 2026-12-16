@@ -359,16 +359,15 @@ private fun DetailCard(
         fullBleed = true,
         mutedState = muted,
         onToggleMute = { SongMute.toggle() },
-        showMenu = false,
+        // The card plays the clip on its first slide itself, so a carousel's photos
+        // stay swipeable and the stamp keeps riding on top of the footage.
+        autoPlay = playing && source != null,
         posterOverlay = {
             // iOS floats the newest comments over the clip as speech bubbles, so the
             // video reads as something people are reacting to. We show the two most
             // recent; the full thread is below.
             if (!playing && comments.isNotEmpty()) {
                 CommentBubbles(comments.take(2))
-            }
-            if (playing && source != null) {
-                VideoSurface(source, muted = muted, modifier = Modifier.fillMaxSize())
             }
         },
     )
@@ -378,9 +377,11 @@ private fun DetailCard(
 }
 
 /**
- * Player for the clip. A raw TextureView stretched a 9:16 clip into the 4:5 card;
- * PlayerView with RESIZE_MODE_ZOOM fills the card by cropping, never distorting —
- * the way the iPhone shows a session.
+ * Player for the clip. A raw TextureView stretched a 9:16 clip into the 4:5 card.
+ * A portrait clip fills the card (RESIZE_MODE_ZOOM, cropping, never distorting);
+ * a sideways clip is shown whole (RESIZE_MODE_FIT) on black with bars above and
+ * below, the way the iPhone shows it. The choice follows the decoded frame size,
+ * rotation and pixel aspect included, so it is right even with no size metadata.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
@@ -400,21 +401,55 @@ internal fun VideoSurface(uri: Uri, muted: Boolean, modifier: Modifier) {
             prepare()
         }
     }
-    DisposableEffect(player) { onDispose { player.release() } }
+    var landscape by remember(player) { mutableStateOf(false) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                landscape = isLandscapeFrame(
+                    videoSize.width,
+                    videoSize.height,
+                    videoSize.unappliedRotationDegrees,
+                    videoSize.pixelWidthHeightRatio,
+                )
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
     AndroidView(
         factory = { ctx ->
             androidx.media3.ui.PlayerView(ctx).apply {
                 useController = false
                 resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                // Until the first frame the poster underneath stays visible.
+                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                 this.player = player
             }
         },
         update = {
             it.player = player
             player.volume = if (muted) 0f else 1f
+            it.resizeMode = if (landscape) androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+            else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            it.setBackgroundColor(if (landscape) android.graphics.Color.BLACK else android.graphics.Color.TRANSPARENT)
         },
         modifier = modifier,
     )
+}
+
+/**
+ * True when a decoded frame displays wider than tall. A 90/270 degree rotation the
+ * decoder left for the view swaps the sides; non-square pixels stretch the width.
+ */
+internal fun isLandscapeFrame(width: Int, height: Int, rotationDegrees: Int = 0, pixelRatio: Float = 1f): Boolean {
+    if (width <= 0 || height <= 0) return false
+    val rotated = ((rotationDegrees % 360) + 360) % 360 == 90 || ((rotationDegrees % 360) + 360) % 360 == 270
+    val w = width * (if (pixelRatio > 0f) pixelRatio else 1f)
+    val h = height.toFloat()
+    return if (rotated) h > w else w > h
 }
 
 /**

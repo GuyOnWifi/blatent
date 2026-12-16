@@ -40,11 +40,37 @@ class StampPlanTest {
     }
 
     @Test
-    fun stampAlreadyInTheMediaIsNotDrawnTwice() {
+    fun stampOverlayOnTheClipDrawsTheStamp() {
+        // A clip card listing a `stamp` overlay is an instruction native draws live
+        // over the media; the uploaded mp4 has no stamp in it (bug #128).
         val plan = stampPlan(
             session(PostCard(showDuration = true, embeddedKinds = listOf("stamp"))),
         )
-        assertFalse(plan.visible)
+        assertTrue(plan.visible)
+        assertTrue(plan.showDuration)
+    }
+
+    @Test
+    fun stampOverlayWinsOverHidesStampAndKeepsLegacyParts() {
+        val plan = stampPlan(
+            session(
+                PostCard(
+                    showFocus = false, showDuration = false, showTime = false,
+                    hidesStamp = true, embeddedKinds = listOf("Stamp"),
+                ),
+            ),
+        )
+        assertTrue(plan.visible)
+        assertTrue(plan.showFocus)
+        assertTrue(plan.showDuration)
+        assertTrue(plan.showTime)
+    }
+
+    @Test
+    fun otherOverlaysDoNotChangeTheStamp() {
+        val plan = stampPlan(session(PostCard(embeddedKinds = listOf("text", "ink"))))
+        assertTrue(plan.visible)
+        assertTrue(plan.showFocus && plan.showDuration && plan.showTime)
     }
 
     @Test

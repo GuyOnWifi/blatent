@@ -167,11 +167,16 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     // the camera's target rotation without touching the running session.
     val deviceOrientationState = remember { mutableIntStateOf(0) }
     val deviceOrientation by deviceOrientationState
-    // The app is portrait-locked everywhere except while a session is actively
-    // recording: idle, paused, review and edit never turn anything, icons
-    // included. The raw sensor pose still feeds the clip's start orientation.
-    val activelyRecording = isActivelyRecording(session?.running == true, resumeWin.active, reviewOpen)
-    val uiOrientation = uiOrientationFor(activelyRecording, deviceOrientation)
+    // Record (idle or recording) follows the sensor even with auto-rotate off;
+    // paused, review and edit stay portrait-locked. The raw sensor pose still
+    // feeds the clip's start orientation.
+    val followsSensor = recordFollowsSensor(
+        sessionActive = session != null,
+        running = session?.running == true,
+        resumeWindowActive = resumeWin.active,
+        reviewOpen = reviewOpen,
+    )
+    val uiOrientation = uiOrientationFor(followsSensor, deviceOrientation)
     val glyphOrientation = glyphOrientationFor(uiOrientation)
     val uprightRotation = rememberUprightRotation(glyphOrientation)
     LockActivityOrientationEffect(hostActivity, uiOrientation)

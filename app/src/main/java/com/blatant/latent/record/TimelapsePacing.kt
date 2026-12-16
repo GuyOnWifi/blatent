@@ -7,10 +7,10 @@ import java.io.File
  * length whether a session runs five minutes or three hours.
  *
  * A session starts at one frame every [START_INTERVAL_MS] (0.1 s = 10 fps capture).
- * Whenever the 30 fps clip reaches [MAX_FRAMES] (300 frames = 10 s) every other
+ * Whenever the 30 fps clip reaches [MAX_FRAMES] (450 frames = 15 s) every other
  * frame already recorded is dropped and the capture interval doubles: 10 fps to
- * 30 s recorded, 5 fps to 1 min, 2.5 fps to 2 min, and so on. Past 30 s the
- * saved clip is always 5-10 s long. The user's speed setting multiplies the
+ * 45 s recorded, 5 fps to 90 s, 2.5 fps to 3 min, and so on. Past 45 s the
+ * saved clip is always 7.5-15 s long. The user's speed setting multiplies the
  * interval on top.
  *
  * Dropping frames from an existing H.264 file is a pure remux (no re-encode)
@@ -24,8 +24,8 @@ internal object TimelapsePacing {
 
     const val START_INTERVAL_MS = 100L
     const val FPS = 30
-    /** 10 s of playback at 30 fps. Reaching it triggers a thinning pass. */
-    const val MAX_FRAMES = 300
+    /** 15 s of playback at 30 fps. Reaching it triggers a thinning pass. */
+    const val MAX_FRAMES = 450
     /** 0.1 s * 2^14 = one frame every ~27 min; beyond that the clip just grows. */
     const val MAX_LEVEL = 14
 

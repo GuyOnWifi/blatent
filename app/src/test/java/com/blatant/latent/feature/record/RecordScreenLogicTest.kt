@@ -53,10 +53,11 @@ class RecordScreenLogicTest {
 
     @Test
     fun onlyActiveRecordingFollowsTheSensor() {
-        assertTrue(isActivelyRecording(running = true, resumeWindowActive = false, reviewOpen = false))
-        assertFalse(isActivelyRecording(running = false, resumeWindowActive = false, reviewOpen = false))
-        assertFalse(isActivelyRecording(running = true, resumeWindowActive = true, reviewOpen = false))
-        assertFalse(isActivelyRecording(running = true, resumeWindowActive = false, reviewOpen = true))
+        assertTrue(recordFollowsSensor(sessionActive = false, running = false, resumeWindowActive = false, reviewOpen = false)) // idle Record follows sensor
+        assertTrue(recordFollowsSensor(sessionActive = true, running = true, resumeWindowActive = false, reviewOpen = false))
+        assertFalse(recordFollowsSensor(sessionActive = true, running = false, resumeWindowActive = false, reviewOpen = false)) // paused
+        assertFalse(recordFollowsSensor(sessionActive = true, running = true, resumeWindowActive = true, reviewOpen = false))
+        assertFalse(recordFollowsSensor(sessionActive = true, running = true, resumeWindowActive = false, reviewOpen = true))
         assertEquals(270, uiOrientationFor(true, 270))
         assertEquals(0, uiOrientationFor(false, 270))
     }

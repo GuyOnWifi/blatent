@@ -39,15 +39,19 @@ internal fun snapDeviceOrientation(degrees: Int): Int = when (degrees) {
 }
 
 /**
- * The app is portrait-locked everywhere except while a session is actively
- * recording: idle, paused, review and edit never turn anything.
+ * The Record screen (idle or actively recording) follows the sensor even with
+ * system auto-rotate off. Paused/resume, review and edit stay portrait-locked.
  */
-internal fun isActivelyRecording(running: Boolean, resumeWindowActive: Boolean, reviewOpen: Boolean): Boolean =
-    running && !resumeWindowActive && !reviewOpen
+internal fun recordFollowsSensor(
+    sessionActive: Boolean,
+    running: Boolean,
+    resumeWindowActive: Boolean,
+    reviewOpen: Boolean,
+): Boolean = !resumeWindowActive && !reviewOpen && (!sessionActive || running)
 
-/** The orientation the UI follows: the sensor while actively recording, portrait otherwise. */
-internal fun uiOrientationFor(activelyRecording: Boolean, deviceOrientation: Int): Int =
-    if (activelyRecording) deviceOrientation else 0
+/** The orientation the UI follows: the sensor on Record, portrait while paused/review/edit. */
+internal fun uiOrientationFor(followsSensor: Boolean, deviceOrientation: Int): Int =
+    if (followsSensor) deviceOrientation else 0
 
 /**
  * Upside down (180) is handled by turning the whole activity to reverse

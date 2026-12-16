@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -84,6 +85,7 @@ import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.friends.FriendsRepository
 import com.blatant.latent.feature.friends.Person
 import com.blatant.latent.feature.messages.MessagesRepository
+import com.blatant.latent.feature.group.GroupsTab
 import com.blatant.latent.ui.Copy
 import com.blatant.latent.ui.Routes
 import com.blatant.latent.ui.tabBarClearance
@@ -153,15 +155,22 @@ fun HomeScreen(nav: NavHostController) {
         storyGroups(liveNow.users, friends.friends, activity.items)
     }
     val typed = query.trim().removePrefix("@")
+    // Friends | Groups is a tab on Home, switched in place: the wordmark,
+    // bell/messages pill and bottom bar stay put, exactly like iOS.
+    var groupsTab by rememberSaveable { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(groupsTab) { listState.scrollToItem(0) }
 
     LazyColumn(
         Modifier.fillMaxSize().background(LatentColors.Ink).statusBarsPadding().imePadding(),
+        state = listState,
         contentPadding = PaddingValues(bottom = tabBarClearance()),
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item(key = "header") {
             HomeHeader(
-                onGroups = { nav.navigate(Routes.GROUP) },
+                groupsSelected = groupsTab,
+                onSelectTab = { groupsTab = it },
                 messagesUnread = if (signedIn == true) messagesState.totalUnread else 0,
                 showMessages = signedIn == true,
                 onMessages = { nav.navigate(Routes.MESSAGES) },
@@ -169,14 +178,16 @@ fun HomeScreen(nav: NavHostController) {
                 onActivity = { nav.navigate(Routes.ACTIVITY) },
             )
         }
-        item(key = "search") {
+        if (!groupsTab) item(key = "search") {
             SearchPeopleBar(
                 query = query,
                 onQueryChange = { query = it },
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
             )
         }
-        if (typed.isNotEmpty()) {
+        if (groupsTab) {
+            item(key = "groups") { GroupsTab() }
+        } else if (typed.isNotEmpty()) {
             when {
                 signedIn != true || !Supabase.enabled -> item(key = "search-auth") {
                     SearchHint(
@@ -315,7 +326,8 @@ private fun PromptCard(prompt: NudgePrompt, onLockIn: () -> Unit) {
  */
 @Composable
 private fun HomeHeader(
-    onGroups: () -> Unit,
+    groupsSelected: Boolean,
+    onSelectTab: (Boolean) -> Unit,
     messagesUnread: Int,
     showMessages: Boolean,
     onMessages: () -> Unit,
@@ -394,8 +406,8 @@ private fun HomeHeader(
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-            HomeTab("Friends", selected = true, onClick = {})
-            HomeTab("Groups", selected = false, onClick = onGroups)
+            HomeTab("Friends", selected = !groupsSelected, onClick = { onSelectTab(false) })
+            HomeTab("Groups", selected = groupsSelected, onClick = { onSelectTab(true) })
         }
     }
 }

@@ -77,7 +77,6 @@ import com.blatant.latent.feature.auth.signOutAndClear
 import com.blatant.latent.feature.edit.EditScreen
 import com.blatant.latent.feature.friends.FriendsOfScreen
 import com.blatant.latent.feature.friends.FriendsScreen
-import com.blatant.latent.feature.group.StudyGroupScreen
 import com.blatant.latent.feature.home.HomeScreen
 import com.blatant.latent.feature.messages.ChatScreen
 import com.blatant.latent.feature.messages.MessagesScreen
@@ -96,7 +95,6 @@ object Routes {
     const val SESSION = "session/{sessionId}"
     const val FRIEND = "friend/{handle}"
     const val EDIT = "edit/{sessionId}"
-    const val GROUP = "group"
     const val SETTINGS = "settings"
     const val WELCOME = "welcome"
     const val FRIENDS = "friends"
@@ -261,7 +259,6 @@ fun LatentRoot(nav: NavHostController) {
                 composable(Routes.EDIT) { entry ->
                     EditScreen(nav, entry.arguments?.getString("sessionId") ?: "")
                 }
-                composable(Routes.GROUP) { StudyGroupScreen(nav) }
                 composable(Routes.FRIENDS) { FriendsScreen(nav) }
                 composable(Routes.MESSAGES) { MessagesScreen(nav) }
                 composable(Routes.CHAT) { entry ->

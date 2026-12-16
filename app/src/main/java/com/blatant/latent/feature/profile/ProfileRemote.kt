@@ -174,6 +174,15 @@ internal object ProfileRemote {
         return sessions.map { it.copy(taggedPeople = tagged[it.id].orEmpty()) }
     }
 
+    /** Session id → signed poster URL, for small thumbnails (Activity rows). Missing ids are absent. */
+    suspend fun posterUrls(sessionIds: Collection<String>): Map<String, String> {
+        val ids = sessionIds.filter { it.isNotBlank() }.distinct()
+        if (ids.isEmpty()) return emptyMap()
+        return withMedia(ids.map { Session(id = it, startedAtSec = 0L, durationSec = 0L) })
+            .mapNotNull { s -> s.thumbnailRemoteUrl?.let { s.id to it } }
+            .toMap()
+    }
+
     /**
      * Attaches signed poster/clip URLs from each session's `media` row, using the
      * same rules as the feed: the timelapse row is the clip, the first image is

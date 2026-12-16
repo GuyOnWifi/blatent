@@ -515,8 +515,6 @@ fun SessionCard(
     onToggleMute: (() -> Unit)? = null,
     /** Feed autoplay: draw the clip on the card itself, with no player chrome. */
     autoPlay: Boolean = false,
-    /** Overlay overflow menu (feed cards); hidden on detail where the header owns one. */
-    showMenu: Boolean = true,
 ) {
     val repo = SocialRepository.shared
     val scope = rememberCoroutineScope()
@@ -691,7 +689,6 @@ fun SessionCard(
                         Icon(Icons.Rounded.Person, "In this post", Modifier.size(18.dp), tint = LatentColors.Paper)
                     }
                 }
-                if (showMenu) {
                 // Own posts delete; friends' posts share or open the profile. We have no
                 // report/block endpoint, so those rows stay absent rather than dead.
                 var menu by remember { mutableStateOf(false) }
@@ -758,7 +755,6 @@ fun SessionCard(
                             )
                         }
                     }
-                }
                 }
             }
 

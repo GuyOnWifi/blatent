@@ -1,10 +1,8 @@
 package com.blatant.latent.feature.activity
 
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,16 +11,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,47 +34,52 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
+import com.blatant.latent.feature.friends.FriendsRepository
+import com.blatant.latent.feature.friends.Person
 import com.blatant.latent.feature.home.Avatar
 import com.blatant.latent.ui.Copy
 import com.blatant.latent.ui.Routes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 /**
- * Activity: kudos, comments, mentions, nudges, streaks and friend requests,
- * grouped Today / Yesterday / date. Mirrors the iPhone "Activity." page.
+ * Activity: kudos (one row per session), comments, mentions, nudges, streaks
+ * and friend accepts, under Today / Yesterday / This week / older, with a
+ * Friend requests row on top. Mirrors the iPhone "Activity" page.
  */
 @Composable
 fun ActivityScreen(nav: NavHostController) {
     val snap by ActivityRepository.state.collectAsStateWithLifecycle()
+    val friends by FriendsRepository.state.collectAsStateWithLifecycle()
     val signedIn = rememberSignedIn()
-    val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     LaunchedEffect(signedIn) {
         while (signedIn == true) {
+            launch { FriendsRepository.refresh() }
             ActivityRepository.refresh()
             delay(30_000)
         }
@@ -91,43 +98,31 @@ fun ActivityScreen(nav: NavHostController) {
         else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
     }
 
+    fun open(row: ActivityItem) {
+        val handle = row.handle
+        val sid = row.sessionId
+        when (row.kind) {
+            ActivityKind.Kudos, ActivityKind.CommentLike, ActivityKind.Comment,
+            ActivityKind.Mention, ActivityKind.Nudge -> when {
+                sid != null -> nav.navigate(Routes.session(sid))
+                !handle.isNullOrBlank() -> nav.navigate(Routes.friend(handle))
+            }
+            ActivityKind.FriendRequest ->
+                if (friends.incoming.isNotEmpty()) nav.navigate(Routes.FRIEND_REQUESTS)
+                else if (!handle.isNullOrBlank()) nav.navigate(Routes.friend(handle))
+            else -> if (!handle.isNullOrBlank()) nav.navigate(Routes.friend(handle))
+        }
+    }
+
     Column(
         Modifier
             .fillMaxSize()
             .background(LatentColors.Ink)
             .statusBarsPadding(),
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(LatentColors.Control)
-                    .border(1.dp, LatentColors.Border, CircleShape)
-                    .clickable(role = Role.Button, onClick = ::back)
-                    .semantics { contentDescription = "Back" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = LatentColors.Paper,
-                )
-            }
-            Text(
-                "Activity.",
-                style = LatentTypography.serif.copy(fontSize = 30.sp),
-                color = LatentColors.Paper,
-            )
-        }
+        ActivityHeader(onBack = ::back)
 
+        val incoming = if (signedIn == true) friends.incoming else emptyList()
         when {
             !Supabase.enabled || signedIn == false -> Box(
                 Modifier.fillMaxSize().padding(horizontal = 32.dp),
@@ -156,9 +151,9 @@ fun ActivityScreen(nav: NavHostController) {
                 }
             }
 
-            signedIn == null || !snap.loaded -> ListNote(Copy.LOADING, mono = true)
+            signedIn == null || (!snap.loaded && incoming.isEmpty()) -> ListNote(Copy.LOADING, mono = true)
 
-            snap.failed && snap.items.isEmpty() -> Box(
+            snap.failed && snap.items.isEmpty() && incoming.isEmpty() -> Box(
                 Modifier.fillMaxSize().padding(horizontal = 32.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -177,56 +172,141 @@ fun ActivityScreen(nav: NavHostController) {
                 }
             }
 
-            snap.items.isEmpty() -> ListNote("No activity yet.", mono = false)
+            snap.loaded && snap.items.isEmpty() && incoming.isEmpty() -> ListNote("No activity yet.", mono = false)
 
             else -> {
-                val sections = remember(snap.items) { groupByDay(snap.items) }
+                // Pending requests are covered by the top row; their activity rows would repeat it.
+                val pendingHandles = remember(incoming) { incoming.map { it.handle }.toSet() }
+                val shown = remember(snap.items, pendingHandles) {
+                    snap.items.filterNot { it.kind == ActivityKind.FriendRequest && it.handle in pendingHandles }
+                }
+                val sections = remember(shown) {
+                    val zone = ZoneId.systemDefault()
+                    ActivityLogic.sections(shown, LocalDate.now(zone), zone)
+                }
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 32.dp),
                 ) {
-                    sections.forEach { (label, rows) ->
-                        item(key = "section-$label") {
-                            Text(
-                                label,
-                                style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
-                                color = LatentColors.Paper,
-                                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 6.dp),
-                            )
-                        }
-                        rows.forEach { row ->
-                            item(key = row.id) {
-                                ActivityRow(
-                                    item = row,
-                                    onOpen = {
-                                        val handle = row.handle
-                                        when {
-                                            row.kind == ActivityKind.Comment ||
-                                                row.kind == ActivityKind.Mention ||
-                                                row.kind == ActivityKind.Kudos ||
-                                                row.kind == ActivityKind.Nudge -> {
-                                                val sid = row.sessionId
-                                                if (sid != null) nav.navigate(Routes.session(sid))
-                                                else if (!handle.isNullOrBlank()) nav.navigate(Routes.friend(handle))
-                                            }
-                                            row.kind == ActivityKind.FriendAccepted ||
-                                                row.kind == ActivityKind.FriendRequest -> {
-                                                if (!handle.isNullOrBlank()) nav.navigate(Routes.friend(handle))
-                                                else nav.navigate(Routes.FRIENDS)
-                                            }
-                                            else -> if (!handle.isNullOrBlank()) nav.navigate(Routes.friend(handle))
-                                        }
-                                    },
-                                    onMessage = {
-                                        Toast.makeText(context, "Messages are coming soon.", Toast.LENGTH_SHORT).show()
-                                    },
-                                )
-                            }
+                    if (incoming.isNotEmpty()) {
+                        item(key = "friend-requests") {
+                            FriendRequestsRow(incoming) { nav.navigate(Routes.FRIEND_REQUESTS) }
                         }
                     }
+                    activitySections(sections, snap.thumbnails, ::open)
                 }
             }
         }
+    }
+}
+
+private fun LazyListScope.activitySections(
+    sections: List<Pair<String, List<ActivityItem>>>,
+    thumbnails: Map<String, String>,
+    onOpen: (ActivityItem) -> Unit,
+) {
+    sections.forEach { (label, rows) ->
+        item(key = "section-$label") {
+            Text(
+                label,
+                style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
+                color = LatentColors.Paper,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 6.dp),
+            )
+        }
+        rows.forEach { row ->
+            item(key = row.id) {
+                val thumb = row.thumbnailUrl ?: row.sessionId?.let { thumbnails[it] }
+                ActivityRow(item = row, thumbnail = thumb, onOpen = { onOpen(row) })
+            }
+        }
+    }
+}
+
+/** Plain chevron (no disc), serif "Activity" and the butter square dot of the wordmark. */
+@Composable
+private fun ActivityHeader(onBack: () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .align(Alignment.CenterStart)
+                .size(44.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onBack)
+                .semantics { contentDescription = "Back" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.ChevronLeft,
+                contentDescription = null,
+                modifier = Modifier.size(32.dp),
+                tint = LatentColors.Paper,
+            )
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                "Activity",
+                style = LatentTypography.serif.copy(fontSize = 30.sp, lineHeight = 36.sp),
+                color = LatentColors.Paper,
+            )
+            Box(
+                Modifier
+                    .padding(start = 2.dp, bottom = 9.dp)
+                    .size(6.dp)
+                    .background(LatentColors.Accent),
+            )
+        }
+    }
+}
+
+/** "Friend requests": newest requester's avatar, how many, chevron. Opens the list. */
+@Composable
+private fun FriendRequestsRow(incoming: List<Person>, onOpen: () -> Unit) {
+    val first = incoming.first()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onOpen)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Avatar(first.avatarUrl, first.displayName.ifBlank { first.handle }, 52.dp)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "Friend requests",
+                style = LatentTypography.sansSemibold.copy(fontSize = 15.sp, lineHeight = 20.sp),
+                color = LatentColors.Paper,
+            )
+            val who = first.displayName.ifBlank { first.handle }
+            Text(
+                if (incoming.size > 1) "$who + ${incoming.size - 1} others" else who,
+                style = LatentTypography.sans.copy(fontSize = 14.sp, lineHeight = 19.sp),
+                color = LatentColors.Text2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(LatentColors.Accent),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            incoming.size.toString(),
+            style = LatentTypography.sansSemibold.copy(fontSize = 15.sp),
+            color = LatentColors.Paper,
+        )
+        Spacer(Modifier.width(4.dp))
+        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(22.dp), tint = LatentColors.Text3)
     }
 }
 
@@ -247,11 +327,9 @@ private fun ListNote(text: String, mono: Boolean) {
 @Composable
 private fun ActivityRow(
     item: ActivityItem,
+    thumbnail: String?,
     onOpen: () -> Unit,
-    onMessage: () -> Unit,
 ) {
-    val actor = item.primaryActor
-    val label = actor?.label ?: "Someone"
     val relative = relativeTime(item.createdAt)
     Row(
         Modifier
@@ -260,61 +338,129 @@ private fun ActivityRow(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(52.dp)) {
-            Avatar(actor?.avatarUrl, label, 52.dp)
-            if (item.kind == ActivityKind.Kudos) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(LatentColors.Accent),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Rounded.Favorite,
-                        contentDescription = null,
-                        tint = LatentColors.OnAccent,
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
+        ActorAvatars(item)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = activitySentence(item, relative),
+                style = LatentTypography.sans.copy(fontSize = 15.sp, lineHeight = 21.sp),
+                color = LatentColors.Paper,
+            )
+            if (item.kind == ActivityKind.FriendAccepted) {
+                Spacer(Modifier.height(8.dp))
+                NotifyingPill()
             }
         }
-        Spacer(Modifier.width(14.dp))
-        Text(
-            text = activitySentence(item, relative),
-            style = LatentTypography.sans.copy(fontSize = 15.sp, lineHeight = 21.sp),
-            modifier = Modifier.weight(1f),
-        )
-        if (item.kind == ActivityKind.FriendAccepted) {
-            Spacer(Modifier.width(10.dp))
+        if (item.sessionId != null && item.kind.showsSession()) {
+            Spacer(Modifier.width(12.dp))
+            SessionThumb(thumbnail)
+        }
+    }
+}
+
+/** One avatar, or two overlapping for a grouped row; a heart badge on kudos. */
+@Composable
+private fun ActorAvatars(item: ActivityItem) {
+    val size = 52.dp
+    val a = item.actors.getOrNull(0)
+    val b = item.actors.getOrNull(1)
+    Box(Modifier.size(size)) {
+        if (b != null) {
+            val small: Dp = 38.dp
+            Avatar(b.avatarUrl, b.label, small, Modifier.align(Alignment.TopStart))
             Box(
                 Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(LatentColors.Control)
-                    .clickable(role = Role.Button, onClick = onMessage)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .align(Alignment.BottomEnd)
+                    .size(small + 4.dp)
+                    .offset(x = 2.dp, y = 2.dp)
+                    .clip(CircleShape)
+                    .background(LatentColors.Ink),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    "Message",
-                    style = LatentTypography.sansSemibold.copy(fontSize = 13.sp, lineHeight = 16.sp),
-                    color = LatentColors.Paper,
+                Avatar(a?.avatarUrl, a?.label ?: "Someone", small)
+            }
+        } else {
+            Avatar(a?.avatarUrl, a?.label ?: "Someone", size)
+        }
+        if (item.kind == ActivityKind.Kudos || item.kind == ActivityKind.CommentLike) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 3.dp, y = 3.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(LatentColors.Ink)
+                    .padding(2.dp)
+                    .clip(CircleShape)
+                    .background(LatentColors.Accent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Favorite,
+                    contentDescription = null,
+                    tint = LatentColors.OnAccent,
+                    modifier = Modifier.size(11.dp),
                 )
             }
         }
     }
 }
 
-private fun activitySentence(item: ActivityItem, relative: String): AnnotatedString {
-    val names = namesPhrase(item.actors.map { it.label }, item.others)
-    val safeNames = names.ifBlank { "Someone" }
-    return buildAnnotatedString {
-        withStyle(SpanStyle(color = LatentColors.Paper)) {
-            append(safeNames)
-            append(" ")
+@Composable
+private fun SessionThumb(url: String?) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        Modifier
+            .size(width = 44.dp, height = 56.dp)
+            .clip(shape)
+            .background(LatentColors.Control)
+            .border(1.dp, LatentColors.Border, shape),
+    ) {
+        if (url != null) {
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
+    }
+}
+
+/** Butter outlined pill under "accepted your friend request." */
+@Composable
+private fun NotifyingPill() {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .border(1.dp, LatentColors.Accent, RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.NotificationsNone, null, Modifier.size(14.dp), tint = LatentColors.Accent)
+        Spacer(Modifier.width(5.dp))
+        Text(
+            "Notifying you when they record",
+            style = LatentTypography.sansSemibold.copy(fontSize = 12.sp, lineHeight = 15.sp),
+            color = LatentColors.Accent,
+        )
+    }
+}
+
+private fun activitySentence(item: ActivityItem, relative: String): AnnotatedString {
+    val parts = ActivityLogic.nameParts(item.actors.map { it.label }, item.others)
+    return buildAnnotatedString {
+        parts.forEach { part ->
+            when (part) {
+                is ActivityLogic.NamePart.Name ->
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(part.text) }
+                is ActivityLogic.NamePart.Glue -> append(part.text)
+            }
+        }
+        append(" ")
         val rest = when (item.kind) {
             ActivityKind.Kudos -> "gave your session kudos."
+            ActivityKind.CommentLike -> "liked your comment."
             ActivityKind.Comment -> {
                 val body = item.excerpt?.trim()?.take(140)
                 if (body.isNullOrBlank()) "commented on your session."
@@ -333,57 +479,16 @@ private fun activitySentence(item: ActivityItem, relative: String): AnnotatedStr
                 else "nudged you: $msg"
             }
             ActivityKind.Streak -> "started a streak with you."
-            ActivityKind.Message -> {
-                val msg = item.excerpt?.trim()?.take(140)
-                if (msg.isNullOrBlank()) "sent you a message."
-                else "sent you a message: $msg"
-            }
+            // Filtered out before this point; kept for exhaustiveness.
+            ActivityKind.Message -> "sent you a message."
             ActivityKind.Other -> item.fallbackText?.trim()?.take(160)?.ifBlank { null } ?: "interacted with you."
         }
-        withStyle(SpanStyle(color = LatentColors.Paper)) { append(rest) }
+        append(rest)
         if (relative.isNotBlank()) {
             append("  ")
             withStyle(SpanStyle(color = LatentColors.Text3)) { append(relative) }
         }
     }
-}
-
-private fun namesPhrase(names: List<String>, others: Int): String {
-    val clean = names.map { it.trim() }.filter { it.isNotBlank() }
-    return when {
-        others > 0 && clean.size >= 2 -> {
-            val who = if (others == 1) "1 other" else "$others others"
-            "${clean[0]}, ${clean[1]} and $who"
-        }
-        others > 0 && clean.size == 1 -> {
-            val who = if (others == 1) "1 other" else "$others others"
-            "${clean[0]} and $who"
-        }
-        clean.isEmpty() && others > 0 -> if (others == 1) "1 person" else "$others people"
-        clean.size > 2 -> "${clean.dropLast(1).joinToString(", ")} and ${clean.last()}"
-        else -> clean.joinToString(" and ")
-    }
-}
-
-private fun groupByDay(items: List<ActivityItem>): List<Pair<String, List<ActivityItem>>> {
-    val zone = ZoneId.systemDefault()
-    val today = LocalDate.now(zone)
-    val yesterday = today.minusDays(1)
-    val thisYear = today.year
-    val grouped = LinkedHashMap<String, MutableList<ActivityItem>>()
-    items.sortedByDescending { it.createdAt }.forEach { item ->
-        val date = Instant.ofEpochSecond(item.createdAt).atZone(zone).toLocalDate()
-        val label = when (date) {
-            today -> "Today"
-            yesterday -> "Yesterday"
-            else -> {
-                val pattern = if (date.year == thisYear) "MMM d" else "MMM d, yyyy"
-                date.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
-            }
-        }
-        grouped.getOrPut(label) { mutableListOf() } += item
-    }
-    return grouped.map { it.key to it.value }
 }
 
 private fun relativeTime(epochSec: Long): String {
@@ -393,6 +498,7 @@ private fun relativeTime(epochSec: Long): String {
         seconds < 60 -> "now"
         seconds < 3600 -> "${seconds / 60}m"
         seconds < 86_400 -> "${seconds / 3600}h"
-        else -> "${seconds / 86_400}d"
+        seconds < 7 * 86_400 -> "${seconds / 86_400}d"
+        else -> "${seconds / (7 * 86_400)}w"
     }
 }

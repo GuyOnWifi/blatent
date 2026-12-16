@@ -104,6 +104,7 @@ object Routes {
     const val SETTINGS = "settings"
     const val WELCOME = "welcome"
     const val FRIENDS = "friends"
+    const val FRIEND_REQUESTS = "friend_requests"
     const val SEARCH = "search"
     const val FRIENDS_OF = "friends_of/{handle}"
     const val ACTIVITY = "activity"
@@ -278,6 +279,7 @@ fun LatentRoot(nav: NavHostController) {
                     EditScreen(nav, entry.arguments?.getString("sessionId") ?: "")
                 }
                 composable(Routes.FRIENDS) { FriendsScreen(nav) }
+                composable(Routes.FRIEND_REQUESTS) { com.blatant.latent.feature.friends.FriendRequestsScreen(nav) }
                 composable(Routes.SEARCH) { SearchPeopleScreen(nav) }
                 composable(Routes.MESSAGES) { MessagesScreen(nav) }
                 composable(Routes.CHAT) { entry ->

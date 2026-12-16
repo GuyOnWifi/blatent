@@ -454,7 +454,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         }
         // The "Dimming in N seconds" notice is a one-time-ever hint per install;
         // after it has been shown the dims happen silently with no countdown.
-        if (Prefs.claimDimNotice()) {
+        val noticeSession = session?.id
+        if (noticeSession != null && Prefs.claimDimNotice(noticeSession)) {
             for (i in DIM_COUNTDOWN_SEC downTo 1) {
                 dimCountdown = i
                 delay(1_000)

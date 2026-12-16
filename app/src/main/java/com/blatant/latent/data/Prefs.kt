@@ -31,7 +31,7 @@ object Prefs {
     private val CAMERA_ON = booleanPreferencesKey("camera_on")
     private val AUTO_DIM = booleanPreferencesKey("auto_dim")
     private val DIM_DELAY = intPreferencesKey("dim_delay_sec")
-    private val DIM_NOTICE_SHOWN = booleanPreferencesKey("dim_notice_shown")
+    private val DIM_NOTICE_SESSION = stringPreferencesKey("dim_notice_session")
     private val DIM_VIDEO = stringPreferencesKey("dim_video_brightness")
     private val DIM_CLOCK = stringPreferencesKey("dim_clock_brightness")
     private val ALARM_MODE = stringPreferencesKey("alarm_mode")
@@ -208,15 +208,15 @@ object Prefs {
     suspend fun setDimDelay(sec: Int) = store.edit { it[DIM_DELAY] = sec }
 
     /**
-     * Claims the one-time dimming notice for this install. Returns true only the
-     * first time; the flag is persisted so later dims happen silently.
+     * Claims the dimming notice for [sessionId]: shown once per recording, not
+     * once per install, and not again on re-dim or resume of the same session.
      */
-    suspend fun claimDimNotice(): Boolean {
+    suspend fun claimDimNotice(sessionId: String): Boolean {
         var first = false
         store.edit { p ->
-            if (p[DIM_NOTICE_SHOWN] != true) {
+            if (p[DIM_NOTICE_SESSION] != sessionId) {
                 first = true
-                p[DIM_NOTICE_SHOWN] = true
+                p[DIM_NOTICE_SESSION] = sessionId
             }
         }
         return first

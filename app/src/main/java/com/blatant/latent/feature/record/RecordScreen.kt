@@ -917,6 +917,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     users = liveNow.users,
                     // Dimmed, the pill keeps its outline but drops its fill.
                     outline = dimProgress.value,
+                    expanded = showLiveList,
                     modifier = Modifier
                         .onGloballyPositioned {
                             val p = it.positionInRoot()

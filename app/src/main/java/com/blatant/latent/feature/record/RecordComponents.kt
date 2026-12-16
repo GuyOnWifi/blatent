@@ -321,6 +321,8 @@ internal fun LockedInPill(
     onClick: (() -> Unit)? = null,
     /** 0 = normal filled pill, 1 = dimmed outline style (no fill). */
     outline: Float = 0f,
+    /** True while the live list is open (chevron down); otherwise chevron right. */
+    expanded: Boolean = false,
 ) {
     if (users.isEmpty()) return
     val first = users.first()
@@ -333,8 +335,8 @@ internal fun LockedInPill(
             .border(
                 1.dp,
                 androidx.compose.ui.graphics.lerp(
-                    LatentColors.Border,
-                    LatentColors.Paper.copy(alpha = 0.6f),
+                    LatentColors.Border.copy(alpha = 0.55f),
+                    LatentColors.Paper.copy(alpha = 0.28f),
                     outline.coerceIn(0f, 1f),
                 ),
                 CircleShape,
@@ -364,7 +366,7 @@ internal fun LockedInPill(
         )
         Spacer(Modifier.width(2.dp))
         Icon(
-            NativeIcons.ChevronDown,
+            if (expanded) NativeIcons.ChevronDown else NativeIcons.ChevronRight,
             contentDescription = null,
             tint = LatentColors.Paper.copy(alpha = 0.55f),
             modifier = Modifier.size(16.dp),

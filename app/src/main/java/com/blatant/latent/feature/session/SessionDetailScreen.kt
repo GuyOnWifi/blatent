@@ -359,6 +359,7 @@ private fun DetailCard(
         fullBleed = true,
         mutedState = muted,
         onToggleMute = { SongMute.toggle() },
+        showMenu = false,
         posterOverlay = {
             // iOS floats the newest comments over the clip as speech bubbles, so the
             // video reads as something people are reacting to. We show the two most

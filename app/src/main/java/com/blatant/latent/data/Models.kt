@@ -79,8 +79,12 @@ data class Session(
     val sharedAtSec: Long? = null,
     /** Attached song, pushed as `post_card.song`. */
     val song: Song? = null,
-    /** People tagged in this post, shown under the person badge / "In this post". */
-    val taggedPeople: List<TaggedPerson> = emptyList(),
+    /**
+     * People tagged in this post, shown in the "In this post" sheet. Resolved
+     * best-effort from the shared backend; empty when there are none (or when
+     * the backend has no tagging table reachable from this build).
+     */
+    val taggedPeople: List<FriendProfile> = emptyList(),
 )
 
 /** A person on Latent: your streak, your numbers, your grid. */

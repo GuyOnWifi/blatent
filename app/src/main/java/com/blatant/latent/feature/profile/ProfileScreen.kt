@@ -88,7 +88,6 @@ import com.blatant.latent.core.formatDuration
 import com.blatant.latent.core.formatHours
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
-import com.blatant.latent.data.TaggedPerson
 import com.blatant.latent.data.TagSlice
 import com.blatant.latent.data.TagStyles
 import com.blatant.latent.feature.auth.SignOutPrompt
@@ -161,8 +160,6 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     // Any day inside the selected week/month; reset to today when the period changes.
     var anchorEpochDay by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
     var editing by remember { mutableStateOf(false) }
-    var nudgeOpen by remember { mutableStateOf(false) }
-    var inPost by remember { mutableStateOf<Session?>(null) }
     var streakSheet by remember { mutableStateOf(false) }
 
     val stats = vm.stats
@@ -527,7 +524,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                         gridRows(
                             sessions = gridSessions,
                             onOpen = { nav.navigate(Routes.session(it.id)) },
-                            onTag = { inPost = it },
+                            onPerson = { h -> nav.navigate(Routes.friend(h)) },
                         )
                     }
                     ProfileView.Tagged -> {
@@ -543,7 +540,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                         gridRows(
                             sessions = taggedSessions,
                             onOpen = { nav.navigate(Routes.session(it.id)) },
-                            onTag = { inPost = it },
+                            onPerson = { h -> nav.navigate(Routes.friend(h)) },
                         )
                     }
                 }
@@ -565,35 +562,6 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             },
         )
     }
-    if (nudgeOpen) {
-        NudgeSheet(
-            name = ui.displayName.ifBlank { "@${ui.handle}" },
-            onDismiss = { nudgeOpen = false },
-            onSend = { msg ->
-                scope.launch {
-                    val why = vm.nudge(msg)
-                    Toast.makeText(context, why ?: "Nudged @${ui.handle} to lock in", Toast.LENGTH_SHORT).show()
-                    if (why == null) nudgeOpen = false
-                }
-            },
-            onNudgeMany = {
-                nudgeOpen = false
-                nav.navigate(Routes.FRIENDS)
-            },
-        )
-    }
-    inPost?.let { s ->
-        InThisPostSheet(
-            people = s.taggedPeople,
-            onDismiss = { inPost = null },
-            onPerson = { p ->
-                inPost = null
-                if (p.handle.isNotBlank() && !p.handle.equals(ui.handle, ignoreCase = true)) {
-                    nav.navigate(Routes.friend(p.handle))
-                }
-            },
-        )
-    }
     if (streakSheet) {
         val week = ui.streakWeek ?: StreakWeek.of(ui.sessions)
         StreakSheet(
@@ -608,7 +576,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
 private fun LazyListScope.gridRows(
     sessions: List<Session>,
     onOpen: (Session) -> Unit,
-    onTag: (Session) -> Unit,
+    onPerson: (String) -> Unit,
 ) {
     items(sessions.chunked(3), key = { row -> "row-" + row.first().id }) { row ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -617,7 +585,7 @@ private fun LazyListScope.gridRows(
                     SessionTile(
                         session = s,
                         onClick = { onOpen(s) },
-                        onTagClick = if (s.taggedPeople.isNotEmpty()) ({ onTag(s) }) else null,
+                        onPerson = onPerson,
                     )
                 }
             }
@@ -1142,178 +1110,6 @@ private fun EmptyNote(text: String) {
         color = LatentColors.Text3,
         textAlign = TextAlign.Center,
     )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NudgeSheet(
-    name: String,
-    onDismiss: () -> Unit,
-    onSend: (String) -> Unit,
-    onNudgeMany: () -> Unit,
-) {
-    var message by remember { mutableStateOf("") }
-    val quick = listOf("Lock in", "You've got this", "Let's go")
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = LatentColors.Surface,
-        contentColor = LatentColors.Paper,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = PagePad).padding(bottom = 24.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Help $name lock in",
-                    Modifier.weight(1f),
-                    style = LatentTypography.serif.copy(fontSize = 26.sp),
-                    color = LatentColors.Paper,
-                )
-                BareIcon(Icons.Rounded.Close, "Close", onDismiss)
-            }
-            Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "MESSAGE",
-                    Modifier.weight(1f),
-                    style = LatentTypography.mono.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
-                    color = LatentColors.Text3,
-                )
-                Text(
-                    "${message.length}/100",
-                    style = LatentTypography.mono.copy(fontSize = 11.sp),
-                    color = LatentColors.Text3,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                message,
-                { if (it.length <= 100) message = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Write a message", color = LatentColors.Text3) },
-                minLines = 3,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LatentColors.Accent,
-                    unfocusedBorderColor = LatentColors.Border,
-                    cursorColor = LatentColors.Accent,
-                    focusedTextColor = LatentColors.Paper,
-                    unfocusedTextColor = LatentColors.Paper,
-                    focusedContainerColor = LatentColors.Control,
-                    unfocusedContainerColor = LatentColors.Control,
-                ),
-            )
-            Spacer(Modifier.height(16.dp))
-            Text(
-                "QUICK STARTS",
-                style = LatentTypography.mono.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
-                color = LatentColors.Text3,
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                quick.forEach { q ->
-                    Chip(q, active = message == q) { message = q }
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-            val enabled = message.isNotBlank()
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(if (enabled) LatentColors.Accent else LatentColors.Control)
-                    .clickable(enabled = enabled) { onSend(message.trim()) },
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    Icons.Rounded.Send,
-                    null,
-                    Modifier.size(18.dp),
-                    tint = if (enabled) LatentColors.OnAccent else LatentColors.Text3,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "Send nudge",
-                    style = LatentTypography.sansSemibold,
-                    color = if (enabled) LatentColors.OnAccent else LatentColors.Text3,
-                )
-            }
-            Spacer(Modifier.height(4.dp))
-            TextButton(onClick = onNudgeMany, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                Text("Nudge many", color = LatentColors.Text2)
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun InThisPostSheet(
-    people: List<TaggedPerson>,
-    onDismiss: () -> Unit,
-    onPerson: (TaggedPerson) -> Unit,
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = LatentColors.Surface,
-        contentColor = LatentColors.Paper,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = PagePad).padding(bottom = 24.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "In this post",
-                    Modifier.weight(1f),
-                    style = LatentTypography.serif.copy(fontSize = 26.sp),
-                    color = LatentColors.Paper,
-                )
-                BareIcon(Icons.Rounded.Close, "Close", onDismiss)
-            }
-            Spacer(Modifier.height(12.dp))
-            if (people.isEmpty()) {
-                Text(
-                    "No one is tagged in this post.",
-                    style = LatentTypography.sans,
-                    color = LatentColors.Text3,
-                )
-            } else {
-                people.forEach { p ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onPerson(p) }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        com.blatant.latent.feature.home.Avatar(
-                            p.avatarUrl,
-                            p.displayName.ifBlank { p.handle },
-                            40.dp,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                p.displayName.ifBlank { "@${p.handle}" },
-                                style = LatentTypography.sansSemibold,
-                                color = LatentColors.Paper,
-                            )
-                            if (p.handle.isNotBlank()) {
-                                Text(
-                                    "@${p.handle}",
-                                    style = LatentTypography.sans.copy(fontSize = 13.sp),
-                                    color = LatentColors.Text2,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 /** Your name, handle and bio. Saved to the local "me" row; pushed up when signed in. */

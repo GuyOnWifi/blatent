@@ -5,6 +5,7 @@ import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
 import com.blatant.latent.data.TagStyles
 import com.blatant.latent.data.remote.MediaUrls
+import com.blatant.latent.data.remote.PostPeople
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.data.remote.withNetworkTimeout
 import io.github.jan.supabase.auth.auth
@@ -128,19 +129,49 @@ internal object ProfileRemote {
     }.getOrNull()
 
     /** What a friend chose to share: everything except Private, newest first. */
-    suspend fun sharedSessions(userId: String): List<Session> = withNetworkTimeout {
-        val sessions = Supabase.client.from("sessions")
-            .select(Columns.raw("id, started_at, duration_secs, visibility, feed_published_at, work_type:work_types(label), kudos(count), comments(count)")) {
-                filter {
-                    eq("owner_id", userId)
-                    neq("visibility", Privacy.Private.wire)
+    suspend fun sharedSessions(userId: String): List<Session> {
+        val sessions = withNetworkTimeout {
+            val rows = Supabase.client.from("sessions")
+                .select(Columns.raw("id, started_at, duration_secs, visibility, feed_published_at, work_type:work_types(label), kudos(count), comments(count)")) {
+                    filter {
+                        eq("owner_id", userId)
+                        neq("visibility", Privacy.Private.wire)
+                    }
+                    order("started_at", Order.DESCENDING)
+                    limit(500)
                 }
-                order("started_at", Order.DESCENDING)
-                limit(500)
-            }
-            .decodeList<JsonObject>()
-            .mapNotNull { it.toSession() }
-        withMedia(sessions)
+                .decodeList<JsonObject>()
+                .mapNotNull { it.toSession() }
+            withMedia(rows)
+        }
+        val tagged = PostPeople.forSessions(sessions.map { it.id })
+        return sessions.map { it.copy(taggedPeople = tagged[it.id].orEmpty()) }
+    }
+
+    /**
+     * Posts [userId] is tagged in, newest first, for the profile's tagged tab.
+     * Returns an empty list when the backend's tagging table isn't reachable.
+     */
+    suspend fun taggedSessions(userId: String): List<Session> {
+        val ids = PostPeople.taggedSessionIds(userId).toList()
+        if (ids.isEmpty()) return emptyList()
+        val sessions = withNetworkTimeout {
+            ids.chunked(100).flatMap { batch ->
+                Supabase.client.from("sessions")
+                    .select(Columns.raw("id, started_at, duration_secs, visibility, feed_published_at, work_type:work_types(label), kudos(count), comments(count)")) {
+                        filter {
+                            isIn("id", batch)
+                            neq("visibility", Privacy.Private.wire)
+                        }
+                        order("started_at", Order.DESCENDING)
+                        limit(500)
+                    }
+                    .decodeList<JsonObject>()
+                    .mapNotNull { it.toSession() }
+            }.let { withMedia(it) }
+        }
+        val tagged = PostPeople.forSessions(sessions.map { it.id })
+        return sessions.map { it.copy(taggedPeople = tagged[it.id].orEmpty()) }
     }
 
     /**

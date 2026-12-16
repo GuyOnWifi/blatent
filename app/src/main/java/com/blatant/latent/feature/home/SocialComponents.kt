@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -85,6 +86,7 @@ import androidx.compose.ui.res.stringResource
 import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.local.AppDatabase
+import com.blatant.latent.feature.session.InThisPostSheet
 import com.blatant.latent.ui.Copy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -381,6 +383,7 @@ fun SessionCard(
         s.sharedAtSec ?: (s.startedAtSec + s.durationSec)
     }
     val sharedLabel = remember(sharedAt) { relativeTime(sharedAt) }
+    var showPeople by remember(s.id) { mutableStateOf(false) }
 
     // Remember what the server said when this card's numbers arrived, so a local
     // toggle moves the count from that base instead of double counting. Keyed on the
@@ -583,6 +586,20 @@ fun SessionCard(
             if (posterOverlay != null) {
                 posterOverlay()
             }
+            if (s.taggedPeople.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable(role = Role.Button, onClickLabel = "In this post") { showPeople = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Person, "In this post", Modifier.size(18.dp), tint = LatentColors.Paper)
+                }
+            }
             Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
                 s.tag?.trim()?.takeIf(String::isNotEmpty)?.let { tag ->
                     Text(
@@ -702,6 +719,18 @@ fun SessionCard(
                 color = LatentColors.Text3,
             )
         }
+    }
+    if (showPeople) {
+        InThisPostSheet(
+            people = s.taggedPeople,
+            onDismiss = { showPeople = false },
+            onPerson = onProfile?.let { f ->
+                { handle: String ->
+                    showPeople = false
+                    f(handle)
+                }
+            },
+        )
     }
 }
 

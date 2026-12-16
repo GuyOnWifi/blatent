@@ -8,7 +8,9 @@ import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,8 +25,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +38,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -46,6 +51,7 @@ import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.formatDuration
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
+import com.blatant.latent.feature.session.InThisPostSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -60,8 +66,9 @@ import java.io.File
 fun SessionTile(
     session: Session,
     onClick: () -> Unit,
-    onTagClick: (() -> Unit)? = null,
+    onPerson: ((String) -> Unit)? = null,
 ) {
+    var showPeople by remember(session.id) { mutableStateOf(false) }
     Box(
         Modifier
             .fillMaxWidth()
@@ -72,22 +79,6 @@ fun SessionTile(
             .clickable(onClick = onClick),
     ) {
         Poster(session, Modifier.fillMaxSize())
-
-        // A tagged post wears a small person badge; tapping it opens "In this post".
-        if (session.taggedPeople.isNotEmpty()) {
-            Box(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .then(if (onTagClick != null) Modifier.clickable(onClick = onTagClick) else Modifier),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Person, "In this post", Modifier.size(13.dp), tint = LatentColors.Paper)
-            }
-        }
 
         // scrim so the duration reads on a bright desk lamp
         Box(
@@ -103,19 +94,51 @@ fun SessionTile(
             style = LatentTypography.mono.copy(fontSize = 11.sp),
             color = LatentColors.Paper,
         )
-        if (session.privacy != Privacy.Private) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f)),
-                contentAlignment = Alignment.Center,
+        if (session.taggedPeople.isNotEmpty() || session.privacy != Privacy.Private) {
+            Row(
+                Modifier.align(Alignment.TopEnd).padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.Public, "Shared", Modifier.size(13.dp), tint = LatentColors.Paper)
+                if (session.taggedPeople.isNotEmpty()) {
+                    Box(
+                        Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .clickable(role = Role.Button, onClickLabel = "In this post") {
+                                showPeople = true
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Person, "In this post", Modifier.size(14.dp), tint = LatentColors.Paper)
+                    }
+                }
+                if (session.privacy != Privacy.Private) {
+                    Box(
+                        Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Public, "Shared", Modifier.size(13.dp), tint = LatentColors.Paper)
+                    }
+                }
             }
         }
+    }
+    if (showPeople) {
+        InThisPostSheet(
+            people = session.taggedPeople,
+            onDismiss = { showPeople = false },
+            onPerson = onPerson?.let { f ->
+                { handle: String ->
+                    showPeople = false
+                    f(handle)
+                }
+            },
+        )
     }
 }
 

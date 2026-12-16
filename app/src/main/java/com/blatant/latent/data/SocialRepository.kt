@@ -7,6 +7,7 @@ import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.remote.CommentKudos
 import com.blatant.latent.data.remote.KudosCounts
 import com.blatant.latent.data.remote.MediaUrls
+import com.blatant.latent.data.remote.PostPeople
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.data.remote.withNetworkTimeout
 import io.github.jan.supabase.auth.auth
@@ -347,6 +348,10 @@ class SocialRepository(private val db: AppDatabase) {
             val kudosJob = async {
                 runCatchingCancellable { KudosCounts.fetch(pageIds) }.getOrNull()
             }
+            // People tagged in these posts, for the "In this post" sheet. Best-effort
+            // and outside the main query so an unavailable tagging table never blocks
+            // the feed or drops media.
+            val peopleJob = async { PostPeople.forSessions(pageIds) }
             val rows = runCatchingCancellable {
                 Supabase.client.from("media")
                     .select(Columns.raw("id, session_id, kind, storage_key, thumbnail_key, preview, position")) {
@@ -385,6 +390,7 @@ class SocialRepository(private val db: AppDatabase) {
                 }.distinct().map { key -> async { key to MediaUrls.resolve(key) } }.awaitAll().toMap()
             }
             val kudos = kudosJob.await()
+            val people = peopleJob.await()
             if (kudos != null && myId != null) {
                 _myKudos.update { mine -> mine - pageIds.toSet() + kudos.mine }
             }
@@ -418,7 +424,7 @@ class SocialRepository(private val db: AppDatabase) {
                         )
                     }
                 }
-                out
+                out.copy(taggedPeople = people[item.session.id].orEmpty())
             }
         }
     }

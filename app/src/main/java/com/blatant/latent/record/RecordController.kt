@@ -78,11 +78,22 @@ object RecordController {
      * foreground service. Call from the foreground; Android only lets a
      * camera service start while you are looking at the app.
      */
-    fun start(context: Context, mode: SessionMode, targetSec: Long?, cameraOn: Boolean) {
+    fun start(
+        context: Context,
+        mode: SessionMode,
+        targetSec: Long?,
+        cameraOn: Boolean,
+        startOrientationDegrees: Int = 0,
+    ) {
         val app = context.applicationContext
         CameraRecorder.init(app)
         val withCamera = cameraOn && CameraRecorder.hasPermission(app)
-        val session = SessionManager.start(mode = mode, cameraOn = withCamera, targetSec = targetSec)
+        val session = SessionManager.start(
+            mode = mode,
+            cameraOn = withCamera,
+            targetSec = targetSec,
+            startOrientationDegrees = startOrientationDegrees,
+        )
         if (withCamera) CameraRecorder.beginSession(session.id)
         silenceNotifications(app)
         ContextCompat.startForegroundService(app, Intent(app, SessionService::class.java))

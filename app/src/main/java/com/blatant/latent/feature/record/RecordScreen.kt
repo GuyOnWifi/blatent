@@ -168,6 +168,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     // The sliders button opens the display pane, not the focus sheet.
     var showDisplayPane by rememberSaveable { mutableStateOf(false) }
+    var showCancelSheet by rememberSaveable { mutableStateOf(false) }
+    var reviewOpen by rememberSaveable { mutableStateOf(false) }
     var locked by rememberSaveable { mutableStateOf(false) }
 
     // The top-right red dot is a visibility switch for the "locked in" pill only:
@@ -260,6 +262,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             mode = mode,
             targetSec = if (mode == SessionMode.TIMER) timerSec else null,
             cameraOn = cameraOn,
+            // Clip orientation is locked to how the phone is held at start.
+            startOrientationDegrees = deviceOrientation,
         )
     }
 
@@ -599,6 +603,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Modifier
                 .align(topAlign)
                 .padding(topPad)
+                .zIndex(5f)
                 .graphicsLayer { rotationZ = uprightRotation.value },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -743,7 +748,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 OverlayIcon(
                     icon = Icons.Rounded.Pause,
                     contentDescription = "Pause the clock",
-                    onClick = { SessionManager.pause() },
+                    // Pause opens the same 15-minute paused/resume screen as stop.
+                    onClick = { RecordController.finish(context) },
                     enabled = running && !locked,
                     uprightRotation = uprightRotation,
                 )
@@ -856,6 +862,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Box(
                 Modifier
                     .fillMaxWidth()
+                    .zIndex(6f)
                     .offset { IntOffset(0, pillBottomPx.roundToInt() + gap) },
                 contentAlignment = Alignment.TopCenter,
             ) {
@@ -889,25 +896,43 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
-        // Stopped session inside its 15-minute resume window: countdown with
-        // Resume / Save. Sits over the paused card (the stop itself pauses the
-        // clock) and never lets the clock or a camera tap leak through.
+        // Paused / stopped session (15-minute window): the recorded timelapse
+        // plays full screen with the countdown, top icons, resume record button,
+        // check-to-review and cancel sheet. Replaces the old resume card.
         val resumeWin by RecordController.resumeWindow.collectAsStateWithLifecycle()
         if (resumeWin.active) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(LatentColors.Ink.copy(alpha = 0.55f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {},
-                contentAlignment = Alignment.Center,
-            ) {
-                ResumeWindowPanel(
-                    modifier = Modifier.uprightCounterRotation(uprightRotation),
-                )
-            }
+            PausedRecordingScreen(
+                clipPath = resumeWin.clipPath,
+                remainingSec = resumeWin.remainingSec,
+                liveUsers = liveNow.users,
+                showLockedIn = showLockedIn,
+                onLockedInClick = { showLiveList = !showLiveList },
+                onClose = { showCancelSheet = true },
+                onResume = { RecordController.resumeStoppedSession(context) },
+                onCheck = { reviewOpen = true },
+                modifier = Modifier.zIndex(3f),
+            )
+        }
+        if (reviewOpen && resumeWin.active) {
+            ReviewScreen(
+                clipPath = resumeWin.clipPath,
+                onClose = { reviewOpen = false },
+                onNext = {
+                    reviewOpen = false
+                    RecordController.saveStoppedSession(context)
+                },
+                modifier = Modifier.zIndex(8f),
+            )
+        }
+        if (showCancelSheet) {
+            CancelRecordingSheet(
+                onDismiss = { showCancelSheet = false },
+                onDiscard = {
+                    showCancelSheet = false
+                    reviewOpen = false
+                    RecordController.discard(context)
+                },
+            )
         }
 
         // paused: the clock stopped because you left, or you paused it

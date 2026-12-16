@@ -6,6 +6,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.draw.rotate
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -71,6 +72,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -746,70 +750,120 @@ private fun StoryRings(
     onOpenFriend: (String) -> Unit,
 ) {
     val open = groups.firstOrNull { it.status.key == expanded }
-    // One row, two states: the stacks, or the opened group's people replacing
-    // them in place (no second row, no heading). The row scrolls sideways in
-    // both states; unfolding only adds the small name/timer line under a
-    // stack, so the feed shifts by that label height alone.
-    if (open == null) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            groups.forEach { group ->
-                StoryGroupRing(
-                    group = group,
-                    active = false,
-                    onClick = { onToggle(group.status.key) },
-                )
+    // Keep the last opened group so the closing animation can slide its people
+    // back into the stack while everything fades.
+    var lastOpen by remember { mutableStateOf<StoryGroup?>(null) }
+    LaunchedEffect(open) { if (open != null) lastOpen = open }
+    val shown = open ?: lastOpen
+    val progress = remember { Animatable(if (open != null) 1f else 0f) }
+    LaunchedEffect(expanded) {
+        progress.animateTo(
+            targetValue = if (open != null) 1f else 0f,
+            animationSpec = tween(280, easing = FastOutSlowInEasing),
+        )
+    }
+    val density = LocalDensity.current
+    val screenW = LocalConfiguration.current.screenWidthDp.dp
+    val diameter = screenW * 0.19f
+    val stackOffset = diameter * 0.2f
+    val collapsedHeight = diameter + 26.dp
+    val openedHeight = if (shown?.status == RingStatus.Live) diameter + 36.dp else diameter + 24.dp
+    val rowHeight by animateDpAsState(
+        targetValue = if (open == null) collapsedHeight else openedHeight,
+        animationSpec = tween(280, easing = FastOutSlowInEasing),
+        label = "storyRowHeight",
+    )
+    Box(Modifier.fillMaxWidth().height(rowHeight)) {
+        if (progress.value < 1f) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .graphicsLayer { alpha = 1f - progress.value },
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                groups.forEach { group ->
+                    StoryGroupRing(
+                        group = group,
+                        active = false,
+                        diameter = diameter,
+                        stackOffset = stackOffset,
+                        onClick = { onToggle(group.status.key) },
+                    )
+                }
             }
         }
-    } else {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(start = 10.dp, end = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            // Back chevron collapses the row to the stacks again.
-            Box(
+        if (progress.value > 0f && shown != null) {
+            val stackIndex = groups.indexOfFirst { it.status.key == shown.status.key }.coerceAtLeast(0)
+            val stackW = diameter + stackOffset * (minOf(3, shown.people.size) - 1).coerceAtLeast(0).toFloat()
+            val backW = 30.dp
+            val gap = 10.dp
+            val stackCenter = 18.dp + (stackW + 12.dp) * stackIndex.toFloat() + stackW / 2
+            val firstTargetCenter = 10.dp + backW + gap + diameter / 2
+            val slideFromPx = with(density) { (stackCenter - firstTargetCenter).toPx() }
+            Row(
                 Modifier
-                    .padding(top = 13.dp)
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(LatentColors.Control)
-                    .clickable(role = Role.Button, onClickLabel = "Back to stacks") {
-                        onToggle(open.status.key)
-                    },
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 10.dp, end = 18.dp)
+                    .graphicsLayer { alpha = progress.value },
+                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalAlignment = Alignment.Top,
             ) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                    contentDescription = "Back to stacks",
-                    tint = LatentColors.Text2,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
-            open.people.forEach { ring ->
-                ExpandedRing(open.status, ring, onOpenFriend)
+                // Back chevron: small dark circle with a thin "<", centred on the circles.
+                Box(
+                    Modifier
+                        .padding(top = (diameter - 30.dp) / 2)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(LatentColors.Control)
+                        .clickable(role = Role.Button, onClickLabel = "Back to stacks") {
+                            onToggle(shown.status.key)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "<",
+                        style = LatentTypography.sans.copy(fontSize = 17.sp),
+                        color = LatentColors.Paper.copy(alpha = 0.9f),
+                    )
+                }
+                shown.people.forEachIndexed { i, ring ->
+                    val targetOffsetPx = slideFromPx
+                    ExpandedRing(
+                        status = shown.status,
+                        ring = ring,
+                        diameter = diameter,
+                        onOpenFriend = onOpenFriend,
+                        modifier = Modifier.graphicsLayer {
+                            translationX = (1f - progress.value) * targetOffsetPx
+                        },
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun StoryGroupRing(group: StoryGroup, active: Boolean, onClick: () -> Unit) {
+private fun StoryGroupRing(
+    group: StoryGroup,
+    active: Boolean,
+    diameter: Dp,
+    stackOffset: Dp,
+    onClick: () -> Unit,
+) {
     val label = when (group.status) {
         RingStatus.Live -> "Live"
         RingStatus.Nudged -> "Nudged"
         RingStatus.Done -> "Done"
     }
     val a11y = if (group.people.size == 1) "$label, 1 friend" else "$label, ${group.people.size} friends"
+    val shown = group.people.take(3)
+    val ringColor = Color(0xFF4F4B40)
+    val stackWidth = diameter + stackOffset * (shown.size - 1).coerceAtLeast(0)
     Column(
         Modifier
             .clip(RoundedCornerShape(14.dp))
@@ -818,52 +872,41 @@ private fun StoryGroupRing(group: StoryGroup, active: Boolean, onClick: () -> Un
             .padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val shown = group.people.take(3)
-        val outer = 56.dp
-        val ringWidth = if (active) 3.dp else 2.dp
-        val gap = if (active) 4.dp else 3.dp
-        val inner = outer - ringWidth * 2f - gap * 2f
-        val stackWidth = outer + 12.dp * (shown.size - 1).coerceAtLeast(0).toFloat()
-        Box(Modifier.width(stackWidth).height(outer)) {
+        Box(Modifier.width(stackWidth).height(diameter)) {
             shown.forEachIndexed { i, ring ->
+                val inner = diameter - 8.dp
                 Box(
                     Modifier
-                        .offset(x = (12 * i).dp)
+                        .offset(x = stackOffset * i)
                         .zIndex((3 - i).toFloat())
-                        .size(outer)
+                        .size(diameter)
                         .clip(CircleShape)
                         .background(LatentColors.Ink)
-                        .border(
-                            ringWidth,
-                            if (active) group.status.ring else group.status.ring.copy(alpha = 0.85f),
-                            CircleShape,
-                        )
-                        .padding(gap),
+                        .border(2.dp, ringColor, CircleShape)
+                        .padding(3.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Avatar(ring.avatarUrl, ring.displayName.ifBlank { ring.handle }, inner)
                 }
             }
         }
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(5.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // One status gutter for all three: same 13 dp box, same optical centre,
-            // so the counts line up whether the mark is a disc or a glyph.
             Box(Modifier.size(13.dp), contentAlignment = Alignment.Center) {
                 when (group.status) {
                     RingStatus.Live -> Box(
-                        Modifier.size(7.dp).clip(CircleShape).background(LatentColors.Recording),
+                        Modifier.size(8.dp).clip(CircleShape).background(LatentColors.Recording),
                     )
                     RingStatus.Nudged -> Icon(
                         Icons.Rounded.WavingHand,
                         contentDescription = null,
-                        tint = LatentColors.Paper,
+                        tint = LatentColors.Accent,
                         modifier = Modifier.size(13.dp),
                     )
                     RingStatus.Done -> Icon(
                         Icons.Rounded.Check,
                         contentDescription = null,
-                        tint = LatentColors.Paper,
+                        tint = LatentColors.Text2,
                         modifier = Modifier.size(13.dp),
                     )
                 }
@@ -872,21 +915,7 @@ private fun StoryGroupRing(group: StoryGroup, active: Boolean, onClick: () -> Un
             Text(
                 "${group.people.size}",
                 style = LatentTypography.sans.copy(fontSize = 13.sp),
-                color = LatentColors.Paper,
-            )
-            // The arrow turns with the panel: same state, same 260 ms.
-            val turn by animateFloatAsState(
-                targetValue = if (active) 180f else 0f,
-                animationSpec = tween(260, easing = FastOutSlowInEasing),
-                label = "storyGroupArrow",
-            )
-            Icon(
-                Icons.Rounded.KeyboardArrowDown,
-                contentDescription = null,
-                tint = LatentColors.Text3,
-                modifier = Modifier
-                    .size(16.dp)
-                    .rotate(turn),
+                color = LatentColors.Text2,
             )
         }
     }
@@ -896,10 +925,10 @@ private fun StoryGroupRing(group: StoryGroup, active: Boolean, onClick: () -> Un
 private fun ExpandedRing(
     status: RingStatus,
     ring: StoryRing,
+    diameter: Dp,
     onOpenFriend: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    // Live people get a red running timer under their name; tick it locally from
-    // the presence elapsed time so it keeps counting between refreshes.
     var liveSec by remember(ring.handle, ring.elapsedSec) {
         mutableLongStateOf(ring.elapsedSec ?: 0L)
     }
@@ -911,10 +940,10 @@ private fun ExpandedRing(
             }
         }
     }
-    val accent = status.ring
+    val ringColor = Color(0xFF4F4B40)
     Column(
-        Modifier
-            .width(66.dp)
+        modifier
+            .width(diameter + 12.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(role = Role.Button) { onOpenFriend(ring.handle) }
             .semantics {
@@ -922,24 +951,24 @@ private fun ExpandedRing(
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(56.dp)) {
+        Box(Modifier.size(diameter)) {
             Box(
                 Modifier
-                    .size(56.dp)
+                    .size(diameter)
                     .clip(CircleShape)
                     .background(LatentColors.Ink)
-                    .border(2.dp, accent, CircleShape)
+                    .border(2.dp, ringColor, CircleShape)
                     .padding(3.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Avatar(ring.avatarUrl, ring.displayName.ifBlank { ring.handle }, 46.dp)
+                Avatar(ring.avatarUrl, ring.displayName.ifBlank { ring.handle }, diameter - 8.dp)
             }
             when (status) {
                 RingStatus.Live -> Box(
                     Modifier
                         .align(Alignment.BottomEnd)
                         .offset(x = 1.dp, y = 1.dp)
-                        .size(12.dp)
+                        .size(15.dp)
                         .clip(CircleShape)
                         .background(LatentColors.Recording)
                         .border(2.dp, LatentColors.Ink, CircleShape),
@@ -948,7 +977,7 @@ private fun ExpandedRing(
                     Modifier
                         .align(Alignment.BottomEnd)
                         .offset(x = 2.dp, y = 2.dp)
-                        .size(19.dp)
+                        .size(22.dp)
                         .clip(CircleShape)
                         .background(LatentColors.Ink),
                     contentAlignment = Alignment.Center,
@@ -957,7 +986,7 @@ private fun ExpandedRing(
                         Icons.Rounded.WavingHand,
                         contentDescription = null,
                         tint = LatentColors.Accent,
-                        modifier = Modifier.size(12.dp),
+                        modifier = Modifier.size(13.dp),
                     )
                 }
                 RingStatus.Done -> Unit
@@ -966,16 +995,16 @@ private fun ExpandedRing(
         Spacer(Modifier.height(5.dp))
         Text(
             ring.displayName.ifBlank { ring.handle },
-            style = LatentTypography.sans.copy(fontSize = 12.sp),
+            style = LatentTypography.sans.copy(fontSize = 13.sp),
             color = LatentColors.Paper,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         if (status == RingStatus.Live && ring.elapsedSec != null) {
-            Spacer(Modifier.height(1.dp))
+            Spacer(Modifier.height(2.dp))
             Text(
                 formatClock(liveSec),
-                style = LatentTypography.sans.copy(fontSize = 11.sp),
+                style = LatentTypography.mono.copy(fontSize = 12.sp),
                 color = LatentColors.Recording,
                 maxLines = 1,
             )

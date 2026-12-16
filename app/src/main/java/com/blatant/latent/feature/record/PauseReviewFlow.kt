@@ -1,0 +1,920 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package com.blatant.latent.feature.record
+
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.CropRotate
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Gesture
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import com.blatant.latent.core.LatentColors
+import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.core.formatClock
+import com.blatant.latent.data.LiveNowUser
+import kotlinx.coroutines.delay
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private fun mutedText(text: String) =
+    LatentTypography.sans.copy(fontSize = 13.sp, lineHeight = 17.sp)
+
+/** A tiny looping/reviewing video surface backed by ExoPlayer. */
+@Composable
+internal fun ClipPlayer(
+    path: String?,
+    modifier: Modifier = Modifier,
+    looping: Boolean = true,
+    playing: Boolean = true,
+    speed: Float = 1f,
+    onProgress: ((Long, Long) -> Unit)? = null,
+    onPlayer: ((ExoPlayer) -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val player = remember { ExoPlayer.Builder(context).build() }
+    DisposableEffect(Unit) {
+        onDispose { runCatching { player.release() } }
+    }
+    LaunchedEffect(path) {
+        if (path != null) {
+            player.setMediaItem(MediaItem.fromUri(Uri.fromFile(java.io.File(path))))
+            player.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            player.prepare()
+            player.playWhenReady = playing
+            onPlayer?.invoke(player)
+        }
+    }
+    LaunchedEffect(playing) { player.playWhenReady = playing }
+    LaunchedEffect(speed) { runCatching { player.setPlaybackSpeed(speed) } }
+    if (onProgress != null) {
+        LaunchedEffect(player) {
+            while (true) {
+                onProgress(player.currentPosition.coerceAtLeast(0L), player.duration.coerceAtLeast(0L))
+                delay(100)
+            }
+        }
+    }
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                this.player = player
+            }
+        },
+        update = { it.player = player },
+    )
+}
+
+/** The paused screen from pause-resume.jpg, replacing the old resume card. */
+@Composable
+internal fun PausedRecordingScreen(
+    clipPath: String?,
+    remainingSec: Long,
+    liveUsers: List<LiveNowUser>,
+    showLockedIn: Boolean,
+    onLockedInClick: () -> Unit,
+    onClose: () -> Unit,
+    onResume: () -> Unit,
+    onCheck: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val m = remainingSec.coerceAtLeast(0) / 60
+    val s = remainingSec.coerceAtLeast(0) % 60
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {}
+    ) {
+        // Timelapse so far plays full screen behind.
+        ClipPlayer(
+            path = clipPath,
+            modifier = Modifier.fillMaxSize(),
+            looping = true,
+            playing = true,
+        )
+        // Top countdown pill, center.
+        Column(
+            Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 16.dp)
+                .widthIn(max = 300.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color.Black.copy(alpha = 0.62f))
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = LatentColors.Accent)) {
+                        append("%d:%02d".format(m, s))
+                    }
+                    append(" left to resume")
+                },
+                style = LatentTypography.sansSemibold.copy(fontSize = 15.sp),
+                color = LatentColors.Paper,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                "before it automatically ends as a draft",
+                style = LatentTypography.sans.copy(fontSize = 13.sp),
+                color = LatentColors.Paper.copy(alpha = 0.92f),
+                textAlign = TextAlign.Center,
+            )
+        }
+        // Locked In pill under the countdown, only if it was on.
+        if (showLockedIn && liveUsers.isNotEmpty()) {
+            LockedInPill(
+                users = liveUsers,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 86.dp),
+                onClick = onLockedInClick,
+            )
+        }
+        // X top left cancels.
+        Box(
+            Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 14.dp, top = 14.dp)
+                .size(40.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClickLabel = "Cancel recording") { onClose() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Close, "Cancel recording", Modifier.size(22.dp), tint = LatentColors.Paper)
+        }
+        // Thin progress line above the bottom controls.
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(bottom = 150.dp)
+                .height(1.5.dp)
+                .background(LatentColors.Paper.copy(alpha = 0.75f))
+        )
+        // Bottom: record button resumes, round check continues to review.
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(150.dp),
+        ) {
+            RecordButton(
+                recording = false,
+                enabled = true,
+                onClick = onResume,
+                modifier = Modifier.align(Alignment.Center),
+            )
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 42.dp)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(LatentColors.Control)
+                    .border(1.dp, LatentColors.Border, CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "Finish and review") { onCheck() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Check, "Finish and review", Modifier.size(22.dp), tint = LatentColors.Paper)
+            }
+        }
+    }
+}
+
+/** Cancel-this-recording sheet from pause-cancel-sheet.jpg. */
+@Composable
+internal fun CancelRecordingSheet(
+    onDismiss: () -> Unit,
+    onDiscard: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = LatentColors.Surface,
+        contentColor = LatentColors.Paper,
+        dragHandle = null,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxSize(0.94f)
+                .padding(horizontal = 22.dp)
+                .padding(top = 12.dp, bottom = 26.dp),
+        ) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .width(44.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(LatentColors.Text3.copy(alpha = 0.6f))
+            )
+            Spacer(Modifier.height(18.dp))
+            Text(
+                "Cancel this recording?",
+                style = LatentTypography.sansSemibold.copy(fontSize = 23.sp),
+                color = LatentColors.Paper,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "The session and its timelapse will be discarded. Nothing is saved.",
+                style = LatentTypography.sans.copy(fontSize = 16.sp, lineHeight = 21.sp),
+                color = LatentColors.Text2,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                "Keep recording",
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClick = onDismiss)
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                style = LatentTypography.sansSemibold.copy(fontSize = 17.sp),
+                color = LatentColors.Paper,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Discard recording",
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClick = onDiscard)
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                style = LatentTypography.sansSemibold.copy(fontSize = 17.sp),
+                color = LatentColors.Recording,
+            )
+        }
+    }
+}
+
+/** Review screen from review-screen.jpg (after the paused check button). */
+@Composable
+internal fun ReviewScreen(
+    clipPath: String?,
+    onClose: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var editOpen by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {}
+    ) {
+        ClipPlayer(
+            path = clipPath,
+            modifier = Modifier.fillMaxSize(),
+            onProgress = { pos, dur ->
+                if (dur > 0) progress = (pos.toFloat() / dur).coerceIn(0f, 1f)
+            },
+        )
+        Box(
+            Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 14.dp, top = 14.dp)
+                .size(40.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClickLabel = "Close review", onClick = onClose),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Close, "Close review", Modifier.size(22.dp), tint = LatentColors.Paper)
+        }
+        // Right tool column.
+        Column(
+            Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 12.dp, top = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            ReviewTool(Icons.Rounded.ContentCut, "Edit video") { editOpen = true }
+            ReviewTool(Icons.Rounded.CropRotate, "Rotate")
+            ReviewTool(Icons.Rounded.VisibilityOff, "Hide")
+            ReviewTool(Icons.Rounded.AutoAwesome, "Sparkle")
+            ReviewTool(Icons.Rounded.Gesture, "Draw")
+            ReviewTool(Icons.Rounded.TextFields, "Text")
+        }
+        // "+" add pill near the bottom of the video.
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 152.dp)
+                .width(120.dp)
+                .height(44.dp)
+                .clip(RoundedCornerShape(50))
+                .background(LatentColors.Control.copy(alpha = 0.86f))
+                .clickable(role = Role.Button, onClickLabel = "Add") {},
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("+", style = LatentTypography.sans.copy(fontSize = 26.sp), color = LatentColors.Paper)
+        }
+        // Progress line at the video bottom.
+        Row(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 122.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .weight(0.55f)
+                    .height(2.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(LatentColors.Paper.copy(alpha = 0.85f))
+            )
+            Box(
+                Modifier
+                    .weight(0.45f)
+                    .height(2.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(LatentColors.Paper.copy(alpha = 0.3f))
+            )
+        }
+        // Next button.
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 18.dp, vertical = 34.dp)
+                .fillMaxWidth()
+                .height(52.dp)
+                .clip(RoundedCornerShape(50))
+                .background(LatentColors.Paper)
+                .clickable(role = Role.Button, onClick = onNext),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "Next  \u2192",
+                style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
+                color = LatentColors.Ink,
+            )
+        }
+    }
+    if (editOpen) {
+        EditVideoSheet(
+            clipPath = clipPath,
+            onDismiss = { editOpen = false },
+            onDone = { editOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun ReviewTool(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit = {},
+) {
+    Box(
+        Modifier
+            .size(46.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, Modifier.size(23.dp), tint = LatentColors.Paper)
+    }
+}
+
+private data class VideoPiece(val start: Float, val end: Float)
+
+private data class EditSnapshot(
+    val pieces: List<VideoPiece>,
+    val speed: Float,
+)
+
+/**
+ * "Edit video" sheet from edit-video.jpg: filmstrip with gold trim handles and
+ * a fixed white playhead, Split / Delete / Speed, undo, and duration updates.
+ */
+@Composable
+internal fun EditVideoSheet(
+    clipPath: String?,
+    onDismiss: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pieces = remember { mutableStateListOf(VideoPiece(0f, 1f)) }
+    var selected by remember { mutableStateOf<Int?>(null) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var speedOpen by remember { mutableStateOf(false) }
+    var undoStack by remember { mutableStateOf(listOf<EditSnapshot>()) }
+    var playheadFrac by remember { mutableFloatStateOf(0f) }
+    var positionMs by remember { mutableStateOf(0L) }
+    var durationMs by remember { mutableStateOf(0L) }
+    var playing by remember { mutableStateOf(false) }
+    var playerRef by remember { mutableStateOf<ExoPlayer?>(null) }
+    var showDeleteHint by remember { mutableStateOf(false) }
+    var deletedFromSec by remember { mutableStateOf<Int?>(null) }
+    val scroll = rememberScrollState()
+
+    val sourceSec = (durationMs / 1000f).takeIf { it > 0.1f } ?: 6f
+    fun effectiveSec(list: List<VideoPiece>, sp: Float): Float {
+        val kept = list.sumOf { (it.end - it.start).toDouble() }.toFloat()
+        return kept * sourceSec / sp.coerceAtLeast(0.1f)
+    }
+    fun totalSourceFraction(): Float = pieces.sumOf { (it.end - it.start).toDouble() }.toFloat()
+    fun pushUndo() {
+        undoStack = undoStack + EditSnapshot(pieces.toList(), speed)
+    }
+    fun seekTo(fractionInKept: Float) {
+        val totalKept = totalSourceFraction().coerceAtLeast(0.0001f)
+        val targetKept = fractionInKept.coerceIn(0f, 1f) * totalKept
+        var acc = 0f
+        var src = pieces.firstOrNull()?.start ?: 0f
+        for (p in pieces) {
+            val len = p.end - p.start
+            if (targetKept <= acc + len) {
+                src = p.start + (targetKept - acc)
+                break
+            }
+            acc += len
+            src = p.end
+        }
+        playheadFrac = src.coerceIn(0f, 1f)
+        runCatching { playerRef?.seekTo((src * durationMs).toLong()) }
+    }
+
+    LaunchedEffect(clipPath) { playing = true }
+    LaunchedEffect(showDeleteHint) {
+        if (showDeleteHint) {
+            delay(1500)
+            showDeleteHint = false
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = LatentColors.Ink,
+        contentColor = LatentColors.Paper,
+        dragHandle = null,
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+        ) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 10.dp)
+                    .width(44.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(LatentColors.Text3.copy(alpha = 0.55f))
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(top = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClickLabel = "Close editor", onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, "Close editor", Modifier.size(24.dp), tint = LatentColors.Paper)
+                }
+                Text(
+                    "Edit video",
+                    Modifier.weight(1f),
+                    style = LatentTypography.sansSemibold.copy(fontSize = 17.sp),
+                    color = LatentColors.Paper,
+                    textAlign = TextAlign.Center,
+                )
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(LatentColors.Paper)
+                        .clickable(role = Role.Button, onClick = onDone)
+                        .padding(horizontal = 18.dp, vertical = 9.dp),
+                ) {
+                    Text("Done", style = LatentTypography.sansSemibold.copy(fontSize = 15.sp), color = LatentColors.Ink)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            // Preview.
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                ClipPlayer(
+                    path = clipPath,
+                    modifier = Modifier
+                        .heightIn(max = 430.dp)
+                        .widthIn(max = 240.dp)
+                        .fillMaxWidth(0.72f)
+                        .clip(RoundedCornerShape(4.dp)),
+                    looping = false,
+                    playing = playing,
+                    speed = speed,
+                    onProgress = { pos, dur ->
+                        positionMs = pos
+                        durationMs = dur
+                    },
+                    onPlayer = { playerRef = it },
+                )
+            }
+            // Transport row: play, time, undo.
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClickLabel = if (playing) "Pause" else "Play") {
+                            playing = !playing
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (playing) Icons.Rounded.Timer else Icons.Rounded.PlayArrow,
+                        if (playing) "Pause" else "Play",
+                        Modifier.size(24.dp),
+                        tint = LatentColors.Paper,
+                    )
+                }
+                Text(
+                    "%s / %s".format(
+                        formatClock((positionMs / 1000L).coerceAtLeast(0)),
+                        formatClock(effectiveSec(pieces, speed).roundToInt().toLong()),
+                    ),
+                    Modifier.weight(1f),
+                    style = LatentTypography.mono.copy(fontSize = 13.sp),
+                    color = LatentColors.Paper,
+                    textAlign = TextAlign.Center,
+                )
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = undoStack.isNotEmpty(), role = Role.Button, onClickLabel = "Undo") {
+                            val prev = undoStack.lastOrNull() ?: return@clickable
+                            undoStack = undoStack.dropLast(1)
+                            pieces.clear(); pieces.addAll(prev.pieces)
+                            speed = prev.speed
+                            selected = null
+                            deletedFromSec = null
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Undo,
+                        "Undo",
+                        Modifier.size(22.dp),
+                        tint = if (undoStack.isEmpty()) LatentColors.Text3.copy(alpha = 0.4f) else LatentColors.Paper,
+                    )
+                }
+            }
+            // Length change label after a delete.
+            val oldSec = deletedFromSec
+            if (oldSec != null) {
+                val newSec = effectiveSec(pieces, speed).roundToInt()
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "${oldSec}s",
+                        style = LatentTypography.sansSemibold.copy(
+                            fontSize = 19.sp,
+                            textDecoration = TextDecoration.LineThrough,
+                        ),
+                        color = LatentColors.Paper.copy(alpha = 0.7f),
+                    )
+                    Text(
+                        "  \u2192  ",
+                        style = LatentTypography.sansSemibold.copy(fontSize = 19.sp),
+                        color = LatentColors.Paper.copy(alpha = 0.7f),
+                    )
+                    Text(
+                        "${newSec}s",
+                        style = LatentTypography.sansSemibold.copy(fontSize = 19.sp),
+                        color = LatentColors.Paper,
+                    )
+                }
+            }
+            // Timeline: second labels, filmstrip pieces, gold handles, fixed playhead.
+            val density = LocalDensity.current
+            val viewportPx = with(density) { 360.dp.toPx() }
+            val contentWidthDp = 360.dp
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(116.dp),
+            ) {
+                val totalDur = effectiveSec(pieces, speed).coerceAtLeast(0.1f)
+                // Second ruler labels above the strip.
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(22.dp)
+                        .horizontalScroll(scroll),
+                ) {
+                    val step = 1f
+                    var t = 0f
+                    while (t <= totalDur + step) {
+                        Box(Modifier.width(62.dp), contentAlignment = Alignment.CenterStart) {
+                            Text(
+                                formatClock(t.roundToInt().toLong()),
+                                style = LatentTypography.mono.copy(fontSize = 11.sp),
+                                color = LatentColors.Text2,
+                            )
+                        }
+                        t += step
+                    }
+                }
+                // The strip itself.
+                Row(
+                    Modifier
+                        .padding(top = 22.dp)
+                        .fillMaxWidth()
+                        .height(66.dp)
+                        .horizontalScroll(scroll),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Leading gold trim handle.
+                    GoldHandle()
+                    pieces.forEachIndexed { index, piece ->
+                        val isSelected = selected == index
+                        val w = (62.dp * max(0.35f, (piece.end - piece.start) * sourceSec / speed)).coerceAtLeast(48.dp)
+                        Box(
+                            Modifier
+                                .width(w)
+                                .height(64.dp)
+                                .clip(RoundedCornerShape(if (isSelected) 10.dp else 2.dp))
+                                .background(Color(0xFF2A2622))
+                                .then(
+                                    if (isSelected) Modifier.border(2.dp, LatentColors.Accent, RoundedCornerShape(10.dp))
+                                    else Modifier
+                                )
+                                .clickable(role = Role.Button, onClickLabel = "Select piece ${index + 1}") {
+                                    selected = if (selected == index) null else index
+                                }
+                                .padding(horizontal = 3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            // Simple filmstrip cells.
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                repeat(3) {
+                                    Box(
+                                        Modifier
+                                            .width(w / 4 - 2.dp)
+                                            .height(46.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(Color(0xFF4A4239))
+                                    )
+                                }
+                            }
+                        }
+                        GoldHandle()
+                    }
+                }
+                // Fixed white playhead.
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 20.dp)
+                        .width(2.dp)
+                        .height(72.dp)
+                        .background(Color.White)
+                )
+                if (showDeleteHint) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 2.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            "Tap a piece to delete it",
+                            style = LatentTypography.sans.copy(fontSize = 13.sp),
+                            color = LatentColors.Paper,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (speedOpen) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("T", style = LatentTypography.mono.copy(fontSize = 13.sp), color = LatentColors.Text2)
+                    Slider(
+                        value = speed,
+                        onValueChange = { speed = it },
+                        valueRange = 0.5f..4f,
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = LatentColors.Paper,
+                            activeTrackColor = LatentColors.Accent,
+                            inactiveTrackColor = LatentColors.Control,
+                        ),
+                    )
+                    Text("R", style = LatentTypography.mono.copy(fontSize = 13.sp), color = LatentColors.Text2)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "%.1f\u00d7".format(speed),
+                        style = LatentTypography.mono.copy(fontSize = 13.sp),
+                        color = LatentColors.Paper,
+                    )
+                }
+            }
+            // Bottom tool row: Split, Delete, Speed.
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 20.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                EditTool(Icons.Rounded.ContentCut, "Split", enabled = true) {
+                    // Split the piece containing the playhead.
+                    val totalKept = totalSourceFraction().coerceAtLeast(0.0001f)
+                    val targetKept = playheadFrac.coerceIn(0f, 1f) * totalKept
+                    var acc = 0f
+                    var splitIdx = -1
+                    var splitAt = 0f
+                    for ((i, p) in pieces.withIndex()) {
+                        val len = p.end - p.start
+                        if (targetKept > acc + 0.02f * totalKept && targetKept < acc + len - 0.02f * totalKept) {
+                            splitIdx = i
+                            splitAt = p.start + (targetKept - acc)
+                            break
+                        }
+                        acc += len
+                    }
+                    if (splitIdx >= 0) {
+                        pushUndo()
+                        val p = pieces[splitIdx]
+                        pieces.removeAt(splitIdx)
+                        pieces.add(splitIdx, VideoPiece(p.start, splitAt))
+                        pieces.add(splitIdx + 1, VideoPiece(splitAt, p.end))
+                        selected = null
+                    }
+                }
+                EditTool(Icons.Rounded.DeleteOutline, "Delete", enabled = true) {
+                    val sel = selected
+                    if (sel == null) {
+                        showDeleteHint = true
+                    } else {
+                        val oldTotal = effectiveSec(pieces, speed).roundToInt()
+                        if (pieces.size > 1) {
+                            pushUndo()
+                            pieces.removeAt(sel)
+                            selected = null
+                            deletedFromSec = oldTotal
+                        }
+                    }
+                }
+                EditTool(Icons.Rounded.Timer, "Speed", enabled = true) {
+                    speedOpen = !speedOpen
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoldHandle() {
+    Box(
+        Modifier
+            .width(10.dp)
+            .height(64.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(LatentColors.Accent),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.width(1.5.dp).height(18.dp).background(LatentColors.Ink.copy(alpha = 0.55f)))
+    }
+}
+
+@Composable
+private fun EditTool(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            icon,
+            label,
+            Modifier.size(24.dp),
+            tint = if (enabled) LatentColors.Paper else LatentColors.Text3,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            label,
+            style = LatentTypography.sans.copy(fontSize = 13.sp),
+            color = if (enabled) LatentColors.Paper else LatentColors.Text3,
+        )
+    }
+}

@@ -45,6 +45,13 @@ data class ActiveSession(
     val pauseReason: PauseReason? = null,
     /** Wall-clock second the clock stopped; drives the 15 minute grace. */
     val pausedAtSec: Long? = null,
+    /**
+     * Physical device orientation (0/90/180/270 clockwise) when recording
+     * started. Locks the saved clip's orientation for the whole session: 90/270
+     * -> landscape 1280x720 upright clip, 0 -> portrait 720x1280. Rotation
+     * mid-session never changes it.
+     */
+    val startOrientationDegrees: Int = 0,
 ) {
     /**
      * What the big clock shows. A stopwatch counts up, a timer counts down to
@@ -141,6 +148,7 @@ object SessionManager {
         mode: SessionMode = SessionMode.STOPWATCH,
         cameraOn: Boolean = true,
         targetSec: Long? = null,
+        startOrientationDegrees: Int = 0,
     ): ActiveSession {
         if (_state.value != null) finish()
         val s = ActiveSession(
@@ -154,6 +162,7 @@ object SessionManager {
             phase = PomodoroPhase.FOCUS,
             phaseRound = 1,
             leftApp = false,
+            startOrientationDegrees = ((startOrientationDegrees % 360) + 360) % 360,
         )
         _state.value = s
         persist()

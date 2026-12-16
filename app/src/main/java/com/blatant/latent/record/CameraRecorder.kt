@@ -197,6 +197,9 @@ object CameraRecorder {
         .build()
 
     // ---- encoder thread state (touched only on [executor]) ----
+    /** Locked at session start: 0/90/180/270 physical orientation for clip video. */
+    private var sessionStartOrientation = 0
+    private var sessionLandscape = false
     private var encoder: TimelapseEncoder? = null
     private var encoderFile: File? = null
     private var encoderSessionId: String? = null
@@ -310,6 +313,11 @@ object CameraRecorder {
             encoder?.abandon()
             if (trackedSessionId != sessionId) {
                 trackedSessionId = sessionId
+                // Locked once per session from how the phone was held at start,
+                // including pause/resume, appended segments and process-death
+                // restore (the session's persisted field supplies it again).
+                sessionStartOrientation = SessionManager.state.value?.startOrientationDegrees ?: 0
+                sessionLandscape = sessionStartOrientation == 90 || sessionStartOrientation == 270
                 completedSegments.clear()
                 partSeq = 2
                 // A resume after process death has no in-memory segment list:
@@ -323,11 +331,11 @@ object CameraRecorder {
             // when the session ends.
             val target = if (completedSegments.isEmpty()) file
             else sessionFile(sessionId, "part${partSeq++}.mp4")
-            // Camera and encoder stay in portrait no matter how the phone is
-            // held: the preview never rotates or reframes. Only the UI glyphs
-            // turn in place on the Record screen.
-            val w = 720
-            val h = 1280
+            // Clip orientation follows the start pose only: started sideways
+            // -> landscape 1280x720 that plays upright; started upright ->
+            // portrait 720x1280. The on-screen preview still never changes.
+            val w = if (sessionLandscape) 1280 else 720
+            val h = if (sessionLandscape) 720 else 1280
             encoder = TimelapseEncoder(target, width = w, height = h)
             encoderFile = target
             encoderSessionId = sessionId
@@ -987,7 +995,11 @@ object CameraRecorder {
             } else if (proxy.width <= 0 || proxy.height <= 0) {
                 null
             } else {
-                transformYuv(proxy, proxy.imageInfo.rotationDegrees, mirrorFrames, w, h, scratch)
+                // Encode-path rotation only: add the locked start pose to the
+                // camera's own rotation so a sideways-started clip lands upright
+                // at 1280x720. The preview use case is untouched.
+                val encodeRotation = (proxy.imageInfo.rotationDegrees + sessionStartOrientation) % 360
+                transformYuv(proxy, encodeRotation, mirrorFrames, w, h, scratch)
                 scratch
             }
         } catch (t: Throwable) {

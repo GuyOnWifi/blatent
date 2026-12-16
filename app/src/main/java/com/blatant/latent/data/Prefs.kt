@@ -38,6 +38,7 @@ object Prefs {
     private val NOTIF_CATEGORIES = stringPreferencesKey("notif_categories_off")
     private val NOTIF_PROMPT_ASKED = booleanPreferencesKey("notif_prompt_asked")
     private val LIVE_ALERTS_OFF = stringPreferencesKey("live_alerts_off")
+    private val DISMISSED_SUGGESTIONS = stringPreferencesKey("dismissed_friend_suggestions")
     private val NOTIFICATIONS = booleanPreferencesKey("notifications_on")
     private val SPEED = stringPreferencesKey("speed")
     private val CLOCK_STYLE = stringPreferencesKey("clock_style")
@@ -231,6 +232,16 @@ object Prefs {
     suspend fun setLiveAlert(handle: String, on: Boolean) = store.edit { p ->
         val off = (p[LIVE_ALERTS_OFF]?.split(",")?.filter(String::isNotBlank)?.toSet() ?: emptySet())
         p[LIVE_ALERTS_OFF] = (if (on) off - handle else off + handle).joinToString(",")
+    }
+    /** Friend suggestions you tapped x on; never suggested again on this device. */
+    val dismissedSuggestions: Flow<Set<String>> by lazy {
+        store.data.map { p ->
+            p[DISMISSED_SUGGESTIONS]?.split(",")?.filter(String::isNotBlank)?.toSet() ?: emptySet()
+        }
+    }
+    suspend fun dismissSuggestion(userId: String) = store.edit { p ->
+        val cur = p[DISMISSED_SUGGESTIONS]?.split(",")?.filter(String::isNotBlank)?.toSet() ?: emptySet()
+        p[DISMISSED_SUGGESTIONS] = (cur + userId).joinToString(",")
     }
     suspend fun setNotificationsOn(on: Boolean) = store.edit { it[NOTIFICATIONS] = on }
     suspend fun setUsageSharing(on: Boolean) = store.edit { it[USAGE_SHARING] = on }

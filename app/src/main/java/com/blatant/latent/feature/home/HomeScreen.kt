@@ -141,12 +141,6 @@ fun HomeScreen(nav: NavHostController) {
     // The bell wears an unread dot when Activity has something new to read.
     val activity by ActivityRepository.state.collectAsStateWithLifecycle()
 
-    var query by rememberSaveable { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<Person>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
-    // "The server couldn't answer" is not "nobody matched": keep them apart.
-    var searchFailed by remember { mutableStateOf(false) }
-    var searchAttempt by remember { mutableIntStateOf(0) }
     var expandedGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var nudgeStatuses by remember { mutableStateOf<Map<String, String>?>(null) }
 
@@ -161,31 +155,6 @@ fun HomeScreen(nav: NavHostController) {
         }
     }
 
-    LaunchedEffect(query, searchAttempt, signedIn) {
-        val raw = query.trim().removePrefix("@")
-        if (signedIn != true || !Supabase.enabled || raw.length < 2) {
-            results = emptyList()
-            searching = false
-            searchFailed = false
-            return@LaunchedEffect
-        }
-        searching = true
-        searchFailed = false
-        delay(300)
-        val outcome = FriendsRepository.search(query)
-        // search_people only answers with people you've never added, so a friend
-        // you type by name would come back as "No one found". Fold in the graph
-        // we already hold, the same way the Friends page does.
-        val q = raw.lowercase()
-        val known = FriendsRepository.state.value.let { it.friends + it.incoming + it.sent }
-            .filter { p ->
-                p.handle.lowercase().contains(q) || p.displayName.lowercase().contains(q)
-            }
-        results = (outcome.getOrDefault(emptyList()) + known).distinctBy { it.id }
-        searchFailed = outcome.isFailure && results.isEmpty()
-        searching = false
-    }
-
     val groups = remember(liveNow.users, friends.friends, nudgeStatuses) {
         storyGroups(liveNow.users, friends.friends, nudgeStatuses)
     }
@@ -196,7 +165,6 @@ fun HomeScreen(nav: NavHostController) {
         val known = key == RingStatus.Live.key || nudgeStatuses != null
         if (known && groups.none { it.status.key == key }) expandedGroup = null
     }
-    val typed = query.trim().removePrefix("@")
     // Friends | Groups is a tab on Home, switched in place: the wordmark,
     // bell/messages pill and bottom bar stay put, exactly like iOS.
     var groupsTab by rememberSaveable { mutableStateOf(false) }
@@ -229,7 +197,7 @@ fun HomeScreen(nav: NavHostController) {
             )
         }
     }
-    val showingFeed = !groupsTab && typed.isEmpty() && signedIn == true
+    val showingFeed = !groupsTab && signedIn == true
     val activeItem = remember(autoPlayId, feed.items) {
         autoPlayId?.let { id -> feed.items.firstOrNull { it.session.id == id } }
     }
@@ -263,58 +231,12 @@ fun HomeScreen(nav: NavHostController) {
         }
         if (!groupsTab) item(key = "search") {
             SearchPeopleBar(
-                query = query,
-                onQueryChange = { query = it },
+                onOpen = { nav.navigate(Routes.FRIENDS) },
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
             )
         }
         if (groupsTab) {
             item(key = "groups") { GroupsTab() }
-        } else if (typed.isNotEmpty()) {
-            when {
-                signedIn != true || !Supabase.enabled -> item(key = "search-auth") {
-                    SearchHint(
-                        body = if (Supabase.enabled) "Sign in to search people."
-                        else "This build has no backend key, so search can't find anyone.",
-                        action = if (Supabase.enabled) "Sign in" else null,
-                        onAction = { AuthPrompt.show() },
-                    )
-                }
-                typed.length < 2 -> item(key = "search-short") {
-                    SearchHint("Type at least 2 characters to search people.")
-                }
-                searchFailed -> item(key = "search-failed") {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
-                        Text("Couldn't search right now.", style = LatentTypography.sans, color = LatentColors.Text2)
-                        Spacer(Modifier.height(10.dp))
-                        SmallPill("Retry", enabled = !searching) { searchAttempt++ }
-                    }
-                }
-                results.isEmpty() && searching -> item(key = "search-busy") {
-                    Text(
-                        "Searching…",
-                        Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                        style = LatentTypography.mono,
-                        color = LatentColors.Text3,
-                    )
-                }
-                results.isEmpty() -> item(key = "search-empty") {
-                    SearchHint("No one found for \"$typed\".")
-                }
-                else -> {
-                    item(key = "search-caption") {
-                        Text(
-                            "PEOPLE · ${results.size}",
-                            Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 4.dp),
-                            style = LatentTypography.mono.copy(fontSize = 10.sp, letterSpacing = 1.4.sp),
-                            color = LatentColors.Text3,
-                        )
-                    }
-                    items(results, key = { "search-${it.id}" }) { p ->
-                        SearchResultRow(p, onOpen = { nav.navigate(Routes.friend(p.handle)) })
-                    }
-                }
-            }
         } else {
             if (groups.isNotEmpty()) {
                 item(key = "stories") {
@@ -548,126 +470,25 @@ private fun androidx.compose.foundation.layout.RowScope.HomeTab(
 /** Rounded "Search people" field under the Friends / Groups tabs. */
 @Composable
 private fun SearchPeopleBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
+    onOpen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Not a field any more: like iOS, tapping it pushes the Friends page, which
+    // owns search, invites, suggestions, requests and the friend list.
     Row(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(50))
             .background(LatentColors.Control)
             .border(1.dp, LatentColors.Border, RoundedCornerShape(50))
-            .padding(
-                start = 16.dp,
-                end = if (query.isNotEmpty()) 6.dp else 16.dp,
-                top = 12.dp,
-                bottom = 12.dp,
-            ),
+            .clickable(role = Role.Button, onClickLabel = "Open Friends", onClick = onOpen)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Rounded.Search, null, Modifier.size(19.dp), tint = LatentColors.Text3)
         Spacer(Modifier.width(10.dp))
-        BasicTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            singleLine = true,
-            textStyle = LatentTypography.sans.copy(color = LatentColors.Paper),
-            cursorBrush = SolidColor(LatentColors.Accent),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            modifier = Modifier.weight(1f),
-            decorationBox = { inner ->
-                Box(contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) {
-                        Text("Search people", style = LatentTypography.sans, color = LatentColors.Text2)
-                    }
-                    inner()
-                }
-            },
-        )
-        if (query.isNotEmpty()) {
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) { onQueryChange("") }
-                    .semantics { contentDescription = "Clear search" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Close, null, Modifier.size(17.dp), tint = LatentColors.Text2)
-            }
-        }
+        Text("Search people", style = LatentTypography.sans, color = LatentColors.Text2)
     }
-}
-
-@Composable
-private fun SearchHint(body: String, action: String? = null, onAction: () -> Unit = {}) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
-        Text(body, style = LatentTypography.sans, color = LatentColors.Text2)
-        if (action != null) {
-            Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = onAction,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = LatentColors.Accent,
-                    contentColor = LatentColors.OnAccent,
-                ),
-            ) { Text(action, style = LatentTypography.sansSemibold) }
-        }
-    }
-}
-
-@Composable
-private fun SearchResultRow(p: Person, onOpen: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Avatar(p.avatarUrl, p.displayName.ifBlank { p.handle }, 42.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                p.displayName.ifBlank { p.handle },
-                style = LatentTypography.sansSemibold,
-                color = LatentColors.Paper,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "@${p.handle}",
-                style = LatentTypography.sans.copy(fontSize = 13.sp),
-                color = LatentColors.Text3,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Icon(
-            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            null,
-            Modifier.size(18.dp),
-            tint = LatentColors.Text3,
-        )
-    }
-}
-
-@Composable
-private fun SmallPill(label: String, enabled: Boolean, onClick: () -> Unit) {
-    Text(
-        label,
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(LatentColors.Control)
-            .border(1.dp, LatentColors.Border, RoundedCornerShape(50))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
-        color = if (enabled) LatentColors.Paper else LatentColors.Text3,
-    )
 }
 
 // ------------------------------------------------------------- story rings

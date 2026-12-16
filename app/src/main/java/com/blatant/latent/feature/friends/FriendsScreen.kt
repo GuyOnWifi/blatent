@@ -4,6 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.ContactsContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -12,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,25 +29,35 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,27 +74,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.core.ui.AccentPeriodText
 import com.blatant.latent.R
 import com.blatant.latent.data.InviteRepository
+import com.blatant.latent.data.Prefs
 import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
+import com.blatant.latent.feature.nudge.NudgeGate
 import com.blatant.latent.feature.nudge.NudgeSheetPrompt
 import com.blatant.latent.feature.nudge.NudgeTarget
 import com.blatant.latent.ui.Routes
@@ -87,13 +105,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Friends: find someone and ask, answer the people who asked you, take back a
- * request they haven't answered, and open a friend's page. All of it is the
- * shared backend; nothing here is stored on the phone.
+ * Friends, the page "Search people" on Home pushes: search and add, invite
+ * (Messages, Share, Copy link, Contacts), people you may know, answer the
+ * people who asked you, take back a request, and your friends with their
+ * streaks and live-alert bells. All of it is the shared backend; only the
+ * dismissed suggestions and the local alert switch live on the phone.
  */
 @Composable
 fun FriendsScreen(nav: NavHostController) {
     val snap by FriendsRepository.state.collectAsStateWithLifecycle()
+    val extras by FriendsExtras.state.collectAsStateWithLifecycle()
+    val alertsOff by Prefs.liveAlertsOff.collectAsState(initial = emptySet())
     val signedIn = rememberSignedIn()
     val scope = rememberCoroutineScope()
 
@@ -105,7 +127,10 @@ fun FriendsScreen(nav: NavHostController) {
     var searchFailed by remember { mutableStateOf(false) }
     var searchAttempt by remember { mutableIntStateOf(0) }
     var note by remember { mutableStateOf<String?>(null) }
-    var sortByName by rememberSaveable { mutableStateOf(false) }
+    var sortName by rememberSaveable { mutableStateOf(FriendSort.Default.name) }
+    val sort = FriendSort.entries.firstOrNull { it.name == sortName } ?: FriendSort.Default
+    var sortMenu by remember { mutableStateOf(false) }
+    var showQr by remember { mutableStateOf(false) }
     val busy: SnapshotStateList<String> = remember { mutableStateListOf() }
     val context = LocalContext.current
 
@@ -113,8 +138,14 @@ fun FriendsScreen(nav: NavHostController) {
     LaunchedEffect(signedIn) {
         while (signedIn == true) {
             FriendsRepository.refresh()
+            FriendsExtras.refresh()
             delay(20_000)
         }
+    }
+    // Suggestions need the graph first (to leave out people you already know),
+    // and are slower to build, so they load once per visit after it lands.
+    LaunchedEffect(signedIn, snap.loaded) {
+        if (signedIn == true && snap.loaded) FriendsExtras.refreshSuggestions()
     }
     LaunchedEffect(query, searchAttempt) {
         if (query.trim().removePrefix("@").length < 2) {
@@ -155,44 +186,64 @@ fun FriendsScreen(nav: NavHostController) {
         return InviteRepository.linkFor(code)
     }
 
-    fun copyInvite() {
-        if ("copy-link" in busy) return
-        busy += "copy-link"
+    fun inviteLine(link: String) =
+        "${context.getString(R.string.invite_sender)}: come lock in with me on Latent. " +
+            "Prop your phone up, hit record, and watch the hours stack up. $link"
+
+    /** Loads the link once, then hands it to [use]; says so when it can't. */
+    fun withLink(key: String, use: (String) -> Unit) {
+        if (key in busy) return
+        busy += key
         scope.launch {
             val link = inviteLink()
             if (link == null) {
                 note = "Couldn't load your invite code. Check your connection and try again."
-                busy -= "copy-link"
-                return@launch
+            } else {
+                use(link)
             }
-            val copied = runCatching {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Latent invite link", link))
-            }.isSuccess
-            note = if (copied) "Link copied." else "Couldn't copy your link. Try again."
-            busy -= "copy-link"
+            busy -= key
         }
     }
 
-    fun shareInvite() {
-        if ("share-link" in busy) return
-        busy += "share-link"
-        scope.launch {
-            val link = inviteLink()
-            if (link == null) {
-                note = "Couldn't load your invite code. Check your connection and try again."
-                busy -= "share-link"
-                return@launch
-            }
-            val line = "${context.getString(R.string.invite_sender)}: come lock in with me on Latent. " +
-                "Prop your phone up, hit record, and watch the hours stack up. $link"
-            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, line)
-            val shared = runCatching {
-                context.startActivity(Intent.createChooser(send, null))
-            }.isSuccess
-            if (!shared) note = "Couldn't open the share sheet."
-            busy -= "share-link"
-        }
+    fun copyInvite() = withLink("copy-link") { link ->
+        val copied = runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Latent invite link", link))
+        }.isSuccess
+        note = if (copied) "Link copied." else "Couldn't copy your link. Try again."
+    }
+
+    fun shareInvite() = withLink("share-link") { link ->
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, inviteLine(link))
+        val shared = runCatching { context.startActivity(Intent.createChooser(send, null)) }.isSuccess
+        if (!shared) note = "Couldn't open the share sheet."
+    }
+
+    /** A text message with the invite, to [number] when we have one. */
+    fun smsInvite(number: String?) = withLink("sms-link") { link ->
+        val uri = Uri.parse("smsto:" + (number?.let(Uri::encode) ?: ""))
+        val sms = Intent(Intent.ACTION_SENDTO, uri).putExtra("sms_body", inviteLine(link))
+        val opened = runCatching { context.startActivity(sms) }.isSuccess
+        if (!opened) note = "No messaging app to send the invite with."
+    }
+
+    // Contacts: the system picker hands back one phone number with a one-off
+    // read grant, so there's no contacts permission to ask for.
+    val pickContact = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val uri = res.data?.data ?: return@rememberLauncherForActivityResult
+        val number = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                null, null, null,
+            )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull()
+        smsInvite(number)
+    }
+
+    fun openContacts() {
+        val pick = Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
+        if (runCatching { pickContact.launch(pick) }.isFailure) note = "Couldn't open your contacts."
     }
 
     fun nudgeMany() {
@@ -225,6 +276,20 @@ fun FriendsScreen(nav: NavHostController) {
         }
     }
 
+    fun sendTo(p: Person) =
+        act("send:${p.handle}", "Request sent to @${p.handle}.") {
+            FriendsRepository.send(p.handle).also { if (it == null) FriendsExtras.markRequested(p.id) }
+        }
+
+    fun bellOn(p: Person): Boolean = extras.notifyLive[p.id] ?: (p.handle !in alertsOff)
+
+    fun toggleBell(p: Person) {
+        val on = !bellOn(p)
+        act("bell:${p.id}", if (on) "You'll hear when @${p.handle} goes live." else "Live alerts off for @${p.handle}.") {
+            FriendsExtras.setNotifyLive(p, on)
+        }
+    }
+
     // The header (and its back button) stays pinned above the scroll, the way
     // a pushed page's nav bar does: scrolling a long list must not swallow it.
     // imePadding: the window is edge-to-edge, so without it the keyboard sits
@@ -236,27 +301,41 @@ fun FriendsScreen(nav: NavHostController) {
             .statusBarsPadding(),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(44.dp).clip(CircleShape).background(LatentColors.Control)
-                    .border(1.dp, LatentColors.Border, CircleShape)
-                    .clickable {
+                Modifier.size(44.dp).clip(CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "Back") {
                         if (nav.previousBackStackEntry != null) nav.popBackStack()
                         else nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(20.dp), tint = LatentColors.Paper)
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Back", Modifier.size(30.dp), tint = LatentColors.Paper)
             }
-            Spacer(Modifier.width(16.dp))
-            Text("Friends", style = LatentTypography.serif.copy(fontSize = 28.sp), color = LatentColors.Paper)
+            Spacer(Modifier.width(4.dp))
+            AccentPeriodText(
+                "Friends",
+                style = LatentTypography.serif.copy(fontSize = 28.sp),
+                color = LatentColors.Paper,
+                modifier = Modifier.weight(1f),
+            )
+            if (Supabase.enabled && signedIn == true) {
+                Box(
+                    Modifier.size(42.dp).clip(CircleShape).background(LatentColors.Control)
+                        .border(1.dp, LatentColors.Border, CircleShape)
+                        .clickable(role = Role.Button, onClickLabel = "Your invite code") { showQr = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.QrCode2, "Your invite code", Modifier.size(20.dp), tint = LatentColors.Paper)
+                }
+            }
         }
 
         LazyColumn(
             Modifier.weight(1f),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp),
+            contentPadding = PaddingValues(bottom = 32.dp),
         ) {
         if (!Supabase.enabled || signedIn == false) {
             item(key = "signed-out") {
@@ -278,6 +357,17 @@ fun FriendsScreen(nav: NavHostController) {
                     leadingIcon = {
                         Icon(Icons.Rounded.Search, null, Modifier.size(20.dp), tint = LatentColors.Text3)
                     },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            Box(
+                                Modifier.size(32.dp).clip(CircleShape)
+                                    .clickable(role = Role.Button, onClickLabel = "Clear search") { query = "" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Close, "Clear search", Modifier.size(17.dp), tint = LatentColors.Text2)
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     shape = RoundedCornerShape(50),
@@ -292,35 +382,12 @@ fun FriendsScreen(nav: NavHostController) {
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(12.dp))
-            }
-        }
-
-        item(key = "tiles") {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                HeaderTile(
-                    label = "Messages",
-                    background = LatentColors.Control,
-                    content = { Icon(Icons.Rounded.ChatBubble, null, Modifier.size(26.dp), tint = LatentColors.Paper) },
-                ) { nav.navigate(Routes.MESSAGES) }
-                HeaderTile(
-                    label = "Share",
-                    background = LatentColors.Control,
-                    content = { Icon(Icons.Rounded.IosShare, null, Modifier.size(24.dp), tint = LatentColors.Paper) },
-                ) { shareInvite() }
-                HeaderTile(
-                    label = "Copy link",
-                    background = LatentColors.Control,
-                    content = { Icon(Icons.Rounded.Link, null, Modifier.size(24.dp), tint = LatentColors.Paper) },
-                ) { copyInvite() }
             }
         }
 
         val searchingNow = query.trim().removePrefix("@").length >= 2
         if (searchingNow) {
+            item(key = "search-gap") { Spacer(Modifier.height(8.dp)) }
             val handle = query.trim().removePrefix("@")
             if (searchFailed) {
                 item(key = "search-failed") {
@@ -363,13 +430,54 @@ fun FriendsScreen(nav: NavHostController) {
                             act("cancel:$fid", "Request to @${p.handle} cancelled.") { FriendsRepository.cancel(fid) }
                         }
                         Standing.WantsYou -> Answer(snap.incoming.firstOrNull { it.handle == p.handle }, busy, ::act)
-                        Standing.None -> Pill("Add friend", primary = true, enabled = "send:${p.handle}" !in busy) {
-                            act("send:${p.handle}", "Request sent to @${p.handle}.") { FriendsRepository.send(p.handle) }
+                        Standing.None -> Pill("Add", primary = true, enabled = "send:${p.handle}" !in busy) {
+                            sendTo(p)
                         }
                     }
                 }
             }
             return@LazyColumn
+        }
+
+        item(key = "h-add") { Caption("ADD FRIENDS") }
+        item(key = "tiles") {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                HeaderTile("Messages", enabled = "sms-link" !in busy, content = {
+                    Icon(Icons.Rounded.ChatBubble, null, Modifier.size(24.dp), tint = LatentColors.Paper)
+                }) { smsInvite(null) }
+                HeaderTile("Share", enabled = "share-link" !in busy, content = {
+                    Icon(Icons.Rounded.IosShare, null, Modifier.size(24.dp), tint = LatentColors.Paper)
+                }) { shareInvite() }
+                HeaderTile("Copy link", enabled = "copy-link" !in busy, content = {
+                    Icon(Icons.Rounded.Link, null, Modifier.size(24.dp), tint = LatentColors.Paper)
+                }) { copyInvite() }
+                HeaderTile("Contacts", enabled = "sms-link" !in busy, content = {
+                    Icon(Icons.Rounded.Contacts, null, Modifier.size(24.dp), tint = LatentColors.Paper)
+                }) { openContacts() }
+            }
+        }
+
+        if (extras.suggestions.isNotEmpty()) {
+            item(key = "suggestions") {
+                LazyRow(
+                    Modifier.fillMaxWidth().padding(top = 16.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(extras.suggestions, key = { "s-${it.person.id}" }) { s ->
+                        SuggestionCard(
+                            s,
+                            adding = "send:${s.person.handle}" in busy,
+                            onOpen = { nav.navigate(Routes.friend(s.person.handle)) },
+                            onAdd = { sendTo(s.person) },
+                            onDismiss = { scope.launch { FriendsExtras.dismiss(s.person.id) } },
+                        )
+                    }
+                }
+            }
         }
 
         if (!snap.loaded) {
@@ -386,24 +494,22 @@ fun FriendsScreen(nav: NavHostController) {
         }
 
         if (snap.incoming.isNotEmpty()) {
-            item(key = "h-in") { Caption("REQUESTS · ${snap.incoming.size}") }
+            item(key = "h-in") { Caption("FRIEND REQUESTS ${snap.incoming.size}") }
             items(snap.incoming, key = { "in-${it.id}" }) { p ->
-                PersonRow(p) { Answer(p, busy, ::act) }
+                PersonRow(p, onOpen = { nav.navigate(Routes.friend(p.handle)) }) { Answer(p, busy, ::act) }
             }
         }
         if (snap.sent.isNotEmpty()) {
-            item(key = "h-out") { Caption("SENT · ${snap.sent.size}") }
+            item(key = "h-out") { Caption("SENT ${snap.sent.size}") }
             items(snap.sent, key = { "out-${it.id}" }) { p ->
-                PersonRow(p) {
+                PersonRow(p, onOpen = { nav.navigate(Routes.friend(p.handle)) }) {
                     Requested(p) { fid ->
                         act("cancel:$fid", "Request to @${p.handle} cancelled.") { FriendsRepository.cancel(fid) }
                     }
                 }
             }
         }
-        val shownFriends = if (sortByName) {
-            snap.friends.sortedBy { it.displayName.ifBlank { it.handle }.lowercase() }
-        } else snap.friends
+        val shownFriends = FriendsLogic.shown(snap.friends, sort, extras.savedOrder, extras.closeness)
         item(key = "h-friends") {
             Row(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 6.dp),
@@ -415,22 +521,39 @@ fun FriendsScreen(nav: NavHostController) {
                     style = LatentTypography.mono.copy(fontSize = 10.sp, letterSpacing = 1.4.sp),
                     color = LatentColors.Text3,
                 )
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(LatentColors.Control)
-                        .border(1.dp, LatentColors.Border, RoundedCornerShape(50))
-                        .clickable(role = Role.Button) { sortByName = !sortByName }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.SwapVert, null, Modifier.size(13.dp), tint = LatentColors.Text2)
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        if (sortByName) "Name" else "Default",
-                        style = LatentTypography.sans.copy(fontSize = 12.sp),
-                        color = LatentColors.Paper,
-                    )
+                Box {
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(LatentColors.Control)
+                            .border(1.dp, LatentColors.Border, RoundedCornerShape(50))
+                            .clickable(role = Role.Button, onClickLabel = "Sort friends") { sortMenu = true }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.SwapVert, null, Modifier.size(13.dp), tint = LatentColors.Text2)
+                        Spacer(Modifier.width(4.dp))
+                        Text(sort.label, style = LatentTypography.sans.copy(fontSize = 12.sp), color = LatentColors.Paper)
+                        Spacer(Modifier.width(2.dp))
+                        Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(14.dp), tint = LatentColors.Text2)
+                    }
+                    DropdownMenu(
+                        expanded = sortMenu,
+                        onDismissRequest = { sortMenu = false },
+                        containerColor = LatentColors.Surface,
+                    ) {
+                        FriendSort.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(option.label, style = LatentTypography.sans, color = LatentColors.Paper)
+                                },
+                                trailingIcon = if (option == sort) {
+                                    { Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = LatentColors.Accent) }
+                                } else null,
+                                onClick = { sortName = option.name; sortMenu = false },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -452,12 +575,15 @@ fun FriendsScreen(nav: NavHostController) {
                                 enabled = anyoneLeft && "nudge-many" !in busy,
                                 role = Role.Button,
                                 onClickLabel = "Nudge friends who haven't logged today",
-                            ) { com.blatant.latent.feature.nudge.NudgeGate.guard { nudgeMany() } }
+                            ) { NudgeGate.guard { nudgeMany() } }
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
                         color = if (anyoneLeft) LatentColors.Accent else LatentColors.Text3,
                     )
                 }
+            }
+            if (shownFriends.isEmpty()) {
+                item(key = "all-logged") { Quiet("Everyone has logged today.") }
             }
             items(shownFriends, key = { "f-${it.id}" }) { p ->
                 val weeks = p.streakWeeks
@@ -468,16 +594,20 @@ fun FriendsScreen(nav: NavHostController) {
                         { StreakLine(weeks) }
                     } else null,
                 ) {
-                    if (p.loggedToday == true) {
-                        CheckedToday()
-                    } else {
-                        NudgeHand(enabled = true) {
-                            com.blatant.latent.feature.nudge.NudgeGate.guard {
-                                NudgeSheetPrompt.show(
-                                    NudgeTarget(p.handle, p.displayName.ifBlank { p.handle }, p.avatarUrl)
-                                )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (p.loggedToday == true) {
+                            CheckedToday()
+                        } else {
+                            NudgeHand(enabled = true) {
+                                NudgeGate.guard {
+                                    NudgeSheetPrompt.show(
+                                        NudgeTarget(p.handle, p.displayName.ifBlank { p.handle }, p.avatarUrl)
+                                    )
+                                }
                             }
                         }
+                        Spacer(Modifier.width(4.dp))
+                        Bell(on = bellOn(p), enabled = "bell:${p.id}" !in busy) { toggleBell(p) }
                     }
                 }
             }
@@ -501,9 +631,150 @@ fun FriendsScreen(nav: NavHostController) {
         )
     }
     }
+
+    if (showQr) {
+        InviteCodeDialog(
+            onDismiss = { showQr = false },
+            onCopy = { showQr = false; copyInvite() },
+            onShare = { showQr = false; shareInvite() },
+        )
+    }
 }
 
-/** Accept / Decline for someone who asked you. */
+/**
+ * The QR button's sheet: your invite link with Copy / Share. The link is the
+ * same one the ADD FRIENDS tiles hand out.
+ */
+@Composable
+private fun InviteCodeDialog(onDismiss: () -> Unit, onCopy: () -> Unit, onShare: () -> Unit) {
+    var link by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val state = InviteRepository.load()
+        val code = state?.let { InviteRepository.ensureCode(it)?.code }
+        if (code == null) failed = true else link = InviteRepository.linkFor(code)
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(LatentColors.Surface)
+                .border(1.dp, LatentColors.Border, RoundedCornerShape(24.dp))
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(Icons.Rounded.QrCode2, null, Modifier.size(56.dp), tint = LatentColors.Accent)
+            Spacer(Modifier.height(12.dp))
+            Text("Your invite", style = LatentTypography.serif.copy(fontSize = 24.sp), color = LatentColors.Paper)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                link ?: if (failed) "Couldn't load your invite code." else "Loading…",
+                style = LatentTypography.mono.copy(fontSize = 13.sp),
+                color = LatentColors.Text2,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Pill("Copy link", primary = false, enabled = link != null, onClick = onCopy)
+                Pill("Share", primary = true, enabled = link != null, onClick = onShare)
+            }
+        }
+    }
+}
+
+/** A "people you may know" card: avatar, name, mutual count, yellow Add, x to hide. */
+@Composable
+private fun SuggestionCard(
+    s: Suggestion,
+    adding: Boolean,
+    onOpen: () -> Unit,
+    onAdd: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = s.person
+    Box(
+        Modifier
+            .width(148.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(LatentColors.Control)
+            .border(1.dp, LatentColors.Border, RoundedCornerShape(18.dp))
+            .clickable(onClick = onOpen),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 18.dp, bottom = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Avatar(p, 64.dp)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                p.displayName.ifBlank { p.handle },
+                style = LatentTypography.sansSemibold.copy(fontSize = 14.sp),
+                color = LatentColors.Paper,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                FriendsLogic.mutualLabel(s.mutualCount),
+                style = LatentTypography.sans.copy(fontSize = 12.sp),
+                color = LatentColors.Text3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Add",
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(50))
+                    .background(if (adding) LatentColors.Accent.copy(alpha = 0.5f) else LatentColors.Accent)
+                    .clickable(enabled = !adding, role = Role.Button, onClickLabel = "Add ${p.handle}", onClick = onAdd)
+                    .padding(vertical = 8.dp),
+                style = LatentTypography.sansSemibold.copy(fontSize = 14.sp),
+                color = LatentColors.OnAccent,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .padding(4.dp)
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClickLabel = "Hide suggestion", onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Close, "Hide suggestion", Modifier.size(15.dp), tint = LatentColors.Text3)
+        }
+    }
+}
+
+/** Live-session alert for one friend: filled yellow bell when on, grey outline when off. */
+@Composable
+private fun Bell(on: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+    Box(
+        Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Switch,
+                onClickLabel = if (on) "Turn off live alerts" else "Turn on live alerts",
+                onClick = onToggle,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (on) Icons.Rounded.Notifications else Icons.Outlined.NotificationsNone,
+            if (on) "Live alerts on" else "Live alerts off",
+            Modifier.size(22.dp),
+            tint = if (on) LatentColors.Accent else LatentColors.Text3,
+        )
+    }
+}
+
+
+/** Accept / Delete for someone who asked you. */
 @Composable
 private fun Answer(
     p: Person?,
@@ -513,11 +784,11 @@ private fun Answer(
     val fid = p?.friendshipId ?: return
     val key = "respond:$fid"
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Pill("Decline", primary = false, enabled = key !in busy) {
-            act(key, "Declined @${p.handle}.") { FriendsRepository.respond(fid, false) }
-        }
         Pill("Accept", primary = true, enabled = key !in busy) {
             act(key, "You and @${p.handle} are friends.") { FriendsRepository.respond(fid, true) }
+        }
+        Pill("Delete", primary = false, enabled = key !in busy) {
+            act(key, "Deleted the request from @${p.handle}.") { FriendsRepository.respond(fid, false) }
         }
     }
 }
@@ -557,20 +828,7 @@ internal fun PersonRow(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(44.dp).clip(CircleShape).background(avatarFallbackColor(p.handle)),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (p.avatarUrl != null) {
-                AsyncImage(p.avatarUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            } else {
-                Text(
-                    p.displayName.ifBlank { p.handle }.trim().firstOrNull()?.uppercase() ?: "?",
-                    style = LatentTypography.sansSemibold.copy(fontSize = 18.sp),
-                    color = LatentColors.Paper,
-                )
-            }
-        }
+        Avatar(p, 44.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -588,22 +846,42 @@ internal fun PersonRow(
     }
 }
 
+/** Photo, or the first letter on a warm disc. */
+@Composable
+private fun Avatar(p: Person, size: Dp) {
+    Box(
+        Modifier.size(size).clip(CircleShape).background(avatarFallbackColor(p.handle)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (p.avatarUrl != null) {
+            AsyncImage(p.avatarUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        } else {
+            Text(
+                p.displayName.ifBlank { p.handle }.trim().firstOrNull()?.uppercase() ?: "?",
+                style = LatentTypography.sansSemibold.copy(fontSize = (size.value * 0.4f).sp),
+                color = LatentColors.Paper,
+            )
+        }
+    }
+}
+
 @Composable
 private fun HeaderTile(
     label: String,
-    background: Color,
+    enabled: Boolean,
     content: @Composable () -> Unit,
     onClick: () -> Unit,
 ) {
     Column(
         Modifier
             .clip(RoundedCornerShape(14.dp))
-            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(background),
+            Modifier.size(52.dp).clip(CircleShape).background(LatentColors.Control)
+                .border(1.dp, LatentColors.Border, CircleShape),
             contentAlignment = Alignment.Center,
         ) { content() }
         Spacer(Modifier.height(7.dp))

@@ -100,6 +100,7 @@ object FriendsRepository {
         _state.value = FriendsSnapshot()
         owner = null
         friendsOfCache.clear()
+        FriendsExtras.clear()
     }
 
     /** Whose lists these are; a different account means start over. */

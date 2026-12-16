@@ -71,6 +71,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="latent" android:host="welcome" />
                 <data android:scheme="latent" android:host="record" />
+                <!-- Password-recovery link from the reset email (Supabase redirect_to). -->
+                <data android:scheme="latent" android:host="auth" />
             </intent-filter>
             <!-- Mirrors iOS's applinks:trylatent.co. Verification needs
                  https://trylatent.co/.well-known/assetlinks.json with the release

@@ -10,7 +10,10 @@ import androidx.compose.runtime.remember
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
 import com.blatant.latent.core.LatentTheme
+import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.ui.LatentRoot
+import io.github.jan.supabase.auth.handleDeeplinks
 
 class MainActivity : ComponentActivity() {
     private var nav: NavHostController? = null
@@ -30,6 +33,7 @@ class MainActivity : ComponentActivity() {
                 LatentRoot(controller)
             }
         }
+        handleAuthLink(intent)
     }
 
     // singleTop: a link that arrives while the app is alive lands on this instance
@@ -39,5 +43,14 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         // Same path as a cold start: LatentRoot waits for the graph, then navigates.
         com.blatant.latent.ui.DeepLinks.submit(intent.dataString)
+        handleAuthLink(intent)
+    }
+
+    /** The reset email's link: import its session and open the Set a new password step. */
+    private fun handleAuthLink(intent: Intent?) {
+        val uri = intent?.dataString
+        if (intent == null || !Supabase.enabled || !Supabase.isRecoveryLink(uri)) return
+        AuthPrompt.startRecovery()
+        Supabase.client.handleDeeplinks(intent) { }
     }
 }

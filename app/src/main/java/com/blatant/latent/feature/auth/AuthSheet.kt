@@ -65,8 +65,12 @@ import kotlinx.coroutines.launch
 object AuthPrompt {
     private val _visible = MutableStateFlow(false)
     val visible = _visible
+    private val _recovering = MutableStateFlow(false)
+    /** True from the tap on the reset-email link until a new password is saved. */
+    val recovering = _recovering
     fun show() { _visible.value = true }
-    fun hide() { _visible.value = false }
+    fun hide() { _visible.value = false; _recovering.value = false }
+    fun startRecovery() { _recovering.value = true; _visible.value = true }
 }
 
 /**
@@ -92,7 +96,9 @@ private enum class Mode { SignIn, SignUp }
 fun AuthSheetHost() {
     val visible by AuthPrompt.visible.collectAsState()
     val signedIn = rememberSignedIn()
-    LaunchedEffect(signedIn) { if (signedIn == true) AuthPrompt.hide() }
+    val recovering by AuthPrompt.recovering.collectAsState()
+    // The recovery link signs you in; keep the sheet up for the new-password step.
+    LaunchedEffect(signedIn, recovering) { if (signedIn == true && !recovering) AuthPrompt.hide() }
     if (!visible || !Supabase.enabled) return
     ModalBottomSheet(
         onDismissRequest = { AuthPrompt.hide() },
@@ -100,7 +106,39 @@ fun AuthSheetHost() {
         containerColor = LatentColors.Surface,
         contentColor = LatentColors.Paper,
     ) {
-        AuthSheetContent()
+        if (recovering) NewPasswordContent() else AuthSheetContent()
+    }
+}
+
+/** "Set a new password": runs under the session the recovery link created. */
+@Composable
+private fun NewPasswordContent() {
+    val scope = rememberCoroutineScope()
+    val signedIn = rememberSignedIn()
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    Column(
+        Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 24.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Set a new password", style = LatentTypography.serif.copy(fontSize = 28.sp), color = LatentColors.Paper)
+        Field(password, { password = it; message = null }, "New password (6+ characters)",
+            KeyboardType.Password, ImeAction.Done, secret = true)
+        Action("Save password", password.length >= 6 && signedIn == true && !busy, busy) {
+            busy = true
+            scope.launch {
+                try {
+                    Supabase.client.auth.updateUser { this.password = password }
+                    AuthPrompt.hide() // stays signed in
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    message = friendly(e)
+                }
+                busy = false
+            }
+        }
+        message?.let { Text(it, style = LatentTypography.sans.copy(fontSize = 13.sp), color = LatentColors.Text2) }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -198,7 +236,7 @@ private fun AuthSheetContent() {
                         return@Link
                     }
                     run {
-                        Supabase.client.auth.resetPasswordForEmail(email.trim())
+                        Supabase.client.auth.resetPasswordForEmail(email.trim(), redirectUrl = Supabase.AUTH_REDIRECT)
                         "Check your email for a link to set a new password."
                     }
                 }

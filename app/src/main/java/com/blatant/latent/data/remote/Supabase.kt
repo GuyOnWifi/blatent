@@ -26,6 +26,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object Supabase {
 
+    const val AUTH_SCHEME = "latent"
+    const val AUTH_HOST = "auth"
+    const val AUTH_REDIRECT = "$AUTH_SCHEME://$AUTH_HOST"
+
+    /** True for the link in a password-recovery email (implicit or PKCE flow). */
+    fun isRecoveryLink(uri: String?): Boolean =
+        uri != null && uri.startsWith(AUTH_REDIRECT) && (uri.contains("type=recovery") || uri.contains("code="))
+
     val enabled: Boolean = BuildConfig.SUPABASE_ANON_KEY.isNotBlank()
 
     /**
@@ -59,7 +67,11 @@ object Supabase {
             // chatter from postgrest/auth is not worth a logcat line in release.
             defaultLogLevel = io.github.jan.supabase.logging.LogLevel.WARNING
             defaultLoggingFactory = { level -> QuietLogging(level) }
-            install(Auth)
+            install(Auth) {
+                // latent://auth is the redirect the reset email returns to.
+                scheme = AUTH_SCHEME
+                host = AUTH_HOST
+            }
             install(Postgrest)
             install(Realtime)
             install(Storage)

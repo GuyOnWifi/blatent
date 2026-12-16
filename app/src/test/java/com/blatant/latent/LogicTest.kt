@@ -90,3 +90,13 @@ class LogicTest {
         assertEquals("3h 2m", formatDuration(3 * 3600 + 120))
     }
 }
+
+class RecoveryLinkTest {
+    @org.junit.Test fun recognisesRecoveryLinks() {
+        val s = com.blatant.latent.data.remote.Supabase
+        org.junit.Assert.assertTrue(s.isRecoveryLink("latent://auth#access_token=a&type=recovery"))
+        org.junit.Assert.assertTrue(s.isRecoveryLink("latent://auth?code=abc"))
+        org.junit.Assert.assertFalse(s.isRecoveryLink("latent://record"))
+        org.junit.Assert.assertFalse(s.isRecoveryLink(null))
+    }
+}

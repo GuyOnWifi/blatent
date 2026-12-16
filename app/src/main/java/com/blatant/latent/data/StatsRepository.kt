@@ -15,6 +15,9 @@ import java.time.ZoneId
  * they take whatever sessions you hand them, so a friend's profile fetched from
  * Supabase gets the exact same math as yours.
  */
+/** One tag's share of a slice of time, e.g. a day or a stats period. */
+data class TagSlice(val tag: String?, val seconds: Long)
+
 /**
  * How tags relate, from Settings → Tags. [parents] maps a subtag to the tag it sits
  * inside; [outsideAllTime] holds the top-level tags whose time is left out of All time.
@@ -114,6 +117,19 @@ class StatsRepository(private val db: AppDatabase) {
         secondsByDay(sessions)
             .filterKeys { YearMonth.from(it) == month }
             .mapKeys { (d, _) -> d.dayOfMonth }
+
+    /** Time per tag, heaviest first. A null tag means untagged. */
+    fun tagTotals(sessions: List<Session>): List<TagSlice> =
+        sessions.filter { it.durationSec > 0 }
+            .groupBy { it.tag?.takeIf { t -> t.isNotBlank() } }
+            .map { (tag, list) -> TagSlice(tag, list.sumOf { it.durationSec }) }
+            .sortedByDescending { it.seconds }
+
+    /** Average sitting: total time divided by the sessions actually recorded. */
+    fun sessionAverage(sessions: List<Session>): Long {
+        val valid = sessions.filter { it.durationSec > 0 }
+        return if (valid.isEmpty()) 0L else totalOf(valid) / valid.size
+    }
 
     /** Distinct tags, heaviest first: the order of the filter chips. */
     fun tagsByWeight(sessions: List<Session>): List<String> =

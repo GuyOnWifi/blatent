@@ -1,7 +1,5 @@
 package com.blatant.latent.feature.profile
 
-import androidx.compose.ui.draw.shadow
-
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,9 +38,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Send
-import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Tune
-import kotlin.math.roundToInt
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -88,6 +84,7 @@ import com.blatant.latent.core.formatDuration
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
 import com.blatant.latent.data.TaggedPerson
+import com.blatant.latent.data.TagSlice
 import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.friends.FriendsRepository
 import com.blatant.latent.feature.friends.Person
@@ -95,7 +92,13 @@ import com.blatant.latent.feature.friends.Standing
 import com.blatant.latent.ui.Routes
 import com.blatant.latent.ui.tabBarClearance
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
 
 private enum class ProfileView { Chart, Grid, Tagged }
 
@@ -103,6 +106,13 @@ private enum class ProfileView { Chart, Grid, Tagged }
 private enum class VisibilityFilter(val label: String) { All("All"), Public("Public") }
 
 private val PagePad = 20.dp
+private val ProfileSpanDateFormat = DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
+
+private fun Long.localDay(zone: ZoneId = ZoneId.systemDefault()): LocalDate =
+    Instant.ofEpochSecond(this).atZone(zone).toLocalDate()
+
+private fun Session.localDay(zone: ZoneId = ZoneId.systemDefault()): LocalDate =
+    startedAtSec.localDay(zone)
 
 /**
  * A person's page: who they are, how much they've put in, and every session behind it.
@@ -138,7 +148,9 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     var view by rememberSaveable { mutableStateOf(ProfileView.Chart) }
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var visibility by rememberSaveable { mutableStateOf(VisibilityFilter.All) }
-    var month by rememberSaveable { mutableStateOf(YearMonth.now()) }
+    var period by rememberSaveable { mutableStateOf(StatsPeriod.Week) }
+    // Any day inside the selected week/month; reset to today when the period changes.
+    var anchorEpochDay by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
     var editing by remember { mutableStateOf(false) }
     var nudgeOpen by remember { mutableStateOf(false) }
     var inPost by remember { mutableStateOf<Session?>(null) }
@@ -165,11 +177,131 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             VisibilityFilter.Public -> filtered.filter { it.privacy != Privacy.Private }
         }
     }
-    val localStreak = remember(ui.sessions) { stats.streakWeeks(ui.sessions) }
-    val streak = ui.streakWeeks ?: localStreak
-    val taggedSessions = ui.taggedSessions
-    val heat = remember(filtered, month) { stats.heatmapFor(filtered, month) }
-    val weekChart = remember(filtered) { buildWeekChart(filtered) }
+    val streak = remember(ui.sessions) { stats.streakWeeks(ui.sessions) }
+
+    val today = LocalDate.now()
+    val anchorDay = LocalDate.ofEpochDay(anchorEpochDay)
+    val selectedWeekStart = stats.weekStartOf(anchorDay)
+    val selectedMonth = YearMonth.from(anchorDay)
+    val currentWeekStart = stats.weekStartOf(today)
+
+    val validSessions = remember(filtered) { filtered.filter { it.durationSec > 0 } }
+    val weekChart = remember(filtered, selectedWeekStart) {
+        buildWeekChart(filtered, selectedWeekStart)
+    }
+    val monthSessions = remember(filtered, period, selectedMonth) {
+        if (period != StatsPeriod.Month) emptyList()
+        else filtered.filter { YearMonth.from(it.localDay()) == selectedMonth }
+    }
+    val heat = remember(monthSessions, selectedMonth) {
+        stats.heatmapFor(monthSessions, selectedMonth)
+    }
+    val dayDetails = remember(period, monthSessions) {
+        if (period != StatsPeriod.Month) null else {
+            monthSessions.groupBy { it.localDay().dayOfMonth }.mapValues { (_, list) ->
+                CalendarDayDetail(
+                    sessionCount = list.size,
+                    totalSec = list.sumOf { it.durationSec },
+                    tags = list.filter { it.durationSec > 0 }
+                        .groupBy { it.tag?.takeIf { t -> t.isNotBlank() } }
+                        .map { (tag, l) -> TagSlice(tag, l.sumOf { it.durationSec }) }
+                        .sortedByDescending { it.seconds },
+                )
+            }
+        }
+    }
+
+    // Header numbers and donut slices for whichever period the pill is showing.
+    val (periodTotals, periodTagTotals) = remember(filtered, period, anchorEpochDay, today) {
+        fun sumRange(start: LocalDate, end: LocalDate): Long =
+            validSessions.sumOf { s ->
+                val d = s.localDay()
+                if (!d.isBefore(start) && !d.isAfter(end)) s.durationSec else 0L
+            }
+        val totals = when (period) {
+            StatsPeriod.Week -> {
+                val start = stats.weekStartOf(anchorDay)
+                val end = start.plusDays(6)
+                val inPeriod = validSessions.filter {
+                    val d = it.localDay()
+                    !d.isBefore(start) && !d.isAfter(end)
+                }
+                val total = inPeriod.sumOf { it.durationSec }
+                val activeDays = inPeriod.map { it.localDay() }.distinct().size
+                val count = inPeriod.size
+                val prevStart = start.minusWeeks(1)
+                val prevTotal = sumRange(prevStart, prevStart.plusDays(6))
+                StatsTotals(
+                    totalSec = total,
+                    dailyAvgSec = if (activeDays > 0) total / activeDays else 0L,
+                    sessionAvgSec = if (count > 0) total / count else 0L,
+                    deltaSec = if (prevTotal > 0L) total - prevTotal else null,
+                    comparison = "vs last week",
+                )
+            }
+            StatsPeriod.Month -> {
+                val month = YearMonth.from(anchorDay)
+                val start = month.atDay(1)
+                val end = month.atEndOfMonth()
+                val inPeriod = validSessions.filter {
+                    val d = it.localDay()
+                    !d.isBefore(start) && !d.isAfter(end)
+                }
+                val total = inPeriod.sumOf { it.durationSec }
+                val activeDays = inPeriod.map { it.localDay() }.distinct().size
+                val count = inPeriod.size
+                val prevMonth = month.minusMonths(1)
+                val prevTotal = sumRange(prevMonth.atDay(1), prevMonth.atEndOfMonth())
+                StatsTotals(
+                    totalSec = total,
+                    dailyAvgSec = if (activeDays > 0) total / activeDays else 0L,
+                    sessionAvgSec = if (count > 0) total / count else 0L,
+                    deltaSec = if (prevTotal > 0L) total - prevTotal else null,
+                    comparison = "vs previous month",
+                )
+            }
+            StatsPeriod.AllTime -> {
+                val total = validSessions.sumOf { it.durationSec }
+                StatsTotals(
+                    totalSec = total,
+                    dailyAvgSec = stats.dailyAverage(validSessions),
+                    sessionAvgSec = stats.sessionAverage(validSessions),
+                )
+            }
+        }
+        val periodSessions = when (period) {
+            StatsPeriod.Week -> {
+                val start = stats.weekStartOf(anchorDay)
+                val end = start.plusDays(6)
+                validSessions.filter {
+                    val d = it.localDay()
+                    !d.isBefore(start) && !d.isAfter(end)
+                }
+            }
+            StatsPeriod.Month -> {
+                val month = YearMonth.from(anchorDay)
+                validSessions.filter { YearMonth.from(it.localDay()) == month }
+            }
+            StatsPeriod.AllTime -> validSessions
+        }
+        totals to stats.tagTotals(periodSessions)
+    }
+
+    val pillLabel = remember(period, selectedWeekStart, selectedMonth) {
+        when (period) {
+            StatsPeriod.Week -> {
+                val end = selectedWeekStart.plusDays(6)
+                "${selectedWeekStart.format(ProfileSpanDateFormat)} – ${end.format(ProfileSpanDateFormat)}"
+            }
+            StatsPeriod.Month -> "${selectedMonth.month.getDisplayName(TextStyle.FULL, Locale.getDefault())} ${selectedMonth.year}"
+            StatsPeriod.AllTime -> "All time"
+        }
+    }
+    val canGoNext = when (period) {
+        StatsPeriod.Week -> selectedWeekStart.isBefore(currentWeekStart)
+        StatsPeriod.Month -> selectedMonth.isBefore(YearMonth.from(today))
+        StatsPeriod.AllTime -> false
+    }
 
     // Still fetching the first answer: the page must not paint @handle, zeros and
     // an empty calendar as if that were the person's whole record.
@@ -291,86 +423,68 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                 }
                 when (view) {
                     ProfileView.Chart -> {
-                        item("numbers") {
-                            NumbersRow(
-                                sessions = filtered.size,
-                                totalSec = stats.totalOf(filtered),
-                                dailyAvgSec = stats.dailyAverage(filtered),
+                        val showDonut = periodTotals.totalSec > 0L && periodTagTotals.isNotEmpty()
+                        item("stats") {
+                            ProfileStatsCard(
+                                period = period,
+                                pillLabel = pillLabel,
+                                totals = periodTotals,
+                                weekChart = weekChart,
+                                month = selectedMonth.takeIf { period == StatsPeriod.Month },
+                                heatByDay = heat,
+                                dayDetails = dayDetails,
+                                firstLogDay = firstLogDay,
+                                allSessions = validSessions,
+                                canGoNext = canGoNext,
+                                onCyclePeriod = {
+                                    period = when (period) {
+                                        StatsPeriod.Week -> StatsPeriod.Month
+                                        StatsPeriod.Month -> StatsPeriod.AllTime
+                                        StatsPeriod.AllTime -> StatsPeriod.Week
+                                    }
+                                    anchorEpochDay = LocalDate.now().toEpochDay()
+                                },
+                                onPrevious = {
+                                    when (period) {
+                                        StatsPeriod.Week -> anchorEpochDay -= 7
+                                        StatsPeriod.Month -> {
+                                            anchorEpochDay = YearMonth.from(anchorDay)
+                                                .minusMonths(1).atDay(1).toEpochDay()
+                                        }
+                                        StatsPeriod.AllTime -> Unit
+                                    }
+                                },
+                                onNext = {
+                                    when (period) {
+                                        StatsPeriod.Week -> {
+                                            if (selectedWeekStart.isBefore(currentWeekStart)) {
+                                                anchorEpochDay += 7
+                                            }
+                                        }
+                                        StatsPeriod.Month -> {
+                                            val next = YearMonth.from(anchorDay).plusMonths(1)
+                                            if (!next.isAfter(YearMonth.from(today))) {
+                                                anchorEpochDay = next.atDay(1).toEpochDay()
+                                            }
+                                        }
+                                        StatsPeriod.AllTime -> Unit
+                                    }
+                                },
+                                modifier = Modifier
+                                    .padding(horizontal = PagePad)
+                                    .padding(top = 16.dp, bottom = if (showDonut) 0.dp else 24.dp),
                             )
                         }
-                        weekChart?.let { chart ->
-                            item("week") {
-                                ThisWeekCard(
-                                    chart,
-                                    Modifier.padding(horizontal = PagePad).padding(top = 16.dp),
+                        if (showDonut) {
+                            item("donut") {
+                                TagDonutCard(
+                                    slices = periodTagTotals,
+                                    totalSec = periodTotals.totalSec,
+                                    periodLabel = pillLabel,
+                                    modifier = Modifier
+                                        .padding(horizontal = PagePad)
+                                        .padding(top = 12.dp, bottom = 24.dp),
                                 )
-                            }
-                        }
-                        item("calendar") {
-                            // iOS floats the month-over-month change over the heatmap:
-                            // "38% up / from last month". Only shown when there is a
-                            // previous month to compare against.
-                            val monthDelta = remember(ui.sessions) {
-                                val zone = java.time.ZoneId.systemDefault()
-                                val byMonth = ui.sessions.groupBy {
-                                    java.time.Instant.ofEpochSecond(it.startedAtSec)
-                                        .atZone(zone).toLocalDate().withDayOfMonth(1)
-                                }.mapValues { (_, list) -> list.sumOf { it.durationSec } }
-                                val thisMonth = java.time.LocalDate.now().withDayOfMonth(1)
-                                val last = byMonth[thisMonth] ?: 0L
-                                val before = byMonth[thisMonth.minusMonths(1)] ?: 0L
-                                if (before > 0 && last > 0) {
-                                    (((last - before) * 100.0) / before).roundToInt()
-                                } else null
-                            }
-                            Box {
-                                ProfileCalendar(
-                                    month = month,
-                                    secondsByDay = heat,
-                                    onMonthChange = { month = it },
-                                    firstLogDay = firstLogDay,
-                                    modifier = Modifier.padding(horizontal = PagePad).padding(top = 12.dp, bottom = 24.dp),
-                                )
-                                val delta = monthDelta
-                                if (delta != null && delta != 0) {
-                                    Row(
-                                        Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .padding(end = PagePad + 4.dp, bottom = 44.dp)
-                                            .shadow(16.dp, RoundedCornerShape(18.dp))
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(LatentColors.Control)
-                                            .border(1.dp, LatentColors.Border, RoundedCornerShape(18.dp))
-                                            .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Box(
-                                            Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
-                                                .background(LatentColors.Accent),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.TrendingUp,
-                                                contentDescription = null,
-                                                tint = LatentColors.OnAccent,
-                                                modifier = Modifier.size(22.dp),
-                                            )
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column {
-                                            Text(
-                                                "${if (delta > 0) "+" else ""}$delta%",
-                                                style = LatentTypography.sansSemibold.copy(fontSize = 20.sp),
-                                                color = LatentColors.Paper,
-                                            )
-                                            Text(
-                                                if (delta > 0) "up from last month" else "down from last month",
-                                                style = LatentTypography.sans.copy(fontSize = 13.sp),
-                                                color = LatentColors.Text2,
-                                            )
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -989,35 +1103,6 @@ private fun GridHeader(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun NumbersRow(sessions: Int, totalSec: Long, dailyAvgSec: Long) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = PagePad).padding(top = 24.dp)) {
-        BigNumber("SESSIONS", sessions.toString(), Modifier.weight(1f))
-        BigNumber("TOTAL TIME", formatDuration(totalSec), Modifier.weight(1f))
-        BigNumber("DAILY AVERAGE", formatDuration(dailyAvgSec), Modifier.weight(1f))
-    }
-}
-
-@Composable
-private fun BigNumber(caption: String, value: String, modifier: Modifier) {
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            caption,
-            style = LatentTypography.mono.copy(fontSize = 10.sp, letterSpacing = 1.4.sp),
-            color = LatentColors.Text3,
-            maxLines = 1,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            value,
-            style = LatentTypography.serif.copy(fontSize = 28.sp, lineHeight = 34.sp),
-            color = LatentColors.Paper,
-            maxLines = 1,
-            textAlign = TextAlign.Center,
-        )
     }
 }
 

@@ -1,5 +1,7 @@
 package com.blatant.latent.feature.home
 
+import android.content.Context
+import android.content.Intent
 import android.text.format.DateUtils
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -27,7 +29,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -55,6 +61,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -72,6 +79,7 @@ import com.blatant.latent.core.formatClock
 import com.blatant.latent.core.formatDuration
 import com.blatant.latent.data.FeedItem
 import com.blatant.latent.data.LiveNowUser
+import com.blatant.latent.data.Privacy
 import com.blatant.latent.R
 import androidx.compose.ui.res.stringResource
 import com.blatant.latent.data.SessionRepository
@@ -330,10 +338,15 @@ fun SessionCard(
     onProfile: ((String) -> Unit)? = null,
     fullBleed: Boolean = false,
     posterOverlay: (@Composable BoxScope.() -> Unit)? = null,
+    mutedState: Boolean? = null,
+    onToggleMute: (() -> Unit)? = null,
 ) {
     val repo = SocialRepository.shared
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val s = item.session
+    var localMuted by remember(s.id) { mutableStateOf(false) }
+    val muted = mutedState ?: localMuted
     // Each card holds a lightweight derived flag rather than reading the whole
     // global set in composition. Any toggle writes a new Set, but only the card
     // whose membership actually changed invalidates, so one heart tap no longer
@@ -377,56 +390,98 @@ fun SessionCard(
                     .then(if (openProfile != null) Modifier.clickable(onClick = openProfile) else Modifier),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-            Avatar(item.author.avatarUrl, item.author.displayName.ifBlank { item.author.handle }, 34.dp)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    item.author.displayName.ifBlank { "@${item.author.handle}" },
-                    style = LatentTypography.sansSemibold,
-                    color = LatentColors.Paper,
-                    maxLines = 1,
-                )
-                val sub = item.author.bio?.takeIf(String::isNotBlank)
-                    ?: item.author.handle.takeIf(String::isNotBlank)?.let { "@$it" }
-                if (sub != null) {
+                Avatar(item.author.avatarUrl, item.author.displayName.ifBlank { item.author.handle }, 34.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
                     Text(
-                        sub,
-                        style = LatentTypography.sans.copy(fontSize = 13.sp),
-                        color = LatentColors.Text2,
+                        item.author.displayName.ifBlank { "@${item.author.handle}" },
+                        style = LatentTypography.sansSemibold,
+                        color = LatentColors.Paper,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    // The track attached to this post, only when the author picked one.
+                    val track = item.song ?: s.song
+                    val song = listOfNotNull(
+                        track?.artist?.takeIf(String::isNotBlank),
+                        track?.title?.takeIf(String::isNotBlank),
+                    ).joinToString(" · ")
+                    if (song.isNotBlank()) {
+                        Text(
+                            "♪ $song",
+                            style = LatentTypography.sans.copy(fontSize = 13.sp),
+                            color = LatentColors.Paper,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                // The track attached to this post, only when the author picked one.
-                val song = listOfNotNull(item.song?.artist?.takeIf(String::isNotBlank), item.song?.title).joinToString(" · ")
-                if (song.isNotBlank()) {
-                    Text(
-                        "♪ $song",
-                        style = LatentTypography.sans.copy(fontSize = 13.sp),
-                        color = LatentColors.Accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            }
+            // Audience info reads the session's existing visibility: no invented counts.
+            var audienceOpen by remember { mutableStateOf(false) }
+            Box {
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { audienceOpen = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.Public,
+                        contentDescription = "Audience",
+                        tint = LatentColors.Text2,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = audienceOpen,
+                    onDismissRequest = { audienceOpen = false },
+                    containerColor = LatentColors.Control,
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(
+                                    audienceTitle(s.privacy),
+                                    style = LatentTypography.sansSemibold.copy(fontSize = 14.sp),
+                                    color = LatentColors.Paper,
+                                )
+                                Text(
+                                    audienceDetail(s.privacy),
+                                    style = LatentTypography.sans.copy(fontSize = 12.sp),
+                                    color = LatentColors.Text2,
+                                )
+                            }
+                        },
+                        onClick = { audienceOpen = false },
                     )
                 }
             }
-            }
-            // The three dots are real on your own post (delete), and absent on someone
-            // else's: we have no report/block endpoint, and a glyph that does nothing
-            // is worse than no glyph.
-            if (repo.isMine(item)) {
-                var menu by remember { mutableStateOf(false) }
-                Box {
+            // Own posts delete; friends' posts share or open the profile. We have no
+            // report/block endpoint, so those rows stay absent rather than dead.
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { menu = true },
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         Icons.Rounded.MoreHoriz,
                         contentDescription = "More",
                         tint = LatentColors.Text2,
-                        modifier = Modifier.clickable { menu = true }.padding(4.dp),
+                        modifier = Modifier.size(20.dp),
                     )
-                    DropdownMenu(
-                        expanded = menu,
-                        onDismissRequest = { menu = false },
-                        containerColor = LatentColors.Control,
-                    ) {
+                }
+                DropdownMenu(
+                    expanded = menu,
+                    onDismissRequest = { menu = false },
+                    containerColor = LatentColors.Control,
+                ) {
+                    if (repo.isMine(item)) {
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -444,6 +499,27 @@ fun SessionCard(
                                     // The feed reads its own rows, so poke it after the write.
                                     SocialRepository.shared.poke()
                                 }
+                            },
+                        )
+                    } else {
+                        if (openProfile != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text("View profile", style = LatentTypography.sans, color = LatentColors.Paper)
+                                },
+                                onClick = {
+                                    menu = false
+                                    openProfile()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text("Share post", style = LatentTypography.sans, color = LatentColors.Paper)
+                            },
+                            onClick = {
+                                menu = false
+                                shareSession(context, item)
                             },
                         )
                     }
@@ -493,11 +569,39 @@ fun SessionCard(
                 posterOverlay()
             }
             Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
+                s.tag?.trim()?.takeIf(String::isNotEmpty)?.let { tag ->
+                    Text(
+                        tag.uppercase(Locale.US),
+                        style = LatentTypography.sansSemibold.copy(fontSize = 12.sp, letterSpacing = 1.6.sp),
+                        color = LatentColors.Paper.copy(alpha = 0.9f),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
                 Text(formatDuration(s.durationSec), style = LatentTypography.serif, color = LatentColors.Paper)
                 Text(
                     range,
                     style = LatentTypography.mono,
                     color = LatentColors.Paper.copy(alpha = 0.85f),
+                )
+            }
+            // Mute toggle bottom-right. In the feed the card owns local state; the
+            // session detail screen wires it to the clip and song players.
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) {
+                        if (onToggleMute != null) onToggleMute() else localMuted = !localMuted
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = if (muted) "Unmute" else "Mute",
+                    tint = LatentColors.Paper,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -506,7 +610,10 @@ fun SessionCard(
         Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
             // 44dp touch targets for two 22–24dp glyphs; the row is pulled 10dp left
             // so the heart keeps the same optical left edge as the poster above it.
-            Row(Modifier.offset(x = (-10).dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().offset(x = (-10).dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 KudosHeart(given = given) {
                     scope.launch { repo.toggleKudos(s.id) }
                 }
@@ -527,6 +634,21 @@ fun SessionCard(
                     )
                 }
                 Text("${s.commentCount}", style = LatentTypography.sans, color = LatentColors.Paper)
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { shareSession(context, item) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.Send,
+                        contentDescription = "Share",
+                        tint = LatentColors.Paper,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
             if (item.kudosUsers.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
@@ -566,6 +688,31 @@ fun SessionCard(
             )
         }
     }
+}
+
+private fun audienceTitle(privacy: Privacy): String = when (privacy) {
+    Privacy.Private -> "Only you"
+    Privacy.Friends -> "Friends"
+    Privacy.Group -> "Group"
+}
+
+private fun audienceDetail(privacy: Privacy): String = when (privacy) {
+    Privacy.Private -> "Only visible to you"
+    Privacy.Friends -> "Visible to your friends"
+    Privacy.Group -> "Visible to your study group"
+}
+
+/** Hands a plain-text summary to the system share sheet; never invents a URL. */
+private fun shareSession(context: Context, item: FeedItem) {
+    val s = item.session
+    val who = item.author.displayName.ifBlank { "@${item.author.handle}" }
+    val tag = s.tag?.takeIf(String::isNotBlank) ?: Copy.UNTAGGED
+    val text = buildString {
+        append("$who on Latent · $tag · ${formatDuration(s.durationSec)}")
+        s.note?.takeIf(String::isNotBlank)?.let { append("\n$it") }
+    }
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+    runCatching { context.startActivity(Intent.createChooser(send, "Share post")) }
 }
 
 /** Small overlapping faces plus "Kudos from Shlok and 7 others". */

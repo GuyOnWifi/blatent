@@ -2,6 +2,7 @@ package com.blatant.latent.feature.session
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.MediaItem
@@ -45,5 +46,6 @@ fun SongAudio(song: Song?, volume: Float = 0.4f) {
             }
         }.getOrNull()
     }
+    LaunchedEffect(player, volume) { runCatching { player?.volume = volume } }
     DisposableEffect(player) { onDispose { runCatching { player?.release() } } }
 }

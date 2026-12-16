@@ -307,6 +307,7 @@ private fun DetailCard(
     val source: Uri? = s.videoLocalPath?.let { File(it) }?.takeIf { it.exists() }?.let(Uri::fromFile)
         ?: s.videoRemoteUrl?.let(Uri::parse)
     var playing by remember(s.id) { mutableStateOf(false) }
+    var muted by remember(s.id) { mutableStateOf(false) }
     // Autoplay once a source exists (the signed URL can arrive after the first
     // paint); a tap to stop is remembered so we don't restart it behind the user.
     var stoppedByUser by remember(s.id) { mutableStateOf(false) }
@@ -321,6 +322,8 @@ private fun DetailCard(
         onComments = onComments,
         onProfile = onProfile,
         fullBleed = true,
+        mutedState = muted,
+        onToggleMute = { muted = !muted },
         posterOverlay = {
             // iOS floats the newest comments over the clip as speech bubbles, so the
             // video reads as something people are reacting to. We show the two most
@@ -329,10 +332,10 @@ private fun DetailCard(
                 CommentBubbles(comments.take(2))
             }
             if (playing && source != null) {
-                VideoSurface(source, Modifier.fillMaxSize())
+                VideoSurface(source, muted = muted, modifier = Modifier.fillMaxSize())
 
                 // the poster's chosen 15 s window, looping alongside the clip
-                SongAudio(item.song)
+                SongAudio(item.song, volume = if (muted) 0f else 0.4f)
             }
         },
     )
@@ -345,7 +348,7 @@ private fun DetailCard(
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun VideoSurface(uri: Uri, modifier: Modifier) {
+private fun VideoSurface(uri: Uri, muted: Boolean, modifier: Modifier) {
     val context = LocalContext.current
     val player = remember(uri) {
         // Start sooner: wait for a quarter second of buffer instead of the
@@ -370,7 +373,10 @@ private fun VideoSurface(uri: Uri, modifier: Modifier) {
                 this.player = player
             }
         },
-        update = { it.player = player },
+        update = {
+            it.player = player
+            player.volume = if (muted) 0f else 1f
+        },
         modifier = modifier,
     )
 }

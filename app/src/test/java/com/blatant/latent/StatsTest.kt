@@ -161,4 +161,53 @@ class StatsTest {
         // 4 sessions over 3 active days
         assertEquals((125 * 60L) / 3, stats.dailyAverage(sessions))
     }
+
+    @Test
+    fun dailyAverageForAPeriodCountsElapsedDaysIncludingToday() {
+        // Wed Dec 16, week starts Sunday Dec 13. Sessions on Sun/Mon/Tue only:
+        // 8h 52m over 4 elapsed days is 2h 13m, like the iPad. Three active days
+        // (2h 57m) was the Pixel bug.
+        val today = LocalDate.of(2026, 12, 16)
+        val start = LocalDate.of(2026, 12, 13)
+        assertEquals(4, stats.elapsedDays(start, start.plusDays(6), today))
+        assertEquals((8 * 60L + 52) * 60 / 4, ((8 * 60L + 52) * 60) / stats.elapsedDays(start, start.plusDays(6), today))
+        // A finished period is its full length; a future period never divides by zero.
+        assertEquals(7, stats.elapsedDays(start.minusWeeks(1), start.minusDays(1), today))
+        assertEquals(1, stats.elapsedDays(today.plusDays(1), today.plusDays(7), today))
+    }
+
+    @Test
+    fun streakAnchorIsTheWeekdayTheStreakBegan() {
+        // Three qualifying days in the week of Sunday Dec 6 (Sun, Mon, Tue), and
+        // three more the week before (Wed, Thu, Fri of Nov 25-28? no: Dec 2-4).
+        val sessions = listOf(
+            session(LocalDate.of(2026, 12, 6), 30),
+            session(LocalDate.of(2026, 12, 7), 30),
+            session(LocalDate.of(2026, 12, 8), 30),
+            session(LocalDate.of(2026, 12, 2), 30),
+            session(LocalDate.of(2026, 12, 3), 30),
+            session(LocalDate.of(2026, 12, 4), 30),
+        )
+        // Oldest earned week is Nov 30 - Dec 6; its first qualifying day is Dec 2 (Wednesday).
+        assertEquals(DayOfWeek.WEDNESDAY, stats.streakAnchorDay(sessions, LocalDate.of(2026, 12, 9)))
+    }
+
+    @Test
+    fun streakWeekMarksTodayEvenWhenEarned() {
+        val week = com.blatant.latent.feature.profile.StreakWeek.of(
+            listOf(
+                session(LocalDate.of(2026, 12, 13), 30),
+                session(LocalDate.of(2026, 12, 14), 30),
+                session(LocalDate.of(2026, 12, 15), 30),
+                session(LocalDate.of(2026, 12, 16), 30),
+            ),
+            today = LocalDate.of(2026, 12, 16),
+            weekStartDay = DayOfWeek.SUNDAY,
+        )
+        val today = week.days.single { it.isToday }
+        assertEquals(LocalDate.of(2026, 12, 16), today.date)
+        assertTrue(today.earned)
+        assertTrue(week.isEarned)
+        assertEquals("W", today.letter)
+    }
 }

@@ -31,6 +31,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
+import kotlin.math.roundToInt
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -349,6 +351,35 @@ private fun ModeSegment(
 }
 
 @Composable
+private fun BrightnessSlider(
+    label: String,
+    value: Float,
+    onChange: (Float) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label,
+            style = LatentTypography.sans,
+            color = LatentColors.Paper,
+            modifier = Modifier.width(140.dp),
+        )
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = 0f..1f,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            "${(value * 100).roundToInt()}%",
+            style = LatentTypography.mono.copy(fontSize = 12.sp),
+            color = LatentColors.Text3,
+            modifier = Modifier.width(44.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+        )
+    }
+}
+
+@Composable
 private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
@@ -375,12 +406,20 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 internal fun FocusSettingsSheet(
     cameraOn: Boolean,
     autoDim: Boolean,
+    dimVideo: Float,
+    dimClock: Float,
+    dimDelaySec: Int,
+    alarmMode: String,
     speed: Float,
     blockedApps: Int,
     dndGranted: Boolean,
     recording: Boolean,
     onCameraOn: (Boolean) -> Unit,
     onAutoDim: (Boolean) -> Unit,
+    onDimVideo: (Float) -> Unit,
+    onDimClock: (Float) -> Unit,
+    onDimDelay: (Int) -> Unit,
+    onAlarmMode: (String) -> Unit,
     onSpeed: (Float) -> Unit,
     onOpenDndAccess: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -419,6 +458,69 @@ internal fun FocusSettingsSheet(
                 checked = autoDim,
                 onChecked = onAutoDim,
             )
+            Spacer(Modifier.height(10.dp))
+            Text("WHEN DIMMED", style = LatentTypography.mono, color = LatentColors.Text3)
+            Spacer(Modifier.height(6.dp))
+            BrightnessSlider(
+                label = "Video brightness",
+                value = dimVideo,
+                onChange = onDimVideo,
+            )
+            BrightnessSlider(
+                label = "Clock brightness",
+                value = dimClock,
+                onChange = onDimClock,
+            )
+            Text(
+                "Dimming the preview never changes the recorded clip's exposure.",
+                style = SheetCaption,
+            )
+
+            Spacer(Modifier.height(16.dp))
+            Text("AUTOMATIC DIMMING", style = LatentTypography.mono, color = LatentColors.Text3)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(3, 5, 10).forEach { sec ->
+                    Chip(
+                        label = "${sec}s",
+                        selected = dimDelaySec == sec,
+                        onClick = { onDimDelay(sec) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Dims ${dimDelaySec}s after you stop touching the screen.",
+                style = SheetCaption,
+            )
+
+            Spacer(Modifier.height(16.dp))
+            Text("ALARM", style = LatentTypography.mono, color = LatentColors.Text3)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    "alarm" to "Alarm",
+                    "vibrate" to "Vibrate",
+                    "off" to "Off",
+                ).forEach { (mode, label) ->
+                    Chip(
+                        label = label,
+                        selected = alarmMode == mode,
+                        onClick = { onAlarmMode(mode) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                when (alarmMode) {
+                    "vibrate" -> "Buzzing until stopped, when a timer ends."
+                    "off" -> "No sound or buzz when a timer ends."
+                    else -> "Plays the alarm when a timer ends."
+                },
+                style = SheetCaption,
+            )
+
+            Spacer(Modifier.height(18.dp))
             LinkRow(
                 icon = Icons.Rounded.DoNotDisturbOn,
                 title = "Silence notifications",

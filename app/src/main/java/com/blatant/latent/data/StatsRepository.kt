@@ -108,6 +108,48 @@ class StatsRepository(private val db: AppDatabase) {
         !day.isAfter(today) && (byDay[day] ?: 0L) >= STREAK_DAY_SEC
     }
 
+    /**
+     * The weekday the current streak began on. Used by "The day my streak starts":
+     * each streak anchors its own week to the day it started. Falls back to the
+     * weekday of the last day that counted, so a streak-less profile still has an
+     * answer instead of jumping to Sunday.
+     */
+    fun streakAnchorDay(
+        sessions: List<Session>,
+        today: LocalDate = LocalDate.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): DayOfWeek? {
+        val byDay = secondsByDay(sessions, zone)
+        if (byDay.isEmpty()) return null
+        fun earnedWeek(start: LocalDate) =
+            qualifyingDays(byDay, start, today) >= STREAK_DAYS_PER_WEEK
+        val thisWeek = weekStartOf(today)
+        // An unfinished current week doesn't break a streak yet: look at last week.
+        var week = if (earnedWeek(thisWeek) || qualifyingDays(byDay, thisWeek, today) > 0) {
+            thisWeek
+        } else {
+            thisWeek.minusWeeks(1)
+        }
+        val oldest = byDay.keys.minOrNull()?.let { weekStartOf(it) } ?: return null
+        while (!week.minusWeeks(1).isBefore(oldest) && earnedWeek(week.minusWeeks(1))) {
+            week = week.minusWeeks(1)
+        }
+        val first = (0..6)
+            .map { week.plusDays(it.toLong()) }
+            .firstOrNull { !it.isAfter(today) && (byDay[it] ?: 0L) >= STREAK_DAY_SEC }
+        return (first ?: byDay.keys.filter { !it.isAfter(today) }.maxOrNull())?.dayOfWeek
+    }
+
+    /**
+     * Calendar days that have actually happened in [start]..[end] by [today],
+     * at least one. The native app divides a period's Daily average by the days
+     * elapsed, so a zero-minute today still counts against the average.
+     */
+    fun elapsedDays(start: LocalDate, end: LocalDate, today: LocalDate = LocalDate.now()): Int {
+        val last = if (end.isAfter(today)) today else end
+        return (last.toEpochDay() - start.toEpochDay() + 1).coerceAtLeast(1L).toInt()
+    }
+
     /** Start of [d]'s week; Sunday-first by default, matching the S M T W T F S calendar. */
     fun weekStartOf(d: LocalDate, weekStartDay: DayOfWeek = DayOfWeek.SUNDAY): LocalDate {
         val offset = (d.dayOfWeek.value - weekStartDay.value + 7) % 7

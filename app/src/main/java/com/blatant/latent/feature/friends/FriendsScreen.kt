@@ -148,11 +148,11 @@ fun FriendsScreen(nav: NavHostController) {
         }
     }
 
-    suspend fun inviteLink(): String {
-        val state = InviteRepository.load()
-        val code = state?.let { InviteRepository.ensureCode(it) }?.code
-        // Same base link the Settings invite card hands out if the code can't be fetched.
-        return code?.let(InviteRepository::linkFor) ?: "https://trylatent.co"
+    /** The real join link, or null when the code can't be loaded (never a bare homepage). */
+    suspend fun inviteLink(): String? {
+        val state = InviteRepository.load() ?: return null
+        val code = InviteRepository.ensureCode(state)?.code ?: return null
+        return InviteRepository.linkFor(code)
     }
 
     fun copyInvite() {
@@ -160,6 +160,11 @@ fun FriendsScreen(nav: NavHostController) {
         busy += "copy-link"
         scope.launch {
             val link = inviteLink()
+            if (link == null) {
+                note = "Couldn't load your invite code. Check your connection and try again."
+                busy -= "copy-link"
+                return@launch
+            }
             val copied = runCatching {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("Latent invite link", link))
@@ -174,6 +179,11 @@ fun FriendsScreen(nav: NavHostController) {
         busy += "share-link"
         scope.launch {
             val link = inviteLink()
+            if (link == null) {
+                note = "Couldn't load your invite code. Check your connection and try again."
+                busy -= "share-link"
+                return@launch
+            }
             val line = "${context.getString(R.string.invite_sender)}: come lock in with me on Latent. " +
                 "Prop your phone up, hit record, and watch the hours stack up. $link"
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, line)

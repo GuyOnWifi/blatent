@@ -93,7 +93,7 @@ object CameraRecorder {
     private const val BASE_INTERVAL_MS = 2_500L
 
     /** Face metering only needs to follow at a few Hz; avoid reconfiguring the stream every frame. */
-    private const val FACE_METERING_INTERVAL_MS = 500L
+    private const val FACE_METERING_INTERVAL_MS = 1_200L
 
     private lateinit var appContext: Context
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -780,8 +780,10 @@ object CameraRecorder {
     }
 
     private fun meteringMoved(prev: Rect, next: Rect, active: Rect): Boolean {
-        val thresholdX = active.width() * 0.05f
-        val thresholdY = active.height() * 0.05f
+        // A wider deadband: exposure regions should follow a person across the
+        // frame, not chase a few pixels of face-box jitter (that pumped AE).
+        val thresholdX = active.width() * 0.08f
+        val thresholdY = active.height() * 0.08f
         return abs(prev.centerX() - next.centerX()) > thresholdX ||
             abs(prev.centerY() - next.centerY()) > thresholdY ||
             abs(prev.width() - next.width()) > active.width() * 0.1f ||
@@ -810,8 +812,12 @@ object CameraRecorder {
         if (generation != cameraGeneration || camera !== target) return
         runCatching {
             val future = target.cameraControl.applyCamera2InteropAsync {
+                // Exposure only. Writing CONTROL_AF_REGIONS from every face frame
+                // made the front camera start a fresh AF scan each time the detected
+                // face wobbled, which read as constant re-focusing on the Pixel.
+                // Continuous-video AF keeps tracking the subject on its own, and the
+                // lens only moves when the scene or the lens actually changes.
                 setCaptureRequestOption(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
-                setCaptureRequestOption(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(region))
             }
             future.addListener({
                 runCatching { future.get() }.onFailure { Log.w(TAG, "face metering update failed", it) }

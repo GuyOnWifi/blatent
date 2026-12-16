@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
@@ -160,6 +161,9 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     var anchorEpochDay by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
     var editing by remember { mutableStateOf(false) }
     var streakSheet by remember { mutableStateOf(false) }
+    var pickingStreakStart by remember { mutableStateOf(false) }
+    val streakStartChangedAt by com.blatant.latent.data.Prefs.streakWeekStartChangedAt
+        .collectAsStateWithLifecycle(initialValue = null)
 
     val stats = vm.stats
     val weightedTags = remember(ui.sessions) { stats.tagsByWeight(ui.sessions) }
@@ -183,13 +187,19 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             VisibilityFilter.Public -> filtered.filter { it.privacy != Privacy.Private }
         }
     }
-    val streakWeekStart by com.blatant.latent.data.Prefs.streakWeekStart
-        .collectAsStateWithLifecycle(initialValue = java.time.DayOfWeek.SUNDAY)
+    val savedWeekStart by com.blatant.latent.data.Prefs.streakWeekStart
+        .collectAsStateWithLifecycle(initialValue = null)
+    // "The day my streak starts" anchors the week on the weekday the streak began.
+    val streakAnchor = remember(ui.sessions) { stats.streakAnchorDay(ui.sessions) }
+    val streakWeekStart = savedWeekStart ?: streakAnchor ?: java.time.DayOfWeek.SUNDAY
     val localStreak = remember(ui.sessions, streakWeekStart) {
         stats.streakWeeks(ui.sessions, weekStartDay = streakWeekStart)
     }
     val streak = if (ui.isMe) localStreak else ui.streakWeeks ?: localStreak
     val taggedSessions = ui.taggedSessions
+    LaunchedEffect(taggedSessions.isEmpty()) {
+        if (taggedSessions.isEmpty() && view == ProfileView.Tagged) view = ProfileView.Grid
+    }
 
     val today = LocalDate.now()
     val anchorDay = LocalDate.ofEpochDay(anchorEpochDay)
@@ -248,13 +258,16 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                     !d.isBefore(start) && !d.isAfter(end)
                 }
                 val total = inPeriod.sumOf { it.durationSec }
-                val activeDays = inPeriod.map { it.localDay() }.distinct().size
+                // The native app averages over the days that have happened in the
+                // week, so a zero-minute today still counts; the Pixel divided by
+                // days with sessions only and read high.
+                val elapsed = stats.elapsedDays(start, end, today)
                 val count = inPeriod.size
                 val prevStart = start.minusWeeks(1)
                 val prevTotal = sumRange(prevStart, prevStart.plusDays(6))
                 StatsTotals(
                     totalSec = total,
-                    dailyAvgSec = if (activeDays > 0) total / activeDays else 0L,
+                    dailyAvgSec = if (total > 0) total / elapsed else 0L,
                     sessionAvgSec = if (count > 0) total / count else 0L,
                     deltaSec = if (prevTotal > 0L) total - prevTotal else null,
                     comparison = "vs last week",
@@ -269,13 +282,13 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                     !d.isBefore(start) && !d.isAfter(end)
                 }
                 val total = inPeriod.sumOf { it.durationSec }
-                val activeDays = inPeriod.map { it.localDay() }.distinct().size
+                val elapsed = stats.elapsedDays(start, end, today)
                 val count = inPeriod.size
                 val prevMonth = month.minusMonths(1)
                 val prevTotal = sumRange(prevMonth.atDay(1), prevMonth.atEndOfMonth())
                 StatsTotals(
                     totalSec = total,
-                    dailyAvgSec = if (activeDays > 0) total / activeDays else 0L,
+                    dailyAvgSec = if (total > 0) total / elapsed else 0L,
                     sessionAvgSec = if (count > 0) total / count else 0L,
                     deltaSec = if (prevTotal > 0L) total - prevTotal else null,
                     comparison = "vs previous month",
@@ -344,7 +357,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
         )
         if (showPage) {
             Box(Modifier.fillMaxWidth().background(LatentColors.Ink)) {
-                ViewToggle(view) { view = it }
+                ViewToggle(view, showTagged = taggedSessions.isNotEmpty()) { view = it }
             }
         }
         LazyColumn(
@@ -572,11 +585,33 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
         )
     }
     if (streakSheet) {
-        val week = ui.streakWeek ?: StreakWeek.of(ui.sessions)
+        // Built here, not in the view model, so the saved week start and today's
+        // local date drive the chips the same way they drive the streak count.
+        val week = remember(ui.sessions, streakWeekStart) {
+            StreakWeek.of(ui.sessions, weekStartDay = streakWeekStart)
+        }
         StreakSheet(
             streakWeeks = streak,
             week = week,
+            weekStartDay = streakWeekStart,
+            startLabel = com.blatant.latent.feature.settings.streakStartLabel(savedWeekStart),
+            onOpenStartPicker = {
+                streakSheet = false
+                pickingStreakStart = true
+            },
             onDismiss = { streakSheet = false },
+        )
+    }
+    if (pickingStreakStart) {
+        com.blatant.latent.feature.settings.StreakWeekStartSheet(
+            current = savedWeekStart,
+            anchorDay = streakAnchor,
+            lastChangedAtSec = streakStartChangedAt,
+            onPick = { day ->
+                pickingStreakStart = false
+                scope.launch { com.blatant.latent.data.Prefs.setStreakWeekStart(day) }
+            },
+            onDismiss = { pickingStreakStart = false },
         )
     }
 }
@@ -977,13 +1012,23 @@ private fun ClaimNote(count: Int, onClaim: () -> Unit) {
 }
 
 @Composable
-private fun ViewToggle(view: ProfileView, onChange: (ProfileView) -> Unit) {
+private fun ViewToggle(
+    view: ProfileView,
+    showTagged: Boolean,
+    onChange: (ProfileView) -> Unit,
+) {
     Column(Modifier.fillMaxWidth().padding(horizontal = PagePad)) {
         Row(Modifier.fillMaxWidth()) {
-            listOf(
+            listOfNotNull(
                 Triple(ProfileView.Chart, Icons.AutoMirrored.Rounded.TrendingUp, "Stats"),
                 Triple(ProfileView.Grid, Icons.Rounded.GridView, "Grid"),
-                Triple(ProfileView.Tagged, Icons.Rounded.Person, "Tagged"),
+                // The native profile only shows Tagged once something actually tags
+                // this person; an empty third tab is just noise.
+                if (showTagged) {
+                    Triple(ProfileView.Tagged, Icons.Rounded.Person, "Tagged")
+                } else {
+                    null
+                },
             ).forEach { (v, icon, label) ->
                 val active = v == view
                 Column(

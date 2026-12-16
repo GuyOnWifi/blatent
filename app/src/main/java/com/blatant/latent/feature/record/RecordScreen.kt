@@ -123,7 +123,8 @@ import kotlin.math.roundToInt
 /** How long you can leave the screen untouched before the dim countdown starts. */
 private const val DIM_IDLE_MS = 4_000L
 private const val DIM_COUNTDOWN_SEC = 5
-private const val DIM_BRIGHTNESS = 0.0f   // "Screen off" must go dark, not glow at 15%
+private const val DIM_BRIGHTNESS = 0.0f   // both brightness sliders at zero: a truly dark screen
+private const val DIM_BRIGHTNESS_FLOOR = 0.08f  // per-element dimming still needs a lit panel
 
 /** How long the screen settles before CameraX is allowed to bind its buffers. */
 private const val PREVIEW_WARMUP_MS = 220L
@@ -145,6 +146,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val silenced by RecordController.notificationsSilenced.collectAsStateWithLifecycle()
     val cameraOnPref by Prefs.cameraOn.collectAsStateWithLifecycle(initialValue = true)
     val autoDim by Prefs.autoDim.collectAsStateWithLifecycle(initialValue = true)
+    val dimDelaySec by Prefs.dimDelaySec.collectAsStateWithLifecycle(initialValue = 5)
+    val dimVideoBrightness by Prefs.dimVideoBrightness.collectAsStateWithLifecycle(initialValue = 0f)
+    val dimClockBrightness by Prefs.dimClockBrightness.collectAsStateWithLifecycle(initialValue = 0f)
+    val alarmMode by Prefs.alarmMode.collectAsStateWithLifecycle(initialValue = "alarm")
     val speed by Prefs.speed.collectAsStateWithLifecycle(initialValue = 1f)
     val clockStyleId by Prefs.clockStyle.collectAsStateWithLifecycle(initialValue = ClockStyle.Classic.id)
     val clockStyle = ClockStyle.fromId(clockStyleId)
@@ -159,6 +164,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     var timerSec by rememberSaveable { mutableLongStateOf(25L * 60) }
     var showModeSheet by rememberSaveable { mutableStateOf(false) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    // The sliders button opens the display pane, not the focus sheet.
+    var showDisplayPane by rememberSaveable { mutableStateOf(false) }
     var locked by rememberSaveable { mutableStateOf(false) }
 
     // The top-right red dot is a visibility switch for the "locked in" pill only:
@@ -344,6 +351,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     // wake restarts the idle wait; without it nothing ever cleared `dimmed` and the
     // screen stayed black — a tap "didn't wake the fucking screen".
     var wakeTick by remember { mutableIntStateOf(0) }
+    // A ringing timer alarm stops on the first touch, like a bedside clock.
+    var alarmStopped by remember(session?.id) { mutableStateOf(false) }
 
     fun wake() {
         lastTouch.set(System.currentTimeMillis())
@@ -352,12 +361,19 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         wakeTick++
     }
 
-    LaunchedEffect(running, autoDim, wakeTick) {
+    LaunchedEffect(showDisplayPane) {
+        if (showDisplayPane) {
+            dimmed = false
+            dimCountdown = null
+        }
+    }
+
+    LaunchedEffect(running, autoDim, wakeTick, dimDelaySec, showDisplayPane) {
         dimCountdown = null
         dimmed = false
-        if (!running || !autoDim) return@LaunchedEffect
+        if (!running || !autoDim || showDisplayPane) return@LaunchedEffect
         // wait until you stop touching it
-        while (System.currentTimeMillis() - lastTouch.get() < DIM_IDLE_MS) {
+        while (System.currentTimeMillis() - lastTouch.get() < dimDelaySec * 1_000L) {
             delay(200)
         }
         for (i in DIM_COUNTDOWN_SEC downTo 1) {
@@ -378,14 +394,53 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         view.keepScreenOn = recording
         onDispose { view.keepScreenOn = false }
     }
-    DisposableEffect(dimmed) {
+    DisposableEffect(dimmed, dimVideoBrightness, dimClockBrightness) {
         val window = context.findActivity()?.window
         fun setBrightness(value: Float) {
             window ?: return
             window.attributes = window.attributes.apply { screenBrightness = value }
         }
-        setBrightness(if (dimmed) DIM_BRIGHTNESS else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+        // The preview and the clock carry their own dim levels now, so the screen
+        // only drops to a floor that keeps the panel's chrome from glowing. Both
+        // sliders at zero still means a genuinely dark screen.
+        val bothDark = dimVideoBrightness <= 0.01f && dimClockBrightness <= 0.01f
+        val target = when {
+            !dimmed -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            bothDark -> DIM_BRIGHTNESS
+            else -> DIM_BRIGHTNESS_FLOOR
+        }
+        setBrightness(target)
         onDispose { setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) }
+    }
+
+    // ---- timer alarm -------------------------------------------------------
+    // A TIMER session that has reached its target rings or buzzes until touched.
+    // "Vibrate" repeats the waveform, so it keeps buzzing rather than a single tap.
+    val timerDone = session?.let { it.done && it.mode == SessionMode.TIMER } == true
+    DisposableEffect(timerDone, alarmMode, alarmStopped) {
+        if (!timerDone || alarmStopped || alarmMode == "off") return@DisposableEffect onDispose { }
+        var tone: android.media.Ringtone? = null
+        if (alarmMode == "alarm") {
+            tone = runCatching {
+                android.media.RingtoneManager.getRingtone(
+                    context,
+                    android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM),
+                )
+            }.getOrNull()
+            runCatching { tone?.play() }
+        }
+        val vibrator = runCatching {
+            androidx.core.content.ContextCompat.getSystemService(context, android.os.Vibrator::class.java)
+        }.getOrNull()
+        runCatching {
+            vibrator?.vibrate(
+                android.os.VibrationEffect.createWaveform(longArrayOf(0, 800, 400), 0),
+            )
+        }
+        onDispose {
+            runCatching { tone?.stop() }
+            runCatching { vibrator?.cancel() }
+        }
     }
 
     // ---- the screen --------------------------------------------------------
@@ -401,6 +456,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.type == PointerEventType.Press) {
                             lastTouch.set(System.currentTimeMillis())
+                            alarmStopped = true
                             if (dimmed || dimCountdown != null) wake()
                         }
                     }
@@ -434,14 +490,25 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
+        // Dimming is split: the footage fades to the dim video level, the clock
+        // keeps its own level, and the controls follow the video level so "screen
+        // off" still looks off. Drawn under the icons and clock on purpose.
+        if (dimmed) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = (1f - dimVideoBrightness).coerceIn(0f, 1f)))
+            )
+        }
+
         // Top-right icons stay exactly here in every orientation. Rotating the
         // device must not move a control group across the screen; the glyphs are
         // orientation-neutral, so the column simply stays put.
         val topIcons: @Composable () -> Unit = {
             OverlayIcon(
                 Icons.Rounded.Tune,
-                contentDescription = "Focus settings",
-                onClick = { showSettingsSheet = true },
+                contentDescription = "Display settings",
+                onClick = { showDisplayPane = true },
                 enabled = !locked,
                 size = 22,
             )
@@ -482,6 +549,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Row(
                 Modifier
                     .align(Alignment.TopEnd)
+                    .graphicsLayer { alpha = if (dimmed) dimVideoBrightness else 1f }
                     .padding(top = 2.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -491,6 +559,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Column(
                 Modifier
                     .align(Alignment.TopEnd)
+                    .graphicsLayer { alpha = if (dimmed) dimVideoBrightness else 1f }
                     .padding(top = 6.dp, end = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -506,6 +575,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Modifier
                 .align(Alignment.Center)
                 .offset(y = if (isLandscape) (-88).dp else (-64).dp)
+                .graphicsLayer { alpha = if (dimmed) dimClockBrightness else 1f }
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -662,6 +732,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .graphicsLayer { alpha = if (dimmed) dimVideoBrightness else 1f }
                 .padding(bottom = bottomInset + 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -751,7 +822,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.985f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -809,6 +879,22 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 }
             }
         }
+
+        // The display pane replaces the preview while it is open. Last child, so it
+        // covers the clock and the controls and takes their taps.
+        if (showDisplayPane) {
+            RecordDisplayPane(
+                dimVideo = dimVideoBrightness,
+                dimClock = dimClockBrightness,
+                dimDelaySec = dimDelaySec,
+                alarmMode = alarmMode,
+                onDimVideo = { v -> scope.launch { Prefs.setDimVideoBrightness(v) } },
+                onDimClock = { v -> scope.launch { Prefs.setDimClockBrightness(v) } },
+                onDimDelay = { sec -> scope.launch { Prefs.setDimDelay(sec) } },
+                onAlarmMode = { m -> scope.launch { Prefs.setAlarmMode(m) } },
+                onClose = { showDisplayPane = false },
+            )
+        }
     }
 
     // ---- sheets & dialogs ---------------------------------------------------
@@ -835,6 +921,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         FocusSettingsSheet(
             cameraOn = cameraOnPref,
             autoDim = autoDim,
+            dimVideo = dimVideoBrightness,
+            dimClock = dimClockBrightness,
+            dimDelaySec = dimDelaySec,
+            alarmMode = alarmMode,
             speed = speed,
             blockedApps = blockedApps.size,
             dndGranted = nm?.isNotificationPolicyAccessGranted == true,
@@ -844,6 +934,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 if (on && !camGranted) permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
             },
             onAutoDim = { on -> scope.launch { Prefs.setAutoDim(on) } },
+            onDimVideo = { v -> scope.launch { Prefs.setDimVideoBrightness(v) } },
+            onDimClock = { v -> scope.launch { Prefs.setDimClockBrightness(v) } },
+            onDimDelay = { sec -> scope.launch { Prefs.setDimDelay(sec) } },
+            onAlarmMode = { m -> scope.launch { Prefs.setAlarmMode(m) } },
             onSpeed = { v -> scope.launch { Prefs.setSpeed(v) } },
             onOpenDndAccess = {
                 runCatching {

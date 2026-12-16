@@ -62,6 +62,8 @@ data class StreakDay(
     val letter: String,
     /** True once that day has 25 minutes of sessions behind it. */
     val earned: Boolean,
+    /** The local date the app calls today, whatever the week start is. */
+    val isToday: Boolean = false,
 )
 
 /**
@@ -85,13 +87,19 @@ data class StreakWeek(
     companion object {
         private val letters = listOf("S", "M", "T", "W", "T", "F", "S")
 
-        fun of(sessions: List<Session>, today: LocalDate = LocalDate.now()): StreakWeek {
+        fun of(
+            sessions: List<Session>,
+            today: LocalDate = LocalDate.now(),
+            weekStartDay: java.time.DayOfWeek = java.time.DayOfWeek.SUNDAY,
+        ): StreakWeek {
             val zone = ZoneId.systemDefault()
             val byDay = sessions.groupBy {
                 Instant.ofEpochSecond(it.startedAtSec).atZone(zone).toLocalDate()
             }.mapValues { (_, list) -> list.sumOf { it.durationSec } }
-            // Sunday-first week, matching StatsRepository.weekStartOf.
-            val start = today.minusDays((today.dayOfWeek.value % 7).toLong())
+            // Same week start as the streak calculation in StatsRepository.
+            val start = today.minusDays(
+                ((today.dayOfWeek.value - weekStartDay.value + 7) % 7).toLong()
+            )
             val days = (0..6).map { offset ->
                 val d = start.plusDays(offset.toLong())
                 StreakDay(
@@ -99,6 +107,7 @@ data class StreakWeek(
                     letter = letters[offset],
                     earned = !d.isAfter(today) &&
                         (byDay[d] ?: 0L) >= StatsRepository.STREAK_DAY_SEC,
+                    isToday = d == today,
                 )
             }
             return StreakWeek(
@@ -158,9 +167,11 @@ internal fun StreakPill(streakWeeks: Int, week: StreakWeek, onClick: () -> Unit)
 internal fun StreakSheet(
     streakWeeks: Int,
     week: StreakWeek,
+    weekStartDay: java.time.DayOfWeek,
+    startLabel: String,
+    onOpenStartPicker: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var startInfo by remember { mutableStateOf(false) }
     val dayFormat = remember {
         DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
     }
@@ -308,7 +319,7 @@ internal fun StreakSheet(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(LatentColors.Surface)
-                    .clickable(role = Role.Button, onClickLabel = "Streak week starts on") { startInfo = true }
+                    .clickable(role = Role.Button, onClickLabel = "Streak week starts on", onClick = onOpenStartPicker)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -339,7 +350,7 @@ internal fun StreakSheet(
                     )
                 }
                 Text(
-                    "Sunday",
+                    startLabel,
                     style = LatentTypography.sans.copy(fontSize = 15.sp),
                     color = LatentColors.Paper,
                 )
@@ -351,39 +362,30 @@ internal fun StreakSheet(
             }
         }
     }
-
-    if (startInfo) {
-        AlertDialog(
-            onDismissRequest = { startInfo = false },
-            containerColor = LatentColors.Surface,
-            title = { Text("Streak week starts on", style = LatentTypography.serif.copy(fontSize = 24.sp), color = LatentColors.Paper) },
-            text = {
-                Text(
-                    "Your streak week starts on Sunday. Changing the day isn't available in this build yet.",
-                    style = LatentTypography.sans,
-                    color = LatentColors.Text2,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { startInfo = false }) {
-                    Text("OK", color = LatentColors.Accent)
-                }
-            },
-        )
-    }
 }
 
 @Composable
 private fun StreakDayChip(day: StreakDay, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(12.dp)
+    // Today keeps its gold date even after the day (or the week) is earned, so the
+    // current day is never just one more checkmark. Completed days keep their checks.
+    val today = day.isToday
+    val accent = today || day.earned
     Column(
         modifier
             .height(58.dp)
             .clip(shape)
-            .background(if (day.earned) LatentColors.Accent.copy(alpha = 0.14f) else LatentColors.Control)
+            .background(
+                when {
+                    today -> LatentColors.Accent.copy(alpha = 0.22f)
+                    day.earned -> LatentColors.Accent.copy(alpha = 0.14f)
+                    else -> LatentColors.Control
+                }
+            )
             .border(
                 1.dp,
-                if (day.earned) LatentColors.Accent.copy(alpha = 0.8f) else LatentColors.Border,
+                if (accent) LatentColors.Accent.copy(alpha = if (today) 0.95f else 0.8f)
+                else LatentColors.Border,
                 shape,
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -392,10 +394,10 @@ private fun StreakDayChip(day: StreakDay, modifier: Modifier = Modifier) {
         Text(
             day.letter,
             style = LatentTypography.mono.copy(fontSize = 10.sp, letterSpacing = 0.8.sp),
-            color = if (day.earned) LatentColors.Accent else LatentColors.Text3,
+            color = if (accent) LatentColors.Accent else LatentColors.Text3,
         )
         Spacer(Modifier.height(4.dp))
-        if (day.earned) {
+        if (day.earned && !today) {
             Icon(
                 Icons.Rounded.Check, null, Modifier.size(15.dp),
                 tint = LatentColors.Accent,
@@ -404,7 +406,12 @@ private fun StreakDayChip(day: StreakDay, modifier: Modifier = Modifier) {
             Text(
                 day.date.dayOfMonth.toString(),
                 style = LatentTypography.sans.copy(fontSize = 15.sp, lineHeight = 17.sp),
-                color = LatentColors.Text3,
+                color = when {
+                    today -> LatentColors.Accent
+                    day.earned -> LatentColors.Accent
+                    day.date.isAfter(LocalDate.now()) -> LatentColors.Text3.copy(alpha = 0.55f)
+                    else -> LatentColors.Text3
+                },
             )
         }
     }

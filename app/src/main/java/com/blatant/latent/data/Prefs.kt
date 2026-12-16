@@ -29,6 +29,13 @@ object Prefs {
 
     private val CAMERA_ON = booleanPreferencesKey("camera_on")
     private val AUTO_DIM = booleanPreferencesKey("auto_dim")
+    private val DIM_DELAY = intPreferencesKey("dim_delay_sec")
+    private val DIM_VIDEO = stringPreferencesKey("dim_video_brightness")
+    private val DIM_CLOCK = stringPreferencesKey("dim_clock_brightness")
+    private val ALARM_MODE = stringPreferencesKey("alarm_mode")
+    private val NOTIF_CATEGORIES = stringPreferencesKey("notif_categories_off")
+    private val NOTIF_PROMPT_ASKED = booleanPreferencesKey("notif_prompt_asked")
+    private val LIVE_ALERTS_OFF = stringPreferencesKey("live_alerts_off")
     private val NOTIFICATIONS = booleanPreferencesKey("notifications_on")
     private val SPEED = stringPreferencesKey("speed")
     private val CLOCK_STYLE = stringPreferencesKey("clock_style")
@@ -50,6 +57,7 @@ object Prefs {
     private val HAPTICS = booleanPreferencesKey("haptics")
     private val NUDGE_REVEALS = booleanPreferencesKey("nudge_reveals")
     private val STREAK_WEEK_START = stringPreferencesKey("streak_week_start")
+    private val STREAK_WEEK_START_CHANGED = longPreferencesKey("streak_week_start_changed_at")
     private val BLOCKED_ACCOUNTS = stringPreferencesKey("blocked_accounts")
 
     /**
@@ -93,12 +101,58 @@ object Prefs {
     val nudgeReveals: Flow<Boolean> by lazy {
         store.data.map { it[NUDGE_REVEALS] ?: true }
     }
+    /** How long the Record screen waits before the dim countdown starts. */
+    val dimDelaySec: Flow<Int> by lazy { store.data.map { it[DIM_DELAY] ?: 5 } }
+
+    /** Preview brightness while dimmed, 0..1. 0 is fully dark. */
+    val dimVideoBrightness: Flow<Float> by lazy {
+        store.data.map { it[DIM_VIDEO]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 0f }
+    }
+
+    /** Clock brightness while dimmed, 0..1. Independent of the preview. */
+    val dimClockBrightness: Flow<Float> by lazy {
+        store.data.map { it[DIM_CLOCK]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 0f }
+    }
+
+    /**
+     * Notification categories the account turned off. Absence means on: the first
+     * grant enables every default, and a later re-grant keeps whatever was chosen.
+     */
+    val notifCategoriesOff: Flow<Set<String>> by lazy {
+        store.data.map { p ->
+            p[NOTIF_CATEGORIES]?.split(",")?.filter(String::isNotBlank)?.toSet() ?: emptySet()
+        }
+    }
+
+    /** True once the runtime permission prompt has been shown at least once. */
+    val notifPromptAsked: Flow<Boolean> by lazy {
+        store.data.map { it[NOTIF_PROMPT_ASKED] ?: false }
+    }
+
+    /** Friends whose live-session alerts are off. Everyone else is on. */
+    val liveAlertsOff: Flow<Set<String>> by lazy {
+        store.data.map { p ->
+            p[LIVE_ALERTS_OFF]?.split(",")?.filter(String::isNotBlank)?.toSet() ?: emptySet()
+        }
+    }
+
+    /** "alarm", "vibrate" or "off" when a timer session reaches its target. */
+    val alarmMode: Flow<String> by lazy { store.data.map { it[ALARM_MODE] ?: "alarm" } }
+
     /** Preferred first day of the streak week. Defaults to Sunday, like the iPhone app. */
-    val streakWeekStart: Flow<DayOfWeek> by lazy {
+    /**
+     * Which day a streak week starts on. Null means "the day my streak starts":
+     * each streak anchors its own week to the weekday it began on.
+     */
+    val streakWeekStart: Flow<DayOfWeek?> by lazy {
         store.data.map { p ->
             p[STREAK_WEEK_START]?.let { name -> runCatching { DayOfWeek.valueOf(name) }.getOrNull() }
-                ?: DayOfWeek.SUNDAY
         }
+    }
+
+    /** When the streak week start was last changed. The picker allows one change every 30 days. */
+    val streakWeekStartChangedAt: Flow<Long?> by lazy {
+        store.data.map { p -> p[STREAK_WEEK_START_CHANGED]?.takeIf { it > 0L } }
     }
     /** Handles blocked on this device. The shared backend has no block endpoint yet. */
     val blockedAccounts: Flow<Set<String>> by lazy {
@@ -146,13 +200,49 @@ object Prefs {
 
     suspend fun setCameraOn(on: Boolean) = store.edit { it[CAMERA_ON] = on }
     suspend fun setAutoDim(on: Boolean) = store.edit { it[AUTO_DIM] = on }
+    suspend fun setDimDelay(sec: Int) = store.edit { it[DIM_DELAY] = sec }
+    suspend fun setDimVideoBrightness(v: Float) = store.edit { it[DIM_VIDEO] = v.coerceIn(0f, 1f).toString() }
+    suspend fun setDimClockBrightness(v: Float) = store.edit { it[DIM_CLOCK] = v.coerceIn(0f, 1f).toString() }
+    suspend fun setAlarmMode(mode: String) = store.edit { it[ALARM_MODE] = mode }
+    suspend fun setNotifCategory(key: String, on: Boolean) = store.edit { p ->
+        val off = (p[NOTIF_CATEGORIES]?.split(",")?.filter(String::isNotBlank)?.toSet() ?: emptySet())
+        p[NOTIF_CATEGORIES] = (if (on) off - key else off + key).joinToString(",")
+    }
+    suspend fun setNotifPromptAsked() = store.edit { it[NOTIF_PROMPT_ASKED] = true }
+    suspend fun setLiveAlert(handle: String, on: Boolean) = store.edit { p ->
+        val off = (p[LIVE_ALERTS_OFF]?.split(",")?.filter(String::isNotBlank)?.toSet() ?: emptySet())
+        p[LIVE_ALERTS_OFF] = (if (on) off - handle else off + handle).joinToString(",")
+    }
     suspend fun setNotificationsOn(on: Boolean) = store.edit { it[NOTIFICATIONS] = on }
     suspend fun setUsageSharing(on: Boolean) = store.edit { it[USAGE_SHARING] = on }
     suspend fun setContactsDiscoverable(on: Boolean) = store.edit { it[CONTACTS_DISCOVERABLE] = on }
     suspend fun setSyncOverCellular(on: Boolean) = store.edit { it[SYNC_OVER_CELLULAR] = on }
     suspend fun setHaptics(on: Boolean) = store.edit { it[HAPTICS] = on }
     suspend fun setNudgeReveals(on: Boolean) = store.edit { it[NUDGE_REVEALS] = on }
-    suspend fun setStreakWeekStart(day: DayOfWeek) = store.edit { it[STREAK_WEEK_START] = day.name }
+    /**
+     * Saves the streak week start. Null selects "the day my streak starts".
+     * Returns false when the 30-day change window has not opened yet; the caller
+     * shows that rather than silently ignoring the tap.
+     */
+    suspend fun setStreakWeekStart(day: DayOfWeek?): Boolean {
+        val now = System.currentTimeMillis() / 1000
+        var saved = true
+        store.edit { p ->
+            val last = p[STREAK_WEEK_START_CHANGED] ?: 0L
+            val current = p[STREAK_WEEK_START]?.let { name ->
+                runCatching { DayOfWeek.valueOf(name) }.getOrNull()
+            }
+            val unchanged = day == current
+            val locked = !unchanged && last > 0L && now - last < STREAK_WEEK_START_COOLDOWN_SEC
+            if (locked) {
+                saved = false
+            } else {
+                if (day == null) p.remove(STREAK_WEEK_START) else p[STREAK_WEEK_START] = day.name
+                if (!unchanged) p[STREAK_WEEK_START_CHANGED] = now
+            }
+        }
+        return saved
+    }
     suspend fun setBlockedAccounts(handles: Set<String>) =
         store.edit { it[BLOCKED_ACCOUNTS] = handles.joinToString(",") }
     suspend fun setSpeed(speed: Float) = store.edit { it[SPEED] = speed.toString() }
@@ -300,3 +390,7 @@ object Prefs {
     }
     suspend fun setRemindersStopped(stopped: Boolean) = store.edit { it[REMINDERS_STOPPED] = stopped }
 }
+
+/** The reference app allows one streak-week-start change every 30 days. */
+const val STREAK_WEEK_START_COOLDOWN_DAYS = 30
+private const val STREAK_WEEK_START_COOLDOWN_SEC = STREAK_WEEK_START_COOLDOWN_DAYS * 24L * 60L * 60L

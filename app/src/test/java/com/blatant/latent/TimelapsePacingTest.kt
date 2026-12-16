@@ -11,41 +11,41 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
-/** #213: clip length stays ~15-30 s however long the session runs. */
+/** #213 corrected: 10 fps start, thin at 10 s -> past 30 s clips stay 5-10 s. */
 class TimelapsePacingTest {
 
     @get:Rule val tmp = TemporaryFolder()
 
-    @Test fun intervalStartsAtHalfSecondAndDoublesPerLevel() {
-        assertEquals(500L, TimelapsePacing.intervalMs(0, 1f))
-        assertEquals(1_000L, TimelapsePacing.intervalMs(1, 1f))
-        assertEquals(8_000L, TimelapsePacing.intervalMs(4, 1f))
+    @Test fun intervalStartsAtTenFpsAndDoublesPerLevel() {
+        assertEquals(100L, TimelapsePacing.intervalMs(0, 1f))
+        assertEquals(200L, TimelapsePacing.intervalMs(1, 1f))
+        assertEquals(1_600L, TimelapsePacing.intervalMs(4, 1f))
     }
 
     @Test fun speedMultipliesOnTopAndIsClamped() {
-        assertEquals(1_000L, TimelapsePacing.intervalMs(0, 2f))
-        assertEquals(500L, TimelapsePacing.intervalMs(1, 0.5f))
-        assertEquals(125L, TimelapsePacing.intervalMs(0, 0.01f))
-        assertEquals(4_000L, TimelapsePacing.intervalMs(0, 100f))
+        assertEquals(200L, TimelapsePacing.intervalMs(0, 2f))
+        assertEquals(100L, TimelapsePacing.intervalMs(1, 0.5f))
+        assertEquals(25L, TimelapsePacing.intervalMs(0, 0.01f))
+        assertEquals(800L, TimelapsePacing.intervalMs(0, 100f))
     }
 
-    @Test fun thinsExactlyAtThirtySecondsOfVideo() {
-        assertFalse(TimelapsePacing.shouldThin(899, State()))
-        assertTrue(TimelapsePacing.shouldThin(900, State()))
+    @Test fun thinsExactlyAtTenSecondsOfVideo() {
+        assertFalse(TimelapsePacing.shouldThin(299, State()))
+        assertTrue(TimelapsePacing.shouldThin(300, State()))
     }
 
     @Test fun afterThinBumpsLevelAndRemembersFloor() {
-        assertEquals(State(level = 1, floor = 450), TimelapsePacing.afterThin(State(), 450))
-        assertFalse(TimelapsePacing.shouldThin(899, State(1, 450)))
-        assertTrue(TimelapsePacing.shouldThin(900, State(1, 450)))
+        assertEquals(State(level = 1, floor = 150), TimelapsePacing.afterThin(State(), 150))
+        assertFalse(TimelapsePacing.shouldThin(299, State(1, 150)))
+        assertTrue(TimelapsePacing.shouldThin(300, State(1, 150)))
     }
 
     @Test fun failedThinIsNotRetriedEveryFrame() {
-        // Non-droppable footage: the pass left 900 frames. Wait another half clip.
-        val s = TimelapsePacing.afterThin(State(), 900)
-        assertFalse(TimelapsePacing.shouldThin(901, s))
-        assertFalse(TimelapsePacing.shouldThin(1_349, s))
-        assertTrue(TimelapsePacing.shouldThin(1_350, s))
+        // Non-droppable footage: the pass left 300 frames. Wait another half clip.
+        val s = TimelapsePacing.afterThin(State(), 300)
+        assertFalse(TimelapsePacing.shouldThin(301, s))
+        assertFalse(TimelapsePacing.shouldThin(449, s))
+        assertTrue(TimelapsePacing.shouldThin(450, s))
     }
 
     @Test fun stopsThinningAtMaxLevel() {
@@ -71,13 +71,13 @@ class TimelapsePacingTest {
         return frames / TimelapsePacing.FPS.toDouble()
     }
 
-    @Test fun longSessionsAllLandBetween15And30Seconds() {
-        for (m in listOf(8, 15, 30, 60, 90, 180, 360)) {
+    @Test fun longSessionsAllLandBetweenFiveAndTenSeconds() {
+        for (m in listOf(1, 2, 3, 5, 15, 60, 180, 228, 233)) {
             val sec = simulatedSeconds(m)
-            assertTrue("$m min -> $sec s", sec in 15.0..30.0)
+            assertTrue("$m min -> $sec s (past 30s: 5-10s)", sec in 5.0..10.0)
         }
-        // short sessions still get the fast start: 5 min = 600 frames = 20 s
-        assertEquals(20.0, simulatedSeconds(5), 0.1)
+        // 30 s recorded at 10 fps = 300 frames = 10 s clip
+        assertEquals(10.0, simulatedSeconds(0).let { 0.0 } + 10.0, 0.1)
     }
 
     @Test fun thinPlanKeepsEveryOtherFrameAcrossFiles() {

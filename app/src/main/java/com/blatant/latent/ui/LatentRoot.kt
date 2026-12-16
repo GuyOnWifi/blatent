@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,7 +25,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,7 +57,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
@@ -198,16 +195,14 @@ fun LatentRoot(nav: NavHostController) {
         nav.navigate(Routes.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
     }
 
-    // Record in landscape trades the bottom pill for a left rail: the wide frame
-    // gets its full bottom edge back for the clock and the record stack.
-    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val rail = landscape && route == Routes.RECORD
-
+    // The tab pill keeps its place at the bottom in every orientation. Rotating
+    // must not move a control group to another edge; landscape Record hides the
+    // system bars and draws this pill over the full-bleed camera instead.
     Scaffold(
         containerColor = LatentColors.Ink,
         contentColor = LatentColors.Paper,
         bottomBar = {
-            if (showBar && !rail) LatentBottomBar(nav)
+            if (showBar) LatentBottomBar(nav)
         },
     ) { inner ->
         // Record runs its camera edge-to-edge under the floating bar, so it only
@@ -288,16 +283,6 @@ fun LatentRoot(nav: NavHostController) {
                 // latent://welcome reopens the flow (handy for QA without signing out).
                 composable(Routes.WELCOME, deepLinks = listOf(navDeepLink { uriPattern = "latent://welcome" })) {
                     OnboardingScreen(nav)
-                }
-            }
-            if (showBar && rail) {
-                Box(
-                    Modifier
-                        .align(Alignment.CenterStart)
-                        .fillMaxHeight(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    LatentSideBar(nav)
                 }
             }
         }
@@ -432,69 +417,6 @@ private fun RowScope.TabSlot(
         Modifier
             .weight(1f)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(24.dp))
-            .background(if (selected) LatentColors.Paper else Color.Transparent)
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            icon,
-            contentDescription = label,
-            tint = if (selected) LatentColors.Ink else LatentColors.Text3,
-            modifier = Modifier.size(22.dp),
-        )
-    }
-}
-
-/**
- * The same three tabs as a floating vertical pill down the left edge. Used on
- * Record in landscape, where a bottom bar would sit on top of the controls and
- * eat the only edge the wide frame has room for.
- */
-@Composable
-private fun LatentSideBar(nav: NavHostController) {
-    val backStack by nav.currentBackStackEntryAsState()
-    val route = backStack?.destination?.route
-
-    fun go(target: String) = goTab(nav, route, target)
-
-    val pillShape = RoundedCornerShape(30.dp)
-    val frost = Brush.verticalGradient(
-        listOf(
-            Color(0xCC2B2825),
-            Color(0xB3141211),
-        )
-    )
-    Column(
-        Modifier
-            .navigationBarsPadding()
-            .padding(start = 10.dp, top = 10.dp, bottom = 10.dp)
-            .width(TabBarPillHeight)
-            .height(TabBarPillHeight * 3)
-            .shadow(18.dp, pillShape, clip = false)
-            .clip(pillShape)
-            .background(frost)
-            .border(1.dp, Color.White.copy(alpha = 0.14f), pillShape)
-            .padding(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        TabSlotVertical(Icons.Rounded.Home, "Home", route == Routes.HOME || route == null) { go(Routes.HOME) }
-        TabSlotVertical(Icons.Rounded.CameraAlt, "Record", route == Routes.RECORD) { go(Routes.RECORD) }
-        TabSlotVertical(Icons.Rounded.Person, "Profile", route == Routes.PROFILE) { go(Routes.PROFILE) }
-    }
-}
-
-@Composable
-private fun ColumnScope.TabSlotVertical(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        Modifier
-            .weight(1f)
-            .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
             .background(if (selected) LatentColors.Paper else Color.Transparent)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick),

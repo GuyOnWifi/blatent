@@ -77,6 +77,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
@@ -167,6 +170,32 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     var pillBottomPx by remember { mutableStateOf(0f) }
     var rootTopPx by remember { mutableStateOf(0f) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    // Landscape Record is a full-screen camera: the status and navigation bars
+    // step out of the way so the preview reaches every edge, and they come back
+    // the moment this screen is disposed (or the device turns upright).
+    val rootView = LocalView.current
+    val hostActivity = context.findActivity()
+    val windowOwner = LocalLifecycleOwner.current
+    DisposableEffect(isLandscape, rootView, hostActivity, windowOwner) {
+        val window = hostActivity?.window
+        if (!isLandscape || window == null) return@DisposableEffect onDispose { }
+        val controller = WindowCompat.getInsetsController(window, rootView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        fun hideBars() = controller.hide(WindowInsetsCompat.Type.systemBars())
+        hideBars()
+        // Coming back from another app (or a transient swipe) must not leave the
+        // status bar sitting on top of the frame again.
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) hideBars()
+        }
+        windowOwner.lifecycle.addObserver(observer)
+        onDispose {
+            windowOwner.lifecycle.removeObserver(observer)
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     // Someone new going live brings the pill back, so the switch can never hide
     // live company for good.
@@ -405,8 +434,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
-        // Top-right icons: a column in portrait, a row along the top edge in
-        // landscape so they never collide with the vertical control rail.
+        // Top-right icons stay exactly here in every orientation. Rotating the
+        // device must not move a control group across the screen; the glyphs are
+        // orientation-neutral, so the column simply stays put.
         val topIcons: @Composable () -> Unit = {
             OverlayIcon(
                 Icons.Rounded.Tune,
@@ -445,6 +475,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 clickLabel = if (showLockedIn) "Hide friends locked in" else "Show friends locked in",
             )
         }
+        // Still the same top-right group; a landscape phone is short, so it lies
+        // along the top edge there instead of down the side, leaving the middle
+        // of the frame for the clock and pill.
         if (isLandscape) {
             Row(
                 Modifier
@@ -465,10 +498,14 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             }
         }
 
-        // Clock in the middle of the screen, with the live friends pill under it.
+        // Clock and pill are one group, sitting high in the camera preview so the
+        // frame's middle stays readable: the pill directly under the timer (its
+        // popout is anchored to the pill), clear of the icons above and the record
+        // button below in both orientations. It never moves sideways.
         Column(
             Modifier
                 .align(Alignment.Center)
+                .offset(y = if (isLandscape) (-88).dp else (-64).dp)
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -553,9 +590,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
 
-        // bottom: dim toast, zoom stops, controls. The five controls are the
-        // same composables laid out as a row in portrait and as a rail down the
-        // right edge in landscape, so a wide frame keeps its middle open.
+        // bottom: dim toast, zoom stops, controls. The five controls keep the
+        // same anchored row in every orientation, so nothing jumps when the
+        // device turns; a wide frame simply gets more room around the row.
         val front by CameraRecorder.front.collectAsStateWithLifecycle()
         val lensLabel = stringResource(if (front) R.string.record_flip_front else R.string.record_flip_back)
 
@@ -651,57 +688,35 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
             }
-            if (!isLandscape) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Left pair: library, then clock mode (or Pause while recording).
                 Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp),
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Left pair: library, then clock mode (or Pause while recording).
-                    Row(
-                        Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        libraryControl()
-                        clockControl()
-                    }
-                    RecordButton(
-                        recording = recording,
-                        enabled = !saving && !locked,
-                        onClick = finishOrStart,
-                    )
-                    // Right pair: lens flip first, then the camera toggle.
-                    Row(
-                        Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        flipControl()
-                        cameraControl()
-                    }
+                    libraryControl()
+                    clockControl()
                 }
-            }
-        }
-
-        if (isLandscape) {
-            Column(
-                Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
                 RecordButton(
                     recording = recording,
                     enabled = !saving && !locked,
                     onClick = finishOrStart,
                 )
-                libraryControl()
-                clockControl()
-                flipControl()
-                cameraControl()
+                // Right pair: lens flip first, then the camera toggle.
+                Row(
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    flipControl()
+                    cameraControl()
+                }
             }
         }
 
@@ -885,10 +900,10 @@ private fun CameraPreview(modifier: Modifier = Modifier) {
     val pending = remember { Ref<Job?>(null) }
     val previewView = remember {
         PreviewView(context).apply {
-            // Show the whole 16:9 camera frame instead of FILL_CENTER's side
-            // crop: 1.0× matches the wide native view and the preview framing
-            // is exactly what ImageAnalysis records into the 720×1280 clip.
-            scaleType = PreviewView.ScaleType.FIT_CENTER
+            // The phone is the frame: fill the screen, cropping the overflow like
+            // the iPhone does, instead of FIT_CENTER's letterbox. Aspect ratio is
+            // preserved (no stretch) and the lens stays at its 1.0x zoom.
+            scaleType = PreviewView.ScaleType.FILL_CENTER
             // SurfaceView, not TextureView: the camera's buffers go straight to
             // the compositor instead of through HWUI every frame. On the entry
             // transition the TextureView path was the one stalling RenderThread

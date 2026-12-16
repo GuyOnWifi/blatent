@@ -302,15 +302,18 @@ internal fun RecordStatusDot(
     onClick: (() -> Unit)? = null,
     clickLabel: String = "Showing friends locked in",
 ) {
-    val dotAlpha = if (recording) {
+    // While recording the centre stays solidly red and a soft halo breathes
+    // around it. Pulsing the centre's alpha (the old behaviour) let it fade to
+    // almost paper, which read as "not recording" in a screenshot.
+    val halo = if (recording) {
         val pulse = rememberInfiniteTransition(label = "recordDot")
-        val alpha by pulse.animateFloat(
-            initialValue = 1f,
-            targetValue = 0.45f,
+        val scale by pulse.animateFloat(
+            initialValue = 0.72f,
+            targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-            label = "dotAlpha",
+            label = "dotHalo",
         )
-        alpha
+        scale
     } else 1f
     Box(
         modifier
@@ -342,10 +345,15 @@ internal fun RecordStatusDot(
                 radius = radius - 1.dp.toPx(),
                 style = Stroke(width = 2.dp.toPx()),
             )
+            if (recording) {
+                drawCircle(
+                    color = LatentColors.Recording.copy(alpha = 0.22f * halo),
+                    radius = radius * 0.88f,
+                )
+            }
             drawCircle(
-                color = if (recording) LatentColors.Recording.copy(alpha = dotAlpha)
-                else LatentColors.Paper,
-                radius = radius * 0.45f,
+                color = if (recording) LatentColors.Recording else LatentColors.Paper,
+                radius = radius * 0.5f,
             )
         }
     }

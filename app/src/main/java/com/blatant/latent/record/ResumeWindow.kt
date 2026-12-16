@@ -25,6 +25,11 @@ data class ResumeWindowState(
     val remainingSec: Long = 0L,
     /** The unfinished clip on disk, when one already exists. */
     val clipPath: String? = null,
+    /**
+     * Changes whenever the clip at [clipPath] is rewritten in place (each pause
+     * stitches new footage into the same file), so players reload it.
+     */
+    val clipVersion: Long = 0L,
     /** Snapshot of the stopped session, used to save even if in-memory state is gone. */
     val durationSec: Long = 0L,
     val startedAtSec: Long = 0L,
@@ -68,6 +73,7 @@ object ResumeWindow {
             deadlineMs = deadline,
             remainingSec = (left + 999L) / 1000L,
             clipPath = clipPath,
+            clipVersion = clipVersionOf(clipPath),
             durationSec = session.accumulatedSec,
             startedAtSec = session.startedAtSec,
         )
@@ -84,6 +90,9 @@ object ResumeWindow {
     fun deadlineFrom(stoppedAtMs: Long, nowMs: Long = System.currentTimeMillis()): Long =
         minOf(stoppedAtMs, nowMs) + RESUME_WINDOW_MS
 
+    private fun clipVersionOf(path: String?): Long =
+        path?.let { runCatching { java.io.File(it).let { f -> f.lastModified() * 31 + f.length() } }.getOrNull() } ?: 0L
+
     /** Records the closed clip once the encoder has flushed (path known late). */
     @Synchronized
     fun updateClip(context: Context, sessionId: String, clipPath: String?) {
@@ -92,7 +101,9 @@ object ResumeWindow {
         val stored = ResumeWindowStore.load(app)
         if (stored?.sessionId == sessionId) ResumeWindowStore.save(app, stored.copy(clipPath = clipPath))
         val cur = _state.value
-        if (cur.active && cur.sessionId == sessionId) _state.value = cur.copy(clipPath = clipPath)
+        if (cur.active && cur.sessionId == sessionId) {
+            _state.value = cur.copy(clipPath = clipPath, clipVersion = clipVersionOf(clipPath))
+        }
     }
 
     /** Restores a persisted window (active if the deadline has not passed). */
@@ -104,6 +115,7 @@ object ResumeWindow {
         val state = stored.copy(
             active = left > 0L,
             remainingSec = if (left > 0L) (left + 999L) / 1000L else 0L,
+            clipVersion = clipVersionOf(stored.clipPath),
         )
         _state.value = state
         return state

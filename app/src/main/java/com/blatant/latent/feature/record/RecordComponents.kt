@@ -41,6 +41,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -228,6 +233,22 @@ internal fun SessionClock(
 internal fun formatRecordClock(totalSeconds: Long): String =
     com.blatant.latent.core.formatClock(totalSeconds)
 
+/**
+ * The top band to keep overlays out of: the display cutout and the status bar,
+ * even while Record has the system bars hidden (their space still counts, so
+ * the countdown pill and top icons never sit under the camera hole).
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+internal val TopSafeInsets: androidx.compose.foundation.layout.WindowInsets
+    @Composable get() = androidx.compose.foundation.layout.WindowInsets.displayCutout
+        .union(androidx.compose.foundation.layout.WindowInsets.statusBarsIgnoringVisibility)
+        .only(androidx.compose.foundation.layout.WindowInsetsSides.Top)
+
+/** Pads by [TopSafeInsets]. */
+@Composable
+internal fun Modifier.topSafePadding(): Modifier =
+    this.then(Modifier.windowInsetsPadding(TopSafeInsets))
+
 /** A bare icon over the preview, with a generous touch target. */
 @Composable
 internal fun OverlayIcon(
@@ -346,7 +367,7 @@ internal fun LockedInPill(
 /**
  * The top-right Locked In switch: a ring that shows whether the pill is on
  * screen, not whether a session is recording. Pill showing = butter ring with
- * a red centre; pill hidden = a plain warm-white ring.
+ * a red centre; pill hidden = a warm-white ring with a warm-white dot.
  */
 @Composable
 internal fun RecordStatusDot(
@@ -391,12 +412,11 @@ internal fun RecordStatusDot(
                 radius = radius - 1.dp.toPx(),
                 style = Stroke(width = 2.dp.toPx()),
             )
-            if (pillVisible) {
-                drawCircle(
-                    color = LatentColors.Recording,
-                    radius = radius * 0.5f,
-                )
-            }
+            // Pill showing: red centre in a butter ring. Hidden: white dot in a white ring.
+            drawCircle(
+                color = if (pillVisible) LatentColors.Recording else LatentColors.Paper,
+                radius = radius * 0.5f,
+            )
         }
     }
 }
@@ -623,13 +643,21 @@ internal fun CameraOffPill(modifier: Modifier = Modifier) {
 }
 
 /**
- * The record button: a butter circle inside a ring of short radial dashes.
- * Idle it fills the ring; recording, it tightens a little and the ring turns
- * slowly, like a second hand.
+ * The record button: a butter circle inside a still ring of short radial
+ * dashes. Locking in morphs the circle into a smaller rounded-square stop
+ * button inside the same ring; ending morphs it back. The ring never turns.
  */
 @Composable
 internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val diameter by animateDpAsState(if (recording) 56.dp else 72.dp, label = "diameter")
+    val morph by animateFloatAsState(
+        targetValue = if (recording) 1f else 0f,
+        animationSpec = tween(320, easing = FastOutSlowInEasing),
+        label = "recordMorph",
+    )
+    // Circle (72dp, radius 36) -> squircle stop (34dp, radius 10).
+    val side = 72f + (34f - 72f) * morph
+    val corner = 36f + (10f - 36f) * morph
+    val shape = RoundedCornerShape(corner.dp)
     Box(
         modifier
             .size(96.dp)
@@ -643,43 +671,22 @@ internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> U
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (recording) {
-            // The second hand only ticks while a session runs. Reading `angle` in
-            // this branch — not in RecordButton — keeps the per-frame
-            // recomposition inside the ring child, and the idle button pays no
-            // animation at all.
-            val spin = rememberInfiniteTransition(label = "spin")
-            val angle by spin.animateFloat(
-                initialValue = 0f,
-                targetValue = 360f,
-                animationSpec = infiniteRepeatable(tween(60_000, easing = LinearEasing), RepeatMode.Restart),
-                label = "angle",
-            )
-            TickRing(angle, recording)
-        } else {
-            TickRing(0f, recording)
-        }
+        TickRing(recording)
         Box(
             Modifier
-                .size(diameter)
-                .shadow(10.dp, CircleShape, spotColor = LatentColors.Accent)
-                .background(LatentColors.Accent, CircleShape)
+                .size(side.dp)
+                .shadow(10.dp, shape, spotColor = LatentColors.Accent)
+                .background(LatentColors.Accent, shape)
         )
     }
 }
 
 /**
- * The radial-dash ring, isolated in its own composable so a spinning frame
- * recomposes the Canvas only — never the button's slot table, shadow or
- * morph state around it.
+ * The radial-dash ring. Static: it does not rotate while recording.
  */
 @Composable
-private fun TickRing(angle: Float, recording: Boolean) {
-    Canvas(
-        Modifier
-            .fillMaxSize()
-            .rotate(angle),
-    ) {
+private fun TickRing(recording: Boolean) {
+    Canvas(Modifier.fillMaxSize()) {
         val ticks = 44
         val outer = size.minDimension / 2f - 2.dp.toPx()
         val inner = outer - 6.dp.toPx()

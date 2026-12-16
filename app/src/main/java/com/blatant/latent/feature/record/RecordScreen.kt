@@ -26,6 +26,11 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -129,6 +134,8 @@ import kotlin.math.roundToInt
 /** How long you can leave the screen untouched before the dim countdown starts. */
 private const val DIM_IDLE_MS = 4_000L
 private const val DIM_COUNTDOWN_SEC = 5
+/** Dimming fades in over this long instead of switching at once. */
+private const val DIM_FADE_MS = 1_800
 // Dim brightness is computed from the two sliders: the panel runs at the
 // brighter of them and the other group's pixels are scaled down to match.
 
@@ -233,13 +240,18 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     // 0/90/180/270 clockwise from natural. Drives the in-place glyph rotation and
     // the camera's target rotation without touching the running session.
     var deviceOrientation by remember { mutableIntStateOf(0) }
+    // The app is portrait-locked everywhere except while a session is actively
+    // recording: idle, paused, review and edit never turn anything, icons
+    // included. The raw sensor pose still feeds the clip's start orientation.
+    val activelyRecording = session?.running == true && !resumeWin.active && !reviewOpen
+    val uiOrientation = if (activelyRecording) deviceOrientation else 0
     // Upside down (180) is handled by turning the whole activity to reverse
     // portrait, so glyphs are not counter-rotated in that pose.
-    val glyphOrientation = if (deviceOrientation == 180) 0 else deviceOrientation
+    val glyphOrientation = if (uiOrientation == 180) 0 else uiOrientation
     val uprightRotation = rememberUprightRotation(glyphOrientation)
-    DisposableEffect(hostActivity, deviceOrientation) {
+    DisposableEffect(hostActivity, uiOrientation) {
         if (hostActivity == null) return@DisposableEffect onDispose { }
-        hostActivity.requestedOrientation = if (deviceOrientation == 180) {
+        hostActivity.requestedOrientation = if (uiOrientation == 180) {
             ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -430,10 +442,12 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         }
     }
 
-    LaunchedEffect(running, autoDim, wakeTick, dimDelaySec, showDisplayPane) {
+    // Video Brightness 100 means the screen never dims.
+    val neverDims = DimLevels.neverDims(dimVideoBrightness)
+    LaunchedEffect(running, autoDim, wakeTick, dimDelaySec, showDisplayPane, neverDims) {
         dimCountdown = null
         dimmed = false
-        if (!running || !autoDim || showDisplayPane) return@LaunchedEffect
+        if (!running || !autoDim || showDisplayPane || neverDims) return@LaunchedEffect
         // wait until you stop touching it
         while (System.currentTimeMillis() - lastTouch.get() < dimDelaySec * 1_000L) {
             delay(200)
@@ -460,25 +474,73 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         view.keepScreenOn = recording
         onDispose { view.keepScreenOn = false }
     }
-    val dimPanelMax = maxOf(dimVideoBrightness, dimClockBrightness).coerceIn(0f, 1f)
-    // Relative to the panel level: the brighter group is fully opaque, the
-    // other is darkened so its pixels land on its own brightness.
-    val dimNonClockAlpha = if (dimPanelMax > 0f) (dimVideoBrightness / dimPanelMax).coerceIn(0f, 1f) else 0f
-    val dimClockAlpha = if (dimPanelMax > 0f) (dimClockBrightness / dimPanelMax).coerceIn(0f, 1f) else 0f
+    // The phone's own brightness: dimming never raises anything above it.
+    fun systemBrightness(): Float = runCatching {
+        android.provider.Settings.System.getInt(
+            context.contentResolver,
+            android.provider.Settings.System.SCREEN_BRIGHTNESS,
+        ) / 255f
+    }.getOrDefault(1f).coerceIn(0.01f, 1f)
+    var sysBrightness by remember { mutableFloatStateOf(systemBrightness()) }
+    LaunchedEffect(dimmed, showDisplayPane) {
+        // Re-read when a dim starts or the preview opens (never while dimmed,
+        // since our own override is what the panel shows then).
+        if (dimmed || showDisplayPane) sysBrightness = systemBrightness()
+    }
+    // Live slider values while the display pane is open, so the screen
+    // previews the dim levels as you drag.
+    var liveDimVideo by remember { mutableFloatStateOf(dimVideoBrightness) }
+    var liveDimClock by remember { mutableFloatStateOf(dimClockBrightness) }
+    LaunchedEffect(dimVideoBrightness) { liveDimVideo = dimVideoBrightness }
+    LaunchedEffect(dimClockBrightness) { liveDimClock = dimClockBrightness }
+    val previewing = showDisplayPane
+    val dimLevels = if (previewing) {
+        DimLevels.preview(liveDimVideo, liveDimClock, sysBrightness)
+    } else {
+        DimLevels.of(dimVideoBrightness, dimClockBrightness, sysBrightness)
+    }
+    val dimNonClockAlpha = dimLevels.nonClockAlpha
+    val dimClockAlpha = dimLevels.clockAlpha
+    // 0 = normal, 1 = fully dimmed. Dims fade in gradually; a wake is instant.
+    // The preview shows the end state at once so dragging feels direct.
+    val dimProgress = remember { Animatable(0f) }
+    LaunchedEffect(dimmed, previewing) {
+        when {
+            previewing -> dimProgress.snapTo(1f)
+            dimmed -> dimProgress.animateTo(1f, tween(DIM_FADE_MS, easing = LinearEasing))
+            else -> dimProgress.snapTo(0f)
+        }
+    }
+    val dimShown = dimmed || previewing
 
-    DisposableEffect(dimmed, dimPanelMax) {
-        val window = context.findActivity()?.window
+    DisposableEffect(Unit) {
+        onDispose {
+            context.findActivity()?.window?.let { w ->
+                w.attributes = w.attributes.apply {
+                    screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                }
+            }
+        }
+    }
+    LaunchedEffect(dimmed, previewing, dimLevels.panel, sysBrightness) {
+        val window = context.findActivity()?.window ?: return@LaunchedEffect
         fun setBrightness(value: Float) {
-            window ?: return
             window.attributes = window.attributes.apply { screenBrightness = value }
         }
         // True per-pixel dimming on OLED: the panel sits at max(video, clock)
-        // (0 when both are 0), and the black layer + relative alphas below put
-        // every non-clock pixel at Video Brightness and the clock at Clock
-        // Brightness. Not dimmed = normal panel brightness.
-        val target = if (dimmed) dimPanelMax else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        setBrightness(target)
-        onDispose { setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) }
+        // (clock rescaled very dim, never above the phone's own brightness),
+        // and the black layer + relative alphas below put every non-clock
+        // pixel at Video Brightness and the clock at Clock Brightness. The
+        // preview keeps the panel as it is so the pane stays readable.
+        if (!dimmed || previewing) {
+            setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+            return@LaunchedEffect
+        }
+        val from = sysBrightness
+        val to = dimLevels.panel
+        snapshotFlow { dimProgress.value }.collect { t ->
+            setBrightness(from + (to - from) * t)
+        }
     }
 
     // ---- timer alarm -------------------------------------------------------
@@ -495,6 +557,15 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM),
                 )
             }.getOrNull()
+            // Alarm usage, so it rings even with the phone in Silent, and loops
+            // until you stop it.
+            runCatching {
+                tone?.audioAttributes = android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 28) runCatching { tone?.isLooping = true }
             runCatching { tone?.play() }
         }
         val vibrator = runCatching {
@@ -569,12 +640,15 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // max(video, clock), so non-clock pixels come out at Video Brightness
         // (pure #000 when 0) and the clock alone is scaled by clock/max to land
         // at Clock Brightness.
-        if (dimmed) {
+        if (dimShown) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .zIndex(9f)
-                    .background(Color.Black.copy(alpha = (1f - dimNonClockAlpha).coerceIn(0f, 1f)))
+                    .graphicsLayer {
+                        alpha = dimProgress.value * (1f - dimNonClockAlpha).coerceIn(0f, 1f)
+                    }
+                    .background(Color.Black)
             )
         }
 
@@ -639,13 +713,14 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // The paused screen is laid out in device portrait (its X, countdown and
         // buttons do not move), so the icons keep the portrait column there too;
         // the sideways rows would land on its X (90) or its buttons (270).
-        val iconLayout = if (resumeWin.active) 0 else deviceOrientation
+        val iconLayout = uiOrientation
         when (iconLayout) {
             90 -> Row(
                 Modifier
                     .align(Alignment.TopStart)
+                    .topSafePadding()
                     .padding(start = 6.dp, top = 8.dp)
-                    .zIndex(5f),
+                    .zIndex(if (showDisplayPane) 13f else 5f),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 topIconsList.forEach { it() }
@@ -665,7 +740,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 6.dp, bottom = liftDp + 8.dp)
-                        .zIndex(5f),
+                        .zIndex(if (showDisplayPane) 13f else 5f),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // Mirror: visual vertical order stays sliders, lock, pencil, dot.
@@ -675,8 +750,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             else -> Column(
                 Modifier
                     .align(Alignment.TopEnd)
+                    .topSafePadding()
                     .padding(top = 6.dp, end = 8.dp)
-                    .zIndex(5f),
+                    .zIndex(if (showDisplayPane) 13f else 5f),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 topIconsList.forEach { it() }
@@ -691,10 +767,17 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // dimmed copy is centred on it and turned by the same angle, which lines
         // up in every pose; the top-left of a rotated layer does not.
         var clockCenter by remember { mutableStateOf<Offset?>(null) }
+        // With the display pane open the clock rises above it, so its live
+        // dim preview is not hidden under the controls.
+        val clockLift by animateDpAsState(
+            targetValue = if (showDisplayPane) (-250).dp else (-64).dp,
+            animationSpec = tween(300, easing = FastOutSlowInEasing),
+            label = "clockLift",
+        )
         Column(
             Modifier
                 .align(Alignment.Center)
-                .offset(y = (-64).dp)
+                .offset(y = clockLift)
                 .graphicsLayer { rotationZ = uprightRotation.value }
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -708,7 +791,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     // while dimmed this copy is hidden and a copy above the black
                     // layer draws at the clock's own brightness.
                     .onGloballyPositioned { clockCenter = it.boundsInRoot().center }
-                    .graphicsLayer { alpha = if (dimmed) 0f else 1f },
+                    .graphicsLayer { alpha = if (dimShown && dimProgress.value > 0f) 0f else 1f },
                 style = clockStyle,
             )
             // One-time dimming notice sits between the clock and the pill inside
@@ -800,6 +883,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             exit = fadeOut() + slideOutHorizontally { -it / 3 },
             modifier = Modifier
                 .align(Alignment.TopStart)
+                .topSafePadding()
                 .padding(start = 16.dp, top = 10.dp),
         ) {
             StatusChip(
@@ -829,14 +913,25 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             }
         }
 
+        // Locking in fades the drafts (library) and camera on/off buttons out;
+        // they fade back when the session ends. They keep their slots, so the
+        // record button and its neighbours never shift.
+        val idleAlpha by animateFloatAsState(
+            targetValue = if (recording) 0f else 1f,
+            animationSpec = tween(280, easing = FastOutSlowInEasing),
+            label = "idleControlsAlpha",
+        )
         val libraryControl: @Composable () -> Unit = {
-            OverlayIcon(
-                icon = Icons.Rounded.Collections,
-                contentDescription = "Session library",
-                onClick = { nav.navigate(Routes.PROFILE) { launchSingleTop = true } },
-                enabled = !locked,
-                uprightRotation = uprightRotation,
-            )
+            Box(Modifier.graphicsLayer { alpha = idleAlpha }) {
+                OverlayIcon(
+                    icon = Icons.Rounded.Collections,
+                    contentDescription = "Session library",
+                    // Guarded instead of disabled so the glyph fades, not greys.
+                    onClick = { if (!recording) nav.navigate(Routes.PROFILE) { launchSingleTop = true } },
+                    enabled = !locked,
+                    uprightRotation = uprightRotation,
+                )
+            }
         }
         val clockControl: @Composable () -> Unit = {
             // While a session runs, the timer control is Pause: the clock model
@@ -871,12 +966,12 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             )
         }
         val cameraControl: @Composable () -> Unit = {
-            // Hidden once a session is recording, like native.
-            if (!recording) {
+            // Fades out once a session is recording, like native.
+            Box(Modifier.graphicsLayer { alpha = idleAlpha }) {
                 OverlayIcon(
                     icon = if (cameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
                     contentDescription = if (cameraOn) "Turn camera off" else "Turn camera on",
-                    onClick = { toggleCamera() },
+                    onClick = { if (!recording) toggleCamera() },
                     enabled = !locked,
                     tint = if (cameraOn) LatentColors.Accent else LatentColors.Paper,
                     uprightRotation = uprightRotation,
@@ -1000,6 +1095,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         if (resumeWin.active && !reviewOpen) {
             PausedRecordingScreen(
                 clipPath = resumeWin.clipPath,
+                clipVersion = resumeWin.clipVersion,
                 remainingSec = resumeWin.remainingSec,
                 liveUsers = liveNow.users,
                 showLockedIn = showLockedIn,
@@ -1014,6 +1110,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         if (reviewOpen && resumeWin.active) {
             ReviewScreen(
                 clipPath = resumeWin.clipPath,
+                clipVersion = resumeWin.clipVersion,
                 onClose = { reviewOpen = false },
                 onNext = {
                     reviewOpen = false
@@ -1068,7 +1165,8 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         }
 
         // Clock copy above the black dim layer, at its own relative brightness.
-        if (dimmed) {
+        // It starts fully lit (matching the normal clock) and fades with the dim.
+        if (dimShown) {
             clockCenter?.let { c ->
                 Box(
                     Modifier
@@ -1083,7 +1181,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                                 )
                             }
                         }
-                        .graphicsLayer { alpha = dimClockAlpha },
+                        .graphicsLayer {
+                            val t = dimProgress.value
+                            alpha = 1f + (dimClockAlpha - 1f) * t
+                        },
                 ) {
                     SessionClock(
                         text = formatRecordClock(clockSeconds(session, mode, timerSec)),
@@ -1096,11 +1197,15 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             }
         }
 
-        // The display pane replaces the preview while it is open. Last child, so it
-        // covers the clock and the controls and takes their taps.
+        // The display pane sits over the lower part of the screen while it is
+        // open and takes its taps; the clock moves up above it to show the dim.
         if (showDisplayPane) {
-          Box(Modifier.fillMaxSize().zIndex(4f)) {
+          // Above the dim layer (9) and the clock copy (10): the screen behind
+          // previews the dim levels while the pane itself stays readable.
+          Box(Modifier.fillMaxSize().zIndex(12f)) {
             RecordDisplayPane(
+                onLiveVideo = { liveDimVideo = it },
+                onLiveClock = { liveDimClock = it },
                 dimVideo = dimVideoBrightness,
                 dimClock = dimClockBrightness,
                 dimDelaySec = dimDelaySec,

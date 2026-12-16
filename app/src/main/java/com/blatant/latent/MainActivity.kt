@@ -25,6 +25,9 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        // Portrait everywhere; Record alone flips to reverse portrait (and turns
+        // its glyphs) while a session is actively recording.
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         setContent {
             LatentTheme {
                 val controller = rememberNavController()

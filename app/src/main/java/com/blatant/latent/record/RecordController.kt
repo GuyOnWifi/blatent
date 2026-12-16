@@ -294,11 +294,11 @@ object RecordController {
         val existingClip = runCatching { CameraRecorder.clipFor(paused.id)?.absolutePath }.getOrNull()
         ResumeWindow.open(app, paused, existingClip, stoppedAtMs)
         startResumeTicker(app)
-        if (paused.cameraOn) {
-            scope.launch {
-                val clip = runCatching { CameraRecorder.pauseSessionAndClip(paused.id) }.getOrNull()
-                ResumeWindow.updateClip(app, paused.id, clip ?: CameraRecorder.clipFor(paused.id)?.absolutePath)
-            }
+        // Always: even with the camera off, stretches from before the toggle
+        // may still be waiting to be stitched into one clip.
+        scope.launch {
+            val clip = runCatching { CameraRecorder.pauseSessionAndClip(paused.id) }.getOrNull()
+            ResumeWindow.updateClip(app, paused.id, clip ?: CameraRecorder.clipFor(paused.id)?.absolutePath)
         }
     }
 
@@ -324,9 +324,7 @@ object RecordController {
             return
         }
         CameraRecorder.init(app)
-        val clip = if (s.cameraOn) {
-            runCatching { CameraRecorder.pauseSessionAndClip(s.id) }.getOrNull()
-        } else null
+        val clip = runCatching { CameraRecorder.pauseSessionAndClip(s.id) }.getOrNull()
         val resolved = clip ?: runCatching { CameraRecorder.clipFor(s.id)?.absolutePath }.getOrNull()
         ResumeWindow.open(app, s, resolved, stoppedAtMs)
         startResumeTicker(app)
@@ -390,11 +388,7 @@ object RecordController {
         SessionManager.pause()
         val paused = SessionManager.state.value ?: s
         CameraRecorder.init(app)
-        val clip = if (paused.cameraOn) {
-            CameraRecorder.pauseSessionAndClip(paused.id)
-        } else {
-            CameraRecorder.clipFor(paused.id)?.absolutePath
-        }
+        val clip = runCatching { CameraRecorder.pauseSessionAndClip(paused.id) }.getOrNull()
         val resolvedClip = clip ?: CameraRecorder.clipFor(paused.id)?.absolutePath
         ResumeWindow.open(app, paused, resolvedClip)
         startResumeTicker(app)

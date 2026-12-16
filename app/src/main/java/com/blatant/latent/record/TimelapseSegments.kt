@@ -58,6 +58,28 @@ internal class TimelapseSegments(private val dir: () -> File) {
         }
     }
 
+    /** Every finished stretch so far, in recording order, without forgetting them. */
+    fun pending(): List<File> = completed.toList()
+
+    /** True when more than the final file holds footage, so a merge is needed to see it all. */
+    fun needsMerge(sessionId: String): Boolean =
+        trackedSessionId == sessionId && completed.any { it != finalFile(sessionId) }
+
+    /**
+     * Every stretch in [merged] was stitched into the final file: from now on
+     * the final file alone stands for them. The merged parts are deleted;
+     * stretches closed after the merge started (not in [merged]) are kept.
+     */
+    fun collapsed(sessionId: String, merged: List<File>) {
+        if (trackedSessionId != sessionId) return
+        val final = finalFile(sessionId)
+        val rest = completed.filter { it !in merged }
+        merged.filter { it != final }.forEach { it.delete() }
+        completed.clear()
+        completed.add(final)
+        completed.addAll(rest.filter { it != final })
+    }
+
     /** Every finished stretch in recording order; forgets them and the session. */
     fun drain(): List<File> {
         val out = completed.toList()

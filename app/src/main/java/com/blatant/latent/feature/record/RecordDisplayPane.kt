@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
@@ -54,6 +55,11 @@ import kotlin.math.roundToInt
  * separate levels, the dim delay is a choice, and the timer alarm has three
  * modes. Only the on-screen preview dims: camera exposure and the recorded clip
  * keep their normal brightness.
+ *
+ * The pane is a live preview: it sits low on a see-through background, so the
+ * screen above (clock and preview) shows the dim levels while you drag
+ * ([onLiveVideo] / [onLiveClock] report every move), and the controls keep a
+ * dark scrim of their own so they stay readable at any level.
  */
 @Composable
 internal fun RecordDisplayPane(
@@ -66,44 +72,55 @@ internal fun RecordDisplayPane(
     onDimDelay: (Int) -> Unit,
     onAlarmMode: (String) -> Unit,
     onClose: () -> Unit,
+    onLiveVideo: (Float) -> Unit = {},
+    onLiveClock: (Float) -> Unit = {},
 ) {
+    var liveVideo by remember { mutableFloatStateOf(dimVideo) }
+    LaunchedEffect(dimVideo) { liveVideo = dimVideo }
     Box(
         Modifier
             .fillMaxSize()
-            .background(LatentColors.Ink)
             // The pane owns the screen: taps must not reach the record button under it.
-            .pointerInput(Unit) { detectTapGestures(onTap = {}) },
+            // A tap on the see-through part above the controls closes it.
+            .pointerInput(Unit) { detectTapGestures(onTap = { onClose() }) },
     ) {
         Column(
             Modifier
-                .fillMaxSize()
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Transparent,
+                            LatentColors.Ink.copy(alpha = 0.78f),
+                            LatentColors.Ink.copy(alpha = 0.9f),
+                        )
+                    )
+                )
+                // Taps on the controls area must not close the pane.
+                .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                 .padding(horizontal = 22.dp)
-                .padding(top = 72.dp, bottom = 96.dp),
+                .padding(top = 40.dp, bottom = 28.dp),
         ) {
-            Spacer(Modifier.weight(0.85f))
-
             BrightnessBlock(
                 label = "Video Brightness",
                 value = dimVideo,
                 icon = Icons.Rounded.Videocam,
-                caption = if (dimVideo <= 0.01f) {
-                    "The screen goes fully dark while dimmed."
-                } else {
-                    "The preview dims to ${(dimVideo * 100).roundToInt()}% while dimmed."
-                },
+                caption = DimCopy::video,
                 onChange = onDimVideo,
+                onLive = {
+                    liveVideo = it
+                    onLiveVideo(it)
+                },
             )
             Spacer(Modifier.height(18.dp))
             BrightnessBlock(
                 label = "Clock Brightness",
                 value = dimClock,
                 icon = Icons.Rounded.Schedule,
-                caption = if (dimClock <= 0.01f) {
-                    "The clock goes fully dark while dimmed."
-                } else {
-                    "The clock dims to ${(dimClock * 100).roundToInt()}% while dimmed."
-                },
+                caption = DimCopy::clock,
                 onChange = onDimClock,
+                onLive = onLiveClock,
             )
 
             Spacer(Modifier.height(22.dp))
@@ -111,7 +128,7 @@ internal fun RecordDisplayPane(
             Spacer(Modifier.height(10.dp))
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.End,
             ) {
                 listOf(3, 5, 10).forEach { sec ->
                     Segment(
@@ -123,11 +140,11 @@ internal fun RecordDisplayPane(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "The screen dims after $dimDelaySec seconds",
+                DimCopy.automatic(dimDelaySec, liveVideo),
                 Modifier.fillMaxWidth(),
                 style = PaneCaption,
                 color = LatentColors.Text3,
-                textAlign = TextAlign.Center,
+                textAlign = TextAlign.End,
             )
 
             Spacer(Modifier.height(20.dp))
@@ -135,7 +152,7 @@ internal fun RecordDisplayPane(
             Spacer(Modifier.height(10.dp))
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.End,
             ) {
                 listOf("alarm" to "Alarm", "vibrate" to "Vibrate", "off" to "Off").forEach { (mode, label) ->
                     Segment(
@@ -147,18 +164,12 @@ internal fun RecordDisplayPane(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                when (alarmMode) {
-                    "vibrate" -> "Buzzes until you stop it."
-                    "off" -> "No sound or buzz when the timer ends."
-                    else -> "Plays the alarm until you stop it."
-                },
+                DimCopy.alarm(alarmMode),
                 Modifier.fillMaxWidth(),
                 style = PaneCaption,
                 color = LatentColors.Text3,
-                textAlign = TextAlign.Center,
+                textAlign = TextAlign.End,
             )
-
-            Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -170,14 +181,20 @@ private fun BrightnessBlock(
     label: String,
     value: Float,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    caption: String,
+    caption: (Float) -> String,
     onChange: (Float) -> Unit,
+    onLive: (Float) -> Unit = {},
 ) {
     // Dragged locally and saved on release: writing DataStore on every move and
     // reading it back async made the thumb lag and jump back mid-drag.
     var local by remember { mutableFloatStateOf(value) }
     var dragging by remember { mutableStateOf(false) }
-    LaunchedEffect(value) { if (!dragging) local = value }
+    LaunchedEffect(value) {
+        if (!dragging) {
+            local = value
+            onLive(value)
+        }
+    }
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End,
@@ -190,9 +207,12 @@ private fun BrightnessBlock(
         )
         Spacer(Modifier.width(10.dp))
         Text(
-            "${(local * 100).roundToInt()}",
+            "${DimLevels.percent(local)}",
+            // Fixed width: 0 vs 100 must not shift the title left and right.
+            Modifier.width(34.dp),
             style = LatentTypography.sans.copy(fontSize = 16.sp),
             color = LatentColors.Paper,
+            textAlign = TextAlign.End,
         )
         Spacer(Modifier.width(10.dp))
         Icon(icon, null, Modifier.size(20.dp), tint = LatentColors.Paper)
@@ -203,6 +223,7 @@ private fun BrightnessBlock(
         onValueChange = {
             dragging = true
             local = it
+            onLive(it)
         },
         onValueChangeFinished = {
             dragging = false
@@ -246,7 +267,7 @@ private fun BrightnessBlock(
         },
     )
     Text(
-        caption,
+        caption(local),
         Modifier.fillMaxWidth(),
         style = PaneCaption,
         color = LatentColors.Text3,

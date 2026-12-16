@@ -368,8 +368,24 @@ object CameraRecorder {
      */
     suspend fun pauseSessionAndClip(sessionId: String): String? = withContext(encoderDispatcher) {
         closeCurrentSegment(sessionId)
+        mergeSoFar(sessionId)
         clipFor(sessionId)?.absolutePath
     }.also { main.launch { refresh() } }
+
+    /**
+     * Runs on the encoder thread. After a resume the new footage lives in part
+     * files that used to be stitched only on end, so a second pause played the
+     * first stretch alone. Stitch everything so far into the final file now:
+     * every pause, review and edit sees the whole timelapse, and the next
+     * stretch appends after it as a fresh part.
+     */
+    private fun mergeSoFar(sessionId: String) {
+        if (!segments.needsMerge(sessionId)) return
+        val parts = segments.pending()
+        if (concatMp4(parts, segments.finalFile(sessionId))) {
+            segments.collapsed(sessionId, parts)
+        }
+    }
 
     /** Runs on the encoder thread. Closes the current segment without discarding it. */
     private fun closeCurrentSegment(sessionId: String) {

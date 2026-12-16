@@ -87,4 +87,55 @@ class TimelapseSegmentsTest {
         s.closed("a", first, hasVideo = true)
         assertEquals(listOf(first), s.drain())
     }
+
+    /** Stands in for concatMp4: the final file now holds every merged stretch. */
+    private fun mergeInto(final: File, parts: List<File>) =
+        final.writeText(parts.joinToString("+") { it.readText() })
+
+    @Test fun pauseResumePauseMergesSoEveryPauseSeesEverything() {
+        val s = ledger()
+        val first = s.nextTarget("a")
+        record(first, "1")
+        s.closed("a", first, hasVideo = true)
+        // first pause: only the final file, nothing to stitch
+        assertFalse(s.needsMerge("a"))
+
+        val second = s.nextTarget("a")
+        record(second, "2")
+        s.closed("a", second, hasVideo = true)
+        // second pause: the new stretch is a part, so it must be stitched now
+        assertTrue(s.needsMerge("a"))
+        val pending = s.pending()
+        assertEquals(listOf(first, second), pending)
+        mergeInto(s.finalFile("a"), pending)
+        s.collapsed("a", pending)
+        assertFalse(second.exists())
+        assertFalse(s.needsMerge("a"))
+        assertEquals("1+2", s.finalFile("a").readText())
+
+        // resume again: the next stretch is a new part, never the final file
+        val third = s.nextTarget("a")
+        assertNotEquals(s.finalFile("a"), third)
+        record(third, "3")
+        s.closed("a", third, hasVideo = true)
+        assertTrue(s.needsMerge("a"))
+        val again = s.pending()
+        mergeInto(s.finalFile("a"), again)
+        s.collapsed("a", again)
+        assertEquals("1+2+3", s.finalFile("a").readText())
+
+        // saving drains just the one, already complete, file
+        assertEquals(listOf(s.finalFile("a")), s.drain())
+    }
+
+    @Test fun collapseKeepsStretchesClosedAfterTheMergeStarted() {
+        val s = ledger()
+        val first = s.nextTarget("a"); record(first, "1"); s.closed("a", first, true)
+        val second = s.nextTarget("a"); record(second, "2"); s.closed("a", second, true)
+        val snapshot = s.pending()
+        val third = s.nextTarget("a"); record(third, "3"); s.closed("a", third, true)
+        s.collapsed("a", snapshot)
+        assertEquals(listOf(first, third), s.drain())
+        assertTrue(third.exists())
+    }
 }

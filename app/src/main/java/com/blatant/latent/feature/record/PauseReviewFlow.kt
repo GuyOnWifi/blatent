@@ -101,7 +101,14 @@ import kotlinx.coroutines.delay
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** A tiny looping/reviewing video surface backed by ExoPlayer. */
+/**
+ * A small video surface backed by ExoPlayer. With [replayButton] the clip
+ * plays once, stops on its last frame and shows a centered play button that
+ * starts it again from the top (pause and review never loop).
+ *
+ * [version] reloads the same [path] when the file was rewritten in place
+ * (each pause stitches the new footage into the session's one clip file).
+ */
 @Composable
 internal fun ClipPlayer(
     path: String?,
@@ -109,16 +116,29 @@ internal fun ClipPlayer(
     looping: Boolean = true,
     playing: Boolean = true,
     speed: Float = 1f,
+    version: Any? = null,
+    replayButton: Boolean = false,
     onProgress: ((Long, Long) -> Unit)? = null,
     onPlayer: ((ExoPlayer) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val player = remember { ExoPlayer.Builder(context).build() }
-    DisposableEffect(Unit) {
-        onDispose { runCatching { player.release() } }
+    var ended by remember { mutableStateOf(false) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                ended = playbackState == Player.STATE_ENDED
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            runCatching { player.release() }
+        }
     }
-    LaunchedEffect(path) {
+    LaunchedEffect(path, version) {
         if (path != null) {
+            ended = false
             player.setMediaItem(MediaItem.fromUri(Uri.fromFile(java.io.File(path))))
             player.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             player.prepare()
@@ -136,24 +156,51 @@ internal fun ClipPlayer(
             }
         }
     }
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                setShutterBackgroundColor(android.graphics.Color.BLACK)
-                this.player = player
+    Box(modifier) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    this.player = player
+                }
+            },
+            update = { it.player = player },
+        )
+        if (replayButton) {
+            AnimatedVisibility(
+                visible = ended,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                Box(
+                    Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable(role = Role.Button, onClickLabel = "Play again") {
+                            ended = false
+                            player.seekTo(0L)
+                            player.playWhenReady = true
+                            player.play()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, "Play again", Modifier.size(40.dp), tint = LatentColors.Paper)
+                }
             }
-        },
-        update = { it.player = player },
-    )
+        }
+    }
 }
 
 /** The paused screen from pause-resume.jpg, replacing the old resume card. */
 @Composable
 internal fun PausedRecordingScreen(
     clipPath: String?,
+    clipVersion: Long = 0L,
     remainingSec: Long,
     liveUsers: List<LiveNowUser>,
     showLockedIn: Boolean,
@@ -175,17 +222,24 @@ internal fun PausedRecordingScreen(
                 indication = null,
             ) {}
     ) {
-        // Timelapse so far plays full screen behind.
+        // Timelapse so far plays full screen behind, once, then offers a replay.
+        var progress by remember { mutableFloatStateOf(0f) }
         ClipPlayer(
             path = clipPath,
             modifier = Modifier.fillMaxSize(),
-            looping = true,
+            looping = false,
             playing = true,
+            version = clipVersion,
+            replayButton = true,
+            onProgress = { pos, dur ->
+                if (dur > 0) progress = (pos.toFloat() / dur).coerceIn(0f, 1f)
+            },
         )
         // Top countdown pill, center.
         Column(
             Modifier
                 .align(Alignment.TopCenter)
+                .topSafePadding()
                 .padding(top = 16.dp)
                 .widthIn(max = 300.dp)
                 .clip(RoundedCornerShape(24.dp))
@@ -217,6 +271,7 @@ internal fun PausedRecordingScreen(
                 users = liveUsers,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .topSafePadding()
                     .padding(top = 86.dp)
                     .onGloballyPositioned { onLockedInBottom(it.boundsInRoot().bottom) },
                 onClick = onLockedInClick,
@@ -226,6 +281,7 @@ internal fun PausedRecordingScreen(
         Box(
             Modifier
                 .align(Alignment.TopStart)
+                .topSafePadding()
                 .padding(start = 14.dp, top = 14.dp)
                 .size(40.dp)
                 .clip(CircleShape)
@@ -234,15 +290,22 @@ internal fun PausedRecordingScreen(
         ) {
             Icon(Icons.Rounded.Close, "Cancel recording", Modifier.size(22.dp), tint = LatentColors.Paper)
         }
-        // Thin progress line above the bottom controls.
+        // Thin playback progress line above the bottom controls, tracking the clip.
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(bottom = 150.dp)
                 .height(1.5.dp)
-                .background(LatentColors.Paper.copy(alpha = 0.75f))
-        )
+                .background(LatentColors.Paper.copy(alpha = 0.3f))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(progress)
+                    .height(1.5.dp)
+                    .background(LatentColors.Paper.copy(alpha = 0.9f))
+            )
+        }
         // Bottom: record button resumes, round check continues to review.
         Box(
             Modifier
@@ -343,6 +406,7 @@ internal fun CancelRecordingSheet(
 @Composable
 internal fun ReviewScreen(
     clipPath: String?,
+    clipVersion: Long = 0L,
     onClose: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
@@ -361,6 +425,9 @@ internal fun ReviewScreen(
         ClipPlayer(
             path = clipPath,
             modifier = Modifier.fillMaxSize(),
+            looping = false,
+            version = clipVersion,
+            replayButton = true,
             onProgress = { pos, dur ->
                 if (dur > 0) progress = (pos.toFloat() / dur).coerceIn(0f, 1f)
             },
@@ -368,6 +435,7 @@ internal fun ReviewScreen(
         Box(
             Modifier
                 .align(Alignment.TopStart)
+                .topSafePadding()
                 .padding(start = 14.dp, top = 14.dp)
                 .size(40.dp)
                 .clip(CircleShape)
@@ -380,6 +448,7 @@ internal fun ReviewScreen(
         Column(
             Modifier
                 .align(Alignment.TopEnd)
+                .topSafePadding()
                 .padding(end = 12.dp, top = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -451,6 +520,7 @@ internal fun ReviewScreen(
     if (editOpen) {
         EditVideoSheet(
             clipPath = clipPath,
+            clipVersion = clipVersion,
             onDismiss = { editOpen = false },
             onDone = { editOpen = false },
         )
@@ -488,6 +558,7 @@ private data class EditSnapshot(
 @Composable
 internal fun EditVideoSheet(
     clipPath: String?,
+    clipVersion: Long = 0L,
     onDismiss: () -> Unit,
     onDone: () -> Unit,
 ) {
@@ -586,6 +657,7 @@ internal fun EditVideoSheet(
             ) {
                 ClipPlayer(
                     path = clipPath,
+                    version = clipVersion,
                     modifier = Modifier
                         .heightIn(max = 430.dp)
                         .widthIn(max = 240.dp)

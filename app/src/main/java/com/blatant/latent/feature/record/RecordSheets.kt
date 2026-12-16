@@ -512,11 +512,7 @@ internal fun FocusSettingsSheet(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                when (alarmMode) {
-                    "vibrate" -> "Buzzing until stopped, when a timer ends."
-                    "off" -> "No sound or buzz when a timer ends."
-                    else -> "Plays the alarm when a timer ends."
-                },
+                DimCopy.alarm(alarmMode),
                 style = SheetCaption,
             )
 

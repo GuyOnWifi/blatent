@@ -162,13 +162,17 @@ fun LatentTheme(content: @Composable () -> Unit) {
     }
 }
 
-/** Formats seconds as H:MM:SS — the honest clock. */
+/** Formats seconds as M:SS under an hour, then H:MM:SS — the honest clock. */
 fun formatClock(totalSeconds: Long): String {
-    val h = totalSeconds / 3600
-    val m = (totalSeconds % 3600) / 60
-    val s = totalSeconds % 60
-    return "%d:%02d:%02d".format(h, m, s)
+    val seconds = totalSeconds.coerceAtLeast(0)
+    val h = seconds / 3600
+    val m = (seconds % 3600) / 60
+    val s = seconds % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
+
+/** Whole hours only ("111h") — how the profile header shows All time. */
+fun formatHours(totalSeconds: Long): String = "${totalSeconds.coerceAtLeast(0) / 3600}h"
 
 /** Formats seconds as "5h 6m" / "61m 3s" — the friendly duration. */
 fun formatDuration(totalSeconds: Long): String {

@@ -78,7 +78,7 @@ import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.home.Avatar
 import com.blatant.latent.feature.home.SessionCard
-import com.blatant.latent.feature.home.relativeTime
+import com.blatant.latent.feature.home.relativeShortTime
 import com.blatant.latent.ui.Copy
 import com.blatant.latent.ui.Routes
 import io.github.jan.supabase.auth.auth
@@ -448,12 +448,20 @@ private fun BoxScope.CommentBubbles(comments: List<FeedComment>) {
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        commentAuthorName(c),
-                        style = LatentTypography.sans.copy(fontSize = 13.sp),
-                        color = LatentColors.Text3,
-                        maxLines = 1,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            commentAuthorName(c),
+                            style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
+                            color = LatentColors.Paper,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            relativeShortTime(c.createdAtSec),
+                            style = LatentTypography.sans.copy(fontSize = 11.sp),
+                            color = LatentColors.Text3,
+                        )
+                    }
                     Text(
                         c.body.ifBlank { if (c.gifUrl != null) "GIF" else "" },
                         style = LatentTypography.sansSemibold.copy(fontSize = 16.sp, lineHeight = 21.sp),

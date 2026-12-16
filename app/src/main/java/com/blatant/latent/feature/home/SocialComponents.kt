@@ -299,11 +299,7 @@ private fun LiveClockText(baseElapsed: Long, fetchedAt: Long, now: State<Long>) 
 }
 
 /** "56:19" under an hour, "1:32:13" past it — matches the iPhone. */
-fun liveClock(sec: Long): String =
-    if (sec < 3600) {
-        val s = sec % 60
-        "${sec / 60}:" + if (s < 10) "0$s" else s.toString()
-    } else formatClock(sec)
+fun liveClock(sec: Long): String = formatClock(sec)
 
 // ----------------------------------------------------------- session card
 
@@ -323,6 +319,21 @@ fun relativeTime(epochSec: Long): String {
     val now = System.currentTimeMillis()
     if (now - ms < DateUtils.MINUTE_IN_MILLIS) return "just now"
     return DateUtils.getRelativeTimeSpanString(ms, now, DateUtils.MINUTE_IN_MILLIS).toString()
+}
+
+/** Short comment stamp: "now", "5m", "3h", "2d", "1w" or "Dec 3". */
+fun relativeShortTime(epochSec: Long, nowMs: Long = System.currentTimeMillis()): String {
+    if (epochSec <= 0) return ""
+    val diff = (nowMs / 1000 - epochSec).coerceAtLeast(0)
+    return when {
+        diff < 60 -> "now"
+        diff < 3_600 -> "${diff / 60}m"
+        diff < 86_400 -> "${diff / 3_600}h"
+        diff < 7 * 86_400 -> "${diff / 86_400}d"
+        diff < 14 * 86_400 -> "1w"
+        else -> Instant.ofEpochSecond(epochSec).atZone(ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
+    }
 }
 
 /**

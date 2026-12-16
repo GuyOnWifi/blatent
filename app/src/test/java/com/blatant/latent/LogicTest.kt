@@ -7,6 +7,8 @@ import com.blatant.latent.data.choosePrompt
 import com.blatant.latent.data.remote.MediaUrls
 import com.blatant.latent.core.formatClock
 import com.blatant.latent.core.formatDuration
+import com.blatant.latent.core.formatHours
+import com.blatant.latent.feature.home.relativeShortTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -79,15 +81,30 @@ class LogicTest {
 
     @Test
     fun clockAndDurationFormatting() {
-        assertEquals("0:00:00", formatClock(0))
-        assertEquals("0:00:05", formatClock(5))
-        assertEquals("0:01:00", formatClock(60))
+        assertEquals("0:00", formatClock(0))
+        assertEquals("0:05", formatClock(5))
+        assertEquals("1:00", formatClock(60))
+        assertEquals("59:59", formatClock(3599))
         assertEquals("1:01:01", formatClock(3661))
 
         assertEquals("0s", formatDuration(0))
         assertEquals("45m 0s", formatDuration(45 * 60))
         assertEquals("1h 1m", formatDuration(3661))
         assertEquals("3h 2m", formatDuration(3 * 3600 + 120))
+
+        assertEquals("0h", formatHours(45 * 60))
+        assertEquals("113h", formatHours(113 * 3600 + 45 * 60))
+    }
+
+    @Test
+    fun commentStampsAreShort() {
+        val nowMs = 1_800_000_000_000L
+        val nowSec = nowMs / 1000
+        assertEquals("now", relativeShortTime(nowSec - 10, nowMs))
+        assertEquals("5m", relativeShortTime(nowSec - 5 * 60, nowMs))
+        assertEquals("3h", relativeShortTime(nowSec - 3 * 3600, nowMs))
+        assertEquals("2d", relativeShortTime(nowSec - 2 * 86_400, nowMs))
+        assertEquals("1w", relativeShortTime(nowSec - 8 * 86_400, nowMs))
     }
 }
 

@@ -85,6 +85,7 @@ import com.blatant.latent.core.LatentTagPalette
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.LocalTagStyles
 import com.blatant.latent.core.formatDuration
+import com.blatant.latent.core.formatHours
 import com.blatant.latent.data.Privacy
 import com.blatant.latent.data.Session
 import com.blatant.latent.data.TaggedPerson
@@ -186,7 +187,12 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             VisibilityFilter.Public -> filtered.filter { it.privacy != Privacy.Private }
         }
     }
-    val streak = remember(ui.sessions) { stats.streakWeeks(ui.sessions) }
+    val streakWeekStart by com.blatant.latent.data.Prefs.streakWeekStart
+        .collectAsStateWithLifecycle(initialValue = java.time.DayOfWeek.SUNDAY)
+    val localStreak = remember(ui.sessions, streakWeekStart) {
+        stats.streakWeeks(ui.sessions, weekStartDay = streakWeekStart)
+    }
+    val streak = if (ui.isMe) localStreak else ui.streakWeeks ?: localStreak
 
     val today = LocalDate.now()
     val anchorDay = LocalDate.ofEpochDay(anchorEpochDay)
@@ -783,8 +789,7 @@ private fun Identity(ui: ProfileUi, streakWeeks: Int, mutual: List<Person>, onFr
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     StatTrio(ui.friendsCount?.toString() ?: "–", "Friends", onClick = onFriends)
-                    // Native's header reads all-time as whole hours ("111h"), not 113h 45m.
-                    StatTrio("${ui.allTimeSec / 3600}h", "All time")
+                    StatTrio(formatHours(ui.allTimeSec), "All time")
                     StatTrio(formatDuration(ui.longestSec), "Longest")
                 }
             }

@@ -9,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito.mock
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -72,6 +73,59 @@ class StatsTest {
         // 24 minutes doesn't count as a day.
         val short = two + session(LocalDate.of(2026, 12, 8), 24)
         assertEquals(0, stats.streakWeeks(short, today))
+    }
+
+    @Test
+    fun streakSumsSessionsPerDayAndKeepsWeeksSunToSat() {
+        val today = LocalDate.of(2026, 12, 9) // Wednesday, week Sunday 12-06 to Saturday 12-12
+
+        // Two short sessions on the same day add up to 25 minutes → one qualifying day.
+        val sameDay = listOf(
+            session(LocalDate.of(2026, 12, 6), 15),
+            session(LocalDate.of(2026, 12, 6), 10),
+            session(LocalDate.of(2026, 12, 7), 25),
+            session(LocalDate.of(2026, 12, 8), 25),
+        )
+        assertEquals(3, stats.qualifyingDaysInWeek(sameDay, today))
+        assertEquals(1, stats.streakWeeks(sameDay, today))
+
+        // Saturday 12-05 belongs to the previous week, not this one; one day there
+        // doesn't earn a week, so the streak stays at 1.
+        val withSaturday = sameDay + session(LocalDate.of(2026, 12, 5), 25)
+        assertEquals(1, stats.streakWeeks(withSaturday, today))
+
+        // A full previous week (Sun 11-29 through Sat 12-05) earns a second week.
+        val twoWeeks = sameDay + listOf(
+            session(LocalDate.of(2026, 11, 29), 25),
+            session(LocalDate.of(2026, 11, 30), 25),
+            session(LocalDate.of(2026, 12, 5), 25),
+        )
+        assertEquals(2, stats.streakWeeks(twoWeeks, today))
+
+        // Current week not earned yet never breaks the chain from last week.
+        val priorOnly = listOf(
+            session(LocalDate.of(2026, 12, 3), 25),
+            session(LocalDate.of(2026, 12, 4), 25),
+            session(LocalDate.of(2026, 12, 5), 25),
+        )
+        assertEquals(1, stats.streakWeeks(priorOnly, today))
+    }
+
+    @Test
+    fun weekStartCanFollowThePreference() {
+        val wed = LocalDate.of(2026, 12, 9)
+        assertEquals(LocalDate.of(2026, 12, 6), stats.weekStartOf(wed, DayOfWeek.SUNDAY))
+        assertEquals(LocalDate.of(2026, 12, 7), stats.weekStartOf(wed, DayOfWeek.MONDAY))
+
+        // Sunday 12-06 closes a Monday-start week, so Mon-start has only two
+        // qualifying days (12-07, 12-08) while Sun-start has three (12-06..08).
+        val sessions = listOf(
+            session(LocalDate.of(2026, 12, 6), 25),
+            session(LocalDate.of(2026, 12, 7), 25),
+            session(LocalDate.of(2026, 12, 8), 25),
+        )
+        assertEquals(0, stats.streakWeeks(sessions, wed, DayOfWeek.MONDAY))
+        assertEquals(1, stats.streakWeeks(sessions, wed, DayOfWeek.SUNDAY))
     }
 
     @Test

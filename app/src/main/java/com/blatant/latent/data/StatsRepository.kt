@@ -2,6 +2,7 @@ package com.blatant.latent.data
 
 import com.blatant.latent.data.local.AppDatabase
 import kotlinx.coroutines.flow.Flow
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -69,28 +70,49 @@ class StatsRepository(private val db: AppDatabase) {
      * Monday with last week done, you're on a streak, not at zero. It only adds
      * to the count once it qualifies.
      */
-    fun streakWeeks(sessions: List<Session>, today: LocalDate = LocalDate.now()): Int {
-        val byDay = secondsByDay(sessions)
-        fun qualifies(weekStart: LocalDate): Boolean = (0..6).count { day ->
-            val d = weekStart.plusDays(day.toLong())
-            !d.isAfter(today) && (byDay[d] ?: 0L) >= STREAK_DAY_SEC
-        } >= STREAK_DAYS_PER_WEEK
+    fun streakWeeks(
+        sessions: List<Session>,
+        today: LocalDate = LocalDate.now(),
+        weekStartDay: DayOfWeek = DayOfWeek.SUNDAY,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Int {
+        val byDay = secondsByDay(sessions, zone)
+        fun qualifies(weekStart: LocalDate): Boolean = qualifyingDays(byDay, weekStart, today) >= STREAK_DAYS_PER_WEEK
 
-        val thisWeek = weekStartOf(today)
+        val thisWeek = weekStartOf(today, weekStartDay)
         var streak = if (qualifies(thisWeek)) 1 else 0
         var week = thisWeek.minusWeeks(1)
         // bounded by the oldest session, so a corrupt clock can't spin forever
-        val oldest = byDay.keys.minOrNull() ?: return streak
-        while (!week.isBefore(weekStartOf(oldest)) && qualifies(week)) {
+        val oldestWeek = byDay.keys.minOrNull()?.let { weekStartOf(it, weekStartDay) } ?: return streak
+        while (!week.isBefore(oldestWeek) && qualifies(week)) {
             streak++
             week = week.minusWeeks(1)
         }
         return streak
     }
 
-    /** Sunday-first week start, matching the S M T W T F S calendar. */
-    fun weekStartOf(d: LocalDate): LocalDate =
-        d.minusDays((d.dayOfWeek.value % 7).toLong())
+    /** How many distinct days in the current streak week have reached 25 minutes. */
+    fun qualifyingDaysInWeek(
+        sessions: List<Session>,
+        today: LocalDate = LocalDate.now(),
+        weekStartDay: DayOfWeek = DayOfWeek.SUNDAY,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Int = qualifyingDays(secondsByDay(sessions, zone), weekStartOf(today, weekStartDay), today)
+
+    private fun qualifyingDays(
+        byDay: Map<LocalDate, Long>,
+        weekStart: LocalDate,
+        today: LocalDate,
+    ): Int = (0..6).count { offset ->
+        val day = weekStart.plusDays(offset.toLong())
+        !day.isAfter(today) && (byDay[day] ?: 0L) >= STREAK_DAY_SEC
+    }
+
+    /** Start of [d]'s week; Sunday-first by default, matching the S M T W T F S calendar. */
+    fun weekStartOf(d: LocalDate, weekStartDay: DayOfWeek = DayOfWeek.SUNDAY): LocalDate {
+        val offset = (d.dayOfWeek.value - weekStartDay.value + 7) % 7
+        return d.minusDays(offset.toLong())
+    }
 
     /** Sum of every session: the "All time" number. */
     fun totalOf(sessions: List<Session>): Long = sessions.sumOf { it.durationSec }
@@ -138,12 +160,13 @@ class StatsRepository(private val db: AppDatabase) {
             .entries.sortedByDescending { it.value.sum() }
             .map { it.key }
 
-    private fun secondsByDay(sessions: List<Session>): Map<LocalDate, Long> {
-        val zone = ZoneId.systemDefault()
-        return sessions.groupBy {
+    private fun secondsByDay(
+        sessions: List<Session>,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Map<LocalDate, Long> =
+        sessions.groupBy {
             Instant.ofEpochSecond(it.startedAtSec).atZone(zone).toLocalDate()
-        }.mapValues { (_, list) -> list.sumOf { it.durationSec } }
-    }
+        }.mapValues { (_, list) -> list.sumOf { it.durationSec.coerceAtLeast(0L) } }
 
     companion object {
         const val STREAK_DAY_SEC = 25 * 60L

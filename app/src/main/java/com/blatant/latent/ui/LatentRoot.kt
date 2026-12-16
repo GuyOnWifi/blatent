@@ -20,6 +20,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
@@ -220,6 +227,10 @@ fun LatentRoot(nav: NavHostController) {
     Scaffold(
         containerColor = LatentColors.Ink,
         contentColor = LatentColors.Paper,
+        // Insets that ignore system-bar visibility: Record hiding/restoring the
+        // bars must never reflow Home's header or the nav pill.
+        contentWindowInsets = WindowInsets.statusBarsIgnoringVisibility
+            .union(WindowInsets.displayCutout),
         bottomBar = {
             if (showBar) {
                 LatentBottomBar(nav)
@@ -262,24 +273,65 @@ fun LatentRoot(nav: NavHostController) {
             // quickly, because a bottom-bar tap is a replacement, not a push.
             val quick = tween<Float>(durationMillis = 220)
             val slide = tween<IntOffset>(durationMillis = 280, easing = FastOutSlowInEasing)
+            val tabOrder = listOf(Routes.HOME, Routes.RECORD, Routes.PROFILE)
             NavHost(
                 nav,
                 startDestination = startRoute,
                 enterTransition = {
-                    val toTab = targetState.destination.route in Routes.TAB_ROUTES
-                    if (toTab) fadeIn(quick) else slideIntoContainer(SlideDirection.Start, slide)
+                    val from = initialState.destination.route
+                    val to = targetState.destination.route
+                    val forward = tabOrder.indexOf(to) > tabOrder.indexOf(from)
+                    when {
+                        to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES ->
+                            slideIntoContainer(
+                                if (forward) SlideDirection.Start else SlideDirection.End,
+                                slide,
+                            )
+                        to in Routes.TAB_ROUTES -> fadeIn(quick)
+                        else -> slideIntoContainer(SlideDirection.Start, slide)
+                    }
                 },
                 exitTransition = {
-                    val toTab = targetState.destination.route in Routes.TAB_ROUTES
-                    if (toTab) fadeOut(quick) else slideOutOfContainer(SlideDirection.Start, slide)
+                    val from = initialState.destination.route
+                    val to = targetState.destination.route
+                    val forward = tabOrder.indexOf(to) > tabOrder.indexOf(from)
+                    when {
+                        to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES ->
+                            slideOutOfContainer(
+                                if (forward) SlideDirection.Start else SlideDirection.End,
+                                slide,
+                            )
+                        to in Routes.TAB_ROUTES -> fadeOut(quick)
+                        else -> slideOutOfContainer(SlideDirection.Start, slide)
+                    }
                 },
                 popEnterTransition = {
-                    val fromTab = initialState.destination.route in Routes.TAB_ROUTES
-                    if (fromTab) fadeIn(quick) else slideIntoContainer(SlideDirection.End, slide)
+                    val from = initialState.destination.route
+                    val to = targetState.destination.route
+                    val forward = tabOrder.indexOf(to) > tabOrder.indexOf(from)
+                    when {
+                        to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES ->
+                            slideIntoContainer(
+                                if (forward) SlideDirection.Start else SlideDirection.End,
+                                slide,
+                            )
+                        from in Routes.TAB_ROUTES -> fadeIn(quick)
+                        else -> slideIntoContainer(SlideDirection.End, slide)
+                    }
                 },
                 popExitTransition = {
-                    val toTab = initialState.destination.route in Routes.TAB_ROUTES
-                    if (toTab) fadeOut(quick) else slideOutOfContainer(SlideDirection.End, slide)
+                    val from = initialState.destination.route
+                    val to = targetState.destination.route
+                    val forward = tabOrder.indexOf(to) > tabOrder.indexOf(from)
+                    when {
+                        to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES ->
+                            slideOutOfContainer(
+                                if (forward) SlideDirection.Start else SlideDirection.End,
+                                slide,
+                            )
+                        to in Routes.TAB_ROUTES -> fadeOut(quick)
+                        else -> slideOutOfContainer(SlideDirection.End, slide)
+                    }
                 },
             ) {
                 composable(Routes.HOME) { HomeScreen(nav) }
@@ -349,7 +401,7 @@ fun LatentRoot(nav: NavHostController) {
  */
 @Composable
 fun tabBarClearance(): Dp {
-    val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val nav = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
     return nav + TabBarPillHeight + TabBarChrome + 22.dp
 }
 
@@ -403,7 +455,9 @@ private fun LatentBottomBar(nav: NavHostController, hidden: Boolean = false) {
     Box(
         Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .windowInsetsPadding(
+                WindowInsets.navigationBarsIgnoringVisibility.only(WindowInsetsSides.Bottom)
+            )
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
         contentAlignment = Alignment.Center,
     ) {

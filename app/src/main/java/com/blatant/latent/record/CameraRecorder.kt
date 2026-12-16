@@ -257,19 +257,26 @@ object CameraRecorder {
         refresh()
     }
 
-    /** Picks a zoom ratio, snapped into the range this lens actually supports. Main thread. */
+    /**
+     * Picks a user zoom stop (1×, 2×, 5×), anchored to the lens's widest
+     * available ratio (minZoomRatio) so 1.0× always shows the full field of
+     * view. Some Pixel camera HALs crop their 16:9 stream and expose a
+     * non-unit minZoomRatio; anchoring here keeps 1.0× as wide as native.
+     * Main thread.
+     */
     fun setZoom(requested: Float) {
         val zs = camera?.cameraInfo?.zoomState?.value
         val min = zs?.minZoomRatio ?: _zoom.value.minRatio
         val max = zs?.maxZoomRatio ?: _zoom.value.maxRatio
-        val ratio = requested.coerceIn(min, max)
+        val base = min.coerceAtLeast(0.01f)
+        val ratio = (base * requested.coerceAtLeast(0.1f)).coerceIn(min, max)
         _zoom.value = ZoomInfo(ratio, min, max)
         camera?.cameraControl?.let { ctrl ->
             runCatching { ctrl.setZoomRatio(ratio) }
         }
     }
 
-    /** Back to 1.0× (or the closest this lens allows). Main thread. */
+    /** Back to 1.0× (the lens's widest supported ratio). Main thread. */
     private fun resetZoom() {
         setZoom(1f)
     }
@@ -544,7 +551,9 @@ object CameraRecorder {
                 newCamera.cameraInfo.zoomState.value?.let { zs ->
                     val min = zs.minZoomRatio
                     val max = zs.maxZoomRatio
-                    val ratio = _zoom.value.ratio.coerceIn(min, max)
+                    val prev = _zoom.value
+                    val prevLabel = if (prev.minRatio > 0.01f) prev.ratio / prev.minRatio else 1f
+                    val ratio = (min * prevLabel.coerceAtLeast(1f)).coerceIn(min, max)
                     _zoom.value = ZoomInfo(ratio, min, max)
                 }
                 val info = _zoom.value

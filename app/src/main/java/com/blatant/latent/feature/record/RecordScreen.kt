@@ -719,7 +719,10 @@ private fun CameraPreview(modifier: Modifier = Modifier) {
     val pending = remember { Ref<Job?>(null) }
     val previewView = remember {
         PreviewView(context).apply {
-            scaleType = PreviewView.ScaleType.FILL_CENTER
+            // Show the whole 16:9 camera frame instead of FILL_CENTER's side
+            // crop: 1.0× matches the wide native view and the preview framing
+            // is exactly what ImageAnalysis records into the 720×1280 clip.
+            scaleType = PreviewView.ScaleType.FIT_CENTER
             // SurfaceView, not TextureView: the camera's buffers go straight to
             // the compositor instead of through HWUI every frame. On the entry
             // transition the TextureView path was the one stalling RenderThread

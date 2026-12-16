@@ -180,13 +180,8 @@ internal fun SessionClock(
 }
 
 /** Minutes:seconds under an hour ("0:00"), then hours ("1:02:03"), as on native. */
-internal fun formatRecordClock(totalSeconds: Long): String {
-    val t = totalSeconds.coerceAtLeast(0)
-    val h = t / 3600
-    val m = (t % 3600) / 60
-    val s = t % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
-}
+internal fun formatRecordClock(totalSeconds: Long): String =
+    com.blatant.latent.core.formatClock(totalSeconds)
 
 /** A bare icon over the preview, with a generous touch target. */
 @Composable
@@ -481,11 +476,13 @@ internal fun ZoomPill(
     onPick: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val base = minRatio.coerceAtLeast(0.01f)
+    val labelRatio = ratio / base
     val selected = when {
-        ZoomChoices.any { kotlin.math.abs(it - ratio) < 0.01f } ->
-            ZoomChoices.first { kotlin.math.abs(it - ratio) < 0.01f }
+        ZoomChoices.any { kotlin.math.abs(it - labelRatio) < 0.01f } ->
+            ZoomChoices.first { kotlin.math.abs(it - labelRatio) < 0.01f }
         else -> ZoomChoices.minByOrNull { choice ->
-            kotlin.math.abs(choice.coerceIn(minRatio, maxRatio) - ratio)
+            kotlin.math.abs((base * choice).coerceIn(minRatio, maxRatio) - ratio)
         } ?: 1f
     }
     Row(

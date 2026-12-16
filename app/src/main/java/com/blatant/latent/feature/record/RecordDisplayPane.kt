@@ -68,20 +68,6 @@ internal fun RecordDisplayPane(
             // The pane owns the screen: taps must not reach the record button under it.
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
     ) {
-        Row(
-            Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 6.dp, end = 8.dp),
-        ) {
-            OverlayIcon(
-                Icons.Rounded.Tune,
-                contentDescription = "Hide display settings",
-                onClick = onClose,
-                size = 22,
-                tint = LatentColors.Accent,
-            )
-        }
-
         Column(
             Modifier
                 .fillMaxSize()

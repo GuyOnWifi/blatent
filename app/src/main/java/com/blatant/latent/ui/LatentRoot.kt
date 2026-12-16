@@ -73,6 +73,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.blatant.latent.core.LatentColors
+import com.blatant.latent.record.SessionManager
 import com.blatant.latent.feature.activity.ActivityScreen
 import com.blatant.latent.feature.auth.AuthSheetHost
 import com.blatant.latent.feature.auth.SignOutConfirmationDialog
@@ -184,8 +185,13 @@ fun LatentRoot(nav: NavHostController) {
     }
     if (surveyOpen) RetentionSurvey { surveyOpen = false }
 
+    // No bottom tab pill while a session is on Record (recording, paused,
+    // review or dimmed); it returns as soon as the session ends.
+    val activeSession by SessionManager.state.collectAsState()
     val showBar = route == null ||
-        route == Routes.HOME || route == Routes.RECORD || route == Routes.PROFILE
+        route == Routes.HOME ||
+        (route == Routes.RECORD && activeSession == null) ||
+        route == Routes.PROFILE
 
     // System back on a pushed page with an empty stack underneath: go Home rather
     // than closing the app over the page. (Root tabs keep the normal exit.)
@@ -214,7 +220,9 @@ fun LatentRoot(nav: NavHostController) {
         val layoutDirection = LocalLayoutDirection.current
         val contentPad = PaddingValues(
             start = if (underBar) 0.dp else inner.calculateLeftPadding(layoutDirection),
-            top = inner.calculateTopPadding(),
+            // Record's camera fills the whole screen edge to edge, including the
+            // top status/cutout area; Record pads its own controls if needed.
+            top = if (underBar) 0.dp else inner.calculateTopPadding(),
             end = if (underBar) 0.dp else inner.calculateRightPadding(layoutDirection),
         )
         Box(Modifier.fillMaxSize().padding(contentPad)) {

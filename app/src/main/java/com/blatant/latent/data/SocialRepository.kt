@@ -751,6 +751,24 @@ class SocialRepository(private val db: AppDatabase) {
         }
     }.getOrNull()
 
+    /**
+     * Native `list_nudge_statuses` RPC (no arguments): one {recipient_id, status}
+     * row per friend. "logged_today" -> done stack, "available" -> waving-hand
+     * (nudgeable) stack; other statuses are ignored gracefully.
+     */
+    suspend fun nudgeStatuses(): Map<String, String>? = runCatchingCancellable {
+        withNetworkTimeout {
+            Supabase.client.postgrest.rpc("list_nudge_statuses", buildJsonObject {})
+                .decodeList<JsonObject>()
+                .mapNotNull { row ->
+                    val id = row.str("recipient_id") ?: return@mapNotNull null
+                    val status = row.str("status") ?: return@mapNotNull null
+                    id to status
+                }
+                .toMap()
+        }
+    }.getOrNull()
+
     /** Tells friends you're locked in. Call when a session starts. */
     suspend fun startPresence(sessionId: String) {
         if (myId == null) return

@@ -30,6 +30,7 @@ object Prefs {
     private val CAMERA_ON = booleanPreferencesKey("camera_on")
     private val AUTO_DIM = booleanPreferencesKey("auto_dim")
     private val DIM_DELAY = intPreferencesKey("dim_delay_sec")
+    private val DIM_NOTICE_SHOWN = booleanPreferencesKey("dim_notice_shown")
     private val DIM_VIDEO = stringPreferencesKey("dim_video_brightness")
     private val DIM_CLOCK = stringPreferencesKey("dim_clock_brightness")
     private val ALARM_MODE = stringPreferencesKey("alarm_mode")
@@ -201,6 +202,21 @@ object Prefs {
     suspend fun setCameraOn(on: Boolean) = store.edit { it[CAMERA_ON] = on }
     suspend fun setAutoDim(on: Boolean) = store.edit { it[AUTO_DIM] = on }
     suspend fun setDimDelay(sec: Int) = store.edit { it[DIM_DELAY] = sec }
+
+    /**
+     * Claims the one-time dimming notice for this install. Returns true only the
+     * first time; the flag is persisted so later dims happen silently.
+     */
+    suspend fun claimDimNotice(): Boolean {
+        var first = false
+        store.edit { p ->
+            if (p[DIM_NOTICE_SHOWN] != true) {
+                first = true
+                p[DIM_NOTICE_SHOWN] = true
+            }
+        }
+        return first
+    }
     suspend fun setDimVideoBrightness(v: Float) = store.edit { it[DIM_VIDEO] = v.coerceIn(0f, 1f).toString() }
     suspend fun setDimClockBrightness(v: Float) = store.edit { it[DIM_CLOCK] = v.coerceIn(0f, 1f).toString() }
     suspend fun setAlarmMode(mode: String) = store.edit { it[ALARM_MODE] = mode }

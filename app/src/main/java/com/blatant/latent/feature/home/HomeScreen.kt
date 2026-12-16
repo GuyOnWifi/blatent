@@ -7,6 +7,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.draw.rotate
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -70,7 +72,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
@@ -145,12 +149,14 @@ fun HomeScreen(nav: NavHostController) {
     var searchFailed by remember { mutableStateOf(false) }
     var searchAttempt by remember { mutableIntStateOf(0) }
     var expandedGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var nudgeStatuses by remember { mutableStateOf<Map<String, String>?>(null) }
 
     LaunchedEffect(signedIn) {
         while (signedIn == true) {
             FriendsRepository.refresh()
             ActivityRepository.refresh()
             MessagesRepository.refresh()
+            SocialRepository.shared.nudgeStatuses()?.let { nudgeStatuses = it }
             delay(30_000)
         }
     }
@@ -180,8 +186,8 @@ fun HomeScreen(nav: NavHostController) {
         searching = false
     }
 
-    val groups = remember(liveNow.users, friends.friends, activity.items) {
-        storyGroups(liveNow.users, friends.friends, activity.items)
+    val groups = remember(liveNow.users, friends.friends, nudgeStatuses) {
+        storyGroups(liveNow.users, friends.friends, nudgeStatuses)
     }
     val typed = query.trim().removePrefix("@")
     // Friends | Groups is a tab on Home, switched in place: the wordmark,
@@ -692,55 +698,41 @@ private data class StoryGroup(val status: RingStatus, val people: List<StoryRing
 private fun storyGroups(
     live: List<LiveNowUser>,
     friends: List<Person>,
-    activity: List<ActivityItem>,
+    statuses: Map<String, String>?,
 ): List<StoryGroup> {
-    val seenLive = mutableSetOf<String>()
-    val seenNudged = mutableSetOf<String>()
-    val seenDone = mutableSetOf<String>()
-
-    fun ring(
-        handle: String,
-        displayName: String,
-        avatarUrl: String?,
-        elapsedSec: Long? = null,
-    ): StoryRing? {
-        val h = handle.trim()
-        if (h.isBlank()) return null
-        return StoryRing(h, displayName.ifBlank { h }, avatarUrl, elapsedSec)
-    }
-
     val liveRings = mutableListOf<StoryRing>()
+    val seenLive = mutableSetOf<String>()
     for (u in live) {
-        val r = ring(u.handle, u.displayName, u.avatarUrl, u.elapsedSec) ?: continue
-        if (seenLive.add(r.handle.lowercase())) liveRings += r
-    }
-
-    val nudgedRings = mutableListOf<StoryRing>()
-    for (item in activity) {
-        if (item.kind != ActivityKind.Nudge) continue
-        val actors = item.actors.ifEmpty { listOfNotNull(item.primaryActor) }
-        for (a in actors) {
-            val r = ring(a.handle.orEmpty(), a.displayName.orEmpty(), a.avatarUrl) ?: continue
-            val k = r.handle.lowercase()
-            // Already wearing the live ring: one avatar, not two.
-            if (k in seenLive) continue
-            if (seenNudged.add(k)) nudgedRings += r
+        val h = u.handle.trim()
+        if (h.isBlank()) continue
+        if (seenLive.add(h.lowercase())) {
+            liveRings += StoryRing(h, u.displayName.ifBlank { h }, u.avatarUrl, u.elapsedSec)
         }
     }
-
+    // Done and nudged come from native list_nudge_statuses only; live people
+    // appear only in the live stack, so the three stacks do not overlap and
+    // together add up to your friends.
     val doneRings = mutableListOf<StoryRing>()
+    val nudgedRings = mutableListOf<StoryRing>()
+    val byId = friends.associateBy { it.id }
+    val map = statuses ?: emptyMap()
     for (p in friends) {
-        if (p.loggedToday != true) continue
-        val r = ring(p.handle, p.displayName, p.avatarUrl) ?: continue
-        if (seenDone.add(r.handle.lowercase())) doneRings += r
+        if (p.handle.lowercase() in seenLive) continue
+        val ring = StoryRing(p.handle, p.displayName.ifBlank { p.handle }, p.avatarUrl)
+        when (map[p.id]) {
+            "logged_today" -> doneRings += ring
+            "available" -> nudgedRings += ring
+            else -> Unit // unknown/absent status handled gracefully
+        }
     }
-
     return listOfNotNull(
         liveRings.takeIf { it.isNotEmpty() }?.let { StoryGroup(RingStatus.Live, it) },
         nudgedRings.takeIf { it.isNotEmpty() }?.let { StoryGroup(RingStatus.Nudged, it) },
         doneRings.takeIf { it.isNotEmpty() }?.let { StoryGroup(RingStatus.Done, it) },
     )
 }
+
+private val StoryRingDim = Color(0xFF4F4B40)
 
 @Composable
 private fun StoryRings(
@@ -750,97 +742,160 @@ private fun StoryRings(
     onOpenFriend: (String) -> Unit,
 ) {
     val open = groups.firstOrNull { it.status.key == expanded }
-    // Keep the last opened group so the closing animation can slide its people
-    // back into the stack while everything fades.
     var lastOpen by remember { mutableStateOf<StoryGroup?>(null) }
     LaunchedEffect(open) { if (open != null) lastOpen = open }
     val shown = open ?: lastOpen
+    // One spring drives everything: people positions, fades, back button and the
+    // row height that moves the feed below. No second clock.
     val progress = remember { Animatable(if (open != null) 1f else 0f) }
     LaunchedEffect(expanded) {
         progress.animateTo(
             targetValue = if (open != null) 1f else 0f,
-            animationSpec = tween(280, easing = FastOutSlowInEasing),
+            animationSpec = spring(
+                dampingRatio = 0.85f,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
         )
     }
+    val p = progress.value.coerceIn(0f, 1f)
     val density = LocalDensity.current
     val screenW = LocalConfiguration.current.screenWidthDp.dp
-    val diameter = screenW * 0.19f
-    val stackOffset = diameter * 0.2f
-    val collapsedHeight = diameter + 26.dp
-    val openedHeight = if (shown?.status == RingStatus.Live) diameter + 36.dp else diameter + 24.dp
-    val rowHeight by animateDpAsState(
-        targetValue = if (open == null) collapsedHeight else openedHeight,
-        animationSpec = tween(280, easing = FastOutSlowInEasing),
-        label = "storyRowHeight",
-    )
-    Box(Modifier.fillMaxWidth().height(rowHeight)) {
-        if (progress.value < 1f) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp)
-                    .graphicsLayer { alpha = 1f - progress.value },
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                groups.forEach { group ->
-                    StoryGroupRing(
-                        group = group,
-                        active = false,
-                        diameter = diameter,
-                        stackOffset = stackOffset,
-                        onClick = { onToggle(group.status.key) },
-                    )
-                }
-            }
+    val d = screenW * 0.19f
+    val stackOffset = d * 0.2f
+    val third = screenW / 3
+    val collapsedHeight = d + 26.dp
+    val openedHeight = if (shown?.status == RingStatus.Live) d + 40.dp else d + 26.dp
+    val rowHeight = collapsedHeight + (openedHeight - collapsedHeight) * p
+    val backTouch = 48.dp
+    val backVisual = 44.dp
+    val openStart = 12.dp
+    val openGap = 10.dp
+    val slotW = d + 12.dp
+    val openedCount = (shown?.people?.size ?: 0).coerceAtLeast(1)
+    val openedWidth = openStart + backTouch + 6.dp + slotW * openedCount + openGap * (openedCount - 1) + 18.dp
+    val contentWidth = if (open != null || p > 0.001f) maxOf(screenW, openedWidth) else screenW
+
+    fun stackLeftFor(status: RingStatus, size: Int): Dp {
+        val stackW = d + stackOffset * (minOf(3, size) - 1).coerceAtLeast(0).toFloat()
+        return when (status) {
+            RingStatus.Live -> 16.dp
+            RingStatus.Nudged -> third + (third - stackW) / 2
+            RingStatus.Done -> third * 2 + third - stackW - 16.dp
         }
-        if (progress.value > 0f && shown != null) {
-            val stackIndex = groups.indexOfFirst { it.status.key == shown.status.key }.coerceAtLeast(0)
-            val stackW = diameter + stackOffset * (minOf(3, shown.people.size) - 1).coerceAtLeast(0).toFloat()
-            val backW = 30.dp
-            val gap = 10.dp
-            val stackCenter = 18.dp + (stackW + 12.dp) * stackIndex.toFloat() + stackW / 2
-            val firstTargetCenter = 10.dp + backW + gap + diameter / 2
-            val slideFromPx = with(density) { (stackCenter - firstTargetCenter).toPx() }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(start = 10.dp, end = 18.dp)
-                    .graphicsLayer { alpha = progress.value },
-                horizontalArrangement = Arrangement.spacedBy(gap),
-                verticalAlignment = Alignment.Top,
-            ) {
-                // Back chevron: small dark circle with a thin "<", centred on the circles.
-                Box(
-                    Modifier
-                        .padding(top = (diameter - 30.dp) / 2)
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(LatentColors.Control)
-                        .clickable(role = Role.Button, onClickLabel = "Back to stacks") {
-                            onToggle(shown.status.key)
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        "<",
-                        style = LatentTypography.sans.copy(fontSize = 17.sp),
-                        color = LatentColors.Paper.copy(alpha = 0.9f),
-                    )
+    }
+    val scroll = rememberScrollState()
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(rowHeight),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scroll),
+        ) {
+            Box(Modifier.width(contentWidth).height(rowHeight)) {
+                // Non-selected stacks stay in their fixed thirds and fade out.
+                groups.forEach { group ->
+                    val selected = shown != null && group.status.key == shown.status.key
+                    if (!selected && p < 0.999f) {
+                        val left = stackLeftFor(group.status, group.people.size)
+                        StackPreview(
+                            group = group,
+                            diameter = d,
+                            stackOffset = stackOffset,
+                            left = left,
+                            alpha = 1f - p,
+                            onClick = { if (p < 0.05f) onToggle(group.status.key) },
+                        )
+                    }
                 }
-                shown.people.forEachIndexed { i, ring ->
-                    val targetOffsetPx = slideFromPx
-                    ExpandedRing(
-                        status = shown.status,
-                        ring = ring,
-                        diameter = diameter,
-                        onOpenFriend = onOpenFriend,
-                        modifier = Modifier.graphicsLayer {
-                            translationX = (1f - progress.value) * targetOffsetPx
-                        },
-                    )
+                // Selected group's same circles travel from their stack slots to
+                // the opened row. Live expands rightwards from the left third,
+                // wave spreads both ways from the middle, done expands leftwards
+                // from the right third; closing retraces the same path.
+                if (shown != null && p > 0.0005f || open != null) {
+                    val g = shown ?: return@Box
+                    val startLeft = stackLeftFor(g.status, g.people.size)
+                    val endBaseSlot = openStart + backTouch + 6.dp
+                    g.people.forEachIndexed { i, ring ->
+                        val stackIdx = if (i < 3) i else 2
+                        val startSlotLeft = startLeft + stackOffset * stackIdx.toFloat() - 6.dp
+                        val endSlotLeft = endBaseSlot + (slotW + openGap) * i.toFloat()
+                        val x = startSlotLeft + (endSlotLeft - startSlotLeft) * p
+                        Box(
+                            Modifier
+                                .offset(x = x)
+                                .zIndex((30 - minOf(i, 3)).toFloat()),
+                        ) {
+                            PersonColumn(
+                                status = g.status,
+                                ring = ring,
+                                diameter = d,
+                                alpha = if (g.people.size == 1) 1f else 1f,
+                                badgeAlpha = p,
+                                labelAlpha = p,
+                                onClick = {
+                                    if (p > 0.9f) onOpenFriend(ring.handle)
+                                    else if (p < 0.05f) onToggle(g.status.key)
+                                },
+                            )
+                        }
+                    }
+                    // Count label under the stack fades as the people spread.
+                    if (p < 0.999f) {
+                        val countW = d + stackOffset * (minOf(3, g.people.size) - 1).coerceAtLeast(0).toFloat()
+                        Box(
+                            Modifier
+                                .offset(x = startLeft, y = d + 5.dp)
+                                .width(countW)
+                                .graphicsLayer { alpha = (1f - p).coerceIn(0f, 1f) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            StackCount(g.status, g.people.size)
+                        }
+                    }
+                }
+                // Back button: dark circle with a thin rounded chevron.left,
+                // fading in over the opened row; 48 dp touch target.
+                if (shown != null && p > 0.001f) {
+                    Box(
+                        Modifier
+                            .offset(x = openStart, y = (d - backTouch) / 2)
+                            .size(backTouch)
+                            .graphicsLayer { alpha = p }
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClickLabel = "Back to stacks") {
+                                onToggle(shown.status.key)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(backVisual)
+                                .clip(CircleShape)
+                                .background(LatentColors.Control),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            androidx.compose.foundation.Canvas(Modifier.size(14.dp)) {
+                                val stroke = 1.8.dp.toPx()
+                                drawLine(
+                                    color = LatentColors.Paper.copy(alpha = 0.9f),
+                                    start = Offset(size.width * 0.72f, size.height * 0.1f),
+                                    end = Offset(size.width * 0.28f, size.height * 0.5f),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                                drawLine(
+                                    color = LatentColors.Paper.copy(alpha = 0.9f),
+                                    start = Offset(size.width * 0.28f, size.height * 0.5f),
+                                    end = Offset(size.width * 0.72f, size.height * 0.9f),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -848,33 +903,57 @@ private fun StoryRings(
 }
 
 @Composable
-private fun StoryGroupRing(
+private fun StackCount(status: RingStatus, count: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(13.dp), contentAlignment = Alignment.Center) {
+            when (status) {
+                RingStatus.Live -> Box(
+                    Modifier.size(8.dp).clip(CircleShape).background(LatentColors.Recording),
+                )
+                RingStatus.Nudged -> Icon(
+                    Icons.Rounded.WavingHand,
+                    contentDescription = null,
+                    tint = LatentColors.Accent,
+                    modifier = Modifier.size(13.dp),
+                )
+                RingStatus.Done -> Icon(
+                    Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = LatentColors.Text2,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(4.dp))
+        Text(
+            "$count",
+            style = LatentTypography.sans.copy(fontSize = 13.sp),
+            color = LatentColors.Text2,
+        )
+    }
+}
+
+@Composable
+private fun StackPreview(
     group: StoryGroup,
-    active: Boolean,
     diameter: Dp,
     stackOffset: Dp,
+    left: Dp,
+    alpha: Float,
     onClick: () -> Unit,
 ) {
-    val label = when (group.status) {
-        RingStatus.Live -> "Live"
-        RingStatus.Nudged -> "Nudged"
-        RingStatus.Done -> "Done"
-    }
-    val a11y = if (group.people.size == 1) "$label, 1 friend" else "$label, ${group.people.size} friends"
     val shown = group.people.take(3)
-    val ringColor = Color(0xFF4F4B40)
-    val stackWidth = diameter + stackOffset * (shown.size - 1).coerceAtLeast(0)
+    val stackW = diameter + stackOffset * (shown.size - 1).coerceAtLeast(0).toFloat()
     Column(
         Modifier
+            .offset(x = left)
+            .graphicsLayer { this.alpha = alpha.coerceIn(0f, 1f) }
             .clip(RoundedCornerShape(14.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics(mergeDescendants = true) { contentDescription = a11y }
-            .padding(vertical = 2.dp),
+            .clickable(role = Role.Button, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.width(stackWidth).height(diameter)) {
+        Box(Modifier.width(stackW).height(diameter)) {
             shown.forEachIndexed { i, ring ->
-                val inner = diameter - 8.dp
                 Box(
                     Modifier
                         .offset(x = stackOffset * i)
@@ -882,52 +961,28 @@ private fun StoryGroupRing(
                         .size(diameter)
                         .clip(CircleShape)
                         .background(LatentColors.Ink)
-                        .border(2.dp, ringColor, CircleShape)
+                        .border(2.dp, StoryRingDim, CircleShape)
                         .padding(3.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Avatar(ring.avatarUrl, ring.displayName.ifBlank { ring.handle }, inner)
+                    Avatar(ring.avatarUrl, ring.displayName.ifBlank { ring.handle }, diameter - 8.dp)
                 }
             }
         }
         Spacer(Modifier.height(5.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(13.dp), contentAlignment = Alignment.Center) {
-                when (group.status) {
-                    RingStatus.Live -> Box(
-                        Modifier.size(8.dp).clip(CircleShape).background(LatentColors.Recording),
-                    )
-                    RingStatus.Nudged -> Icon(
-                        Icons.Rounded.WavingHand,
-                        contentDescription = null,
-                        tint = LatentColors.Accent,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    RingStatus.Done -> Icon(
-                        Icons.Rounded.Check,
-                        contentDescription = null,
-                        tint = LatentColors.Text2,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.width(4.dp))
-            Text(
-                "${group.people.size}",
-                style = LatentTypography.sans.copy(fontSize = 13.sp),
-                color = LatentColors.Text2,
-            )
-        }
+        StackCount(group.status, group.people.size)
     }
 }
 
 @Composable
-private fun ExpandedRing(
+private fun PersonColumn(
     status: RingStatus,
     ring: StoryRing,
     diameter: Dp,
-    onOpenFriend: (String) -> Unit,
-    modifier: Modifier = Modifier,
+    alpha: Float,
+    badgeAlpha: Float,
+    labelAlpha: Float,
+    onClick: () -> Unit,
 ) {
     var liveSec by remember(ring.handle, ring.elapsedSec) {
         mutableLongStateOf(ring.elapsedSec ?: 0L)
@@ -940,12 +995,12 @@ private fun ExpandedRing(
             }
         }
     }
-    val ringColor = Color(0xFF4F4B40)
+    val slotW = diameter + 12.dp
     Column(
-        modifier
-            .width(diameter + 12.dp)
+        Modifier
+            .width(slotW)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button) { onOpenFriend(ring.handle) }
+            .clickable(role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = "${ring.displayName.ifBlank { ring.handle }}, @${ring.handle}"
             },
@@ -957,57 +1012,68 @@ private fun ExpandedRing(
                     .size(diameter)
                     .clip(CircleShape)
                     .background(LatentColors.Ink)
-                    .border(2.dp, ringColor, CircleShape)
+                    .border(2.dp, StoryRingDim, CircleShape)
                     .padding(3.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Avatar(ring.avatarUrl, ring.displayName.ifBlank { ring.handle }, diameter - 8.dp)
             }
-            when (status) {
-                RingStatus.Live -> Box(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .offset(x = 1.dp, y = 1.dp)
-                        .size(15.dp)
-                        .clip(CircleShape)
-                        .background(LatentColors.Recording)
-                        .border(2.dp, LatentColors.Ink, CircleShape),
-                )
-                RingStatus.Nudged -> Box(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .offset(x = 2.dp, y = 2.dp)
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(LatentColors.Ink),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Rounded.WavingHand,
-                        contentDescription = null,
-                        tint = LatentColors.Accent,
-                        modifier = Modifier.size(13.dp),
+            if (badgeAlpha > 0.001f) {
+                when (status) {
+                    RingStatus.Live -> Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 1.dp, y = 1.dp)
+                            .size(15.dp)
+                            .clip(CircleShape)
+                            .background(LatentColors.Recording)
+                            .border(2.dp, LatentColors.Ink, CircleShape)
+                            .graphicsLayer { this.alpha = badgeAlpha },
                     )
+                    RingStatus.Nudged -> Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 2.dp, y = 2.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(LatentColors.Ink)
+                            .graphicsLayer { this.alpha = badgeAlpha },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.WavingHand,
+                            contentDescription = null,
+                            tint = LatentColors.Accent,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                    RingStatus.Done -> Unit
                 }
-                RingStatus.Done -> Unit
             }
         }
-        Spacer(Modifier.height(5.dp))
-        Text(
-            ring.displayName.ifBlank { ring.handle },
-            style = LatentTypography.sans.copy(fontSize = 13.sp),
-            color = LatentColors.Paper,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (status == RingStatus.Live && ring.elapsedSec != null) {
-            Spacer(Modifier.height(2.dp))
-            Text(
-                formatClock(liveSec),
-                style = LatentTypography.mono.copy(fontSize = 12.sp),
-                color = LatentColors.Recording,
-                maxLines = 1,
-            )
+        if (labelAlpha > 0.001f) {
+            Column(
+                Modifier.graphicsLayer { this.alpha = labelAlpha },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    ring.displayName.ifBlank { ring.handle },
+                    style = LatentTypography.sans.copy(fontSize = 13.sp),
+                    color = LatentColors.Paper,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (status == RingStatus.Live && ring.elapsedSec != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        formatClock(liveSec),
+                        style = LatentTypography.mono.copy(fontSize = 12.sp),
+                        color = LatentColors.Recording,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }

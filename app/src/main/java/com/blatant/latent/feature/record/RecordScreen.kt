@@ -11,11 +11,14 @@ import android.provider.Settings
 import android.view.OrientationEventListener
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -169,6 +172,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     // The sliders button opens the display pane, not the focus sheet.
     var showDisplayPane by rememberSaveable { mutableStateOf(false) }
     var showCancelSheet by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showDisplayPane) { showDisplayPane = false }
     var reviewOpen by rememberSaveable { mutableStateOf(false) }
     var locked by rememberSaveable { mutableStateOf(false) }
 
@@ -187,9 +191,11 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val windowOwner = LocalLifecycleOwner.current
     DisposableEffect(hostActivity) {
         if (hostActivity == null) return@DisposableEffect onDispose { }
-        hostActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        val previous = hostActivity.requestedOrientation
         onDispose {
-            hostActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            // Restore whatever the app used before Record (Home must be right
+            // way up again even with system auto-rotate off).
+            hostActivity.requestedOrientation = previous
         }
     }
 
@@ -220,7 +226,19 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     // 0/90/180/270 clockwise from natural. Drives the in-place glyph rotation and
     // the camera's target rotation without touching the running session.
     var deviceOrientation by remember { mutableIntStateOf(0) }
-    val uprightRotation = rememberUprightRotation(deviceOrientation)
+    // Upside down (180) is handled by turning the whole activity to reverse
+    // portrait, so glyphs are not counter-rotated in that pose.
+    val glyphOrientation = if (deviceOrientation == 180) 0 else deviceOrientation
+    val uprightRotation = rememberUprightRotation(glyphOrientation)
+    DisposableEffect(hostActivity, deviceOrientation) {
+        if (hostActivity == null) return@DisposableEffect onDispose { }
+        hostActivity.requestedOrientation = if (deviceOrientation == 180) {
+            ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        onDispose { }
+    }
     DisposableEffect(context) {
         val listener = object : OrientationEventListener(context) {
             override fun onOrientationChanged(orientation: Int) {
@@ -411,16 +429,20 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         while (System.currentTimeMillis() - lastTouch.get() < dimDelaySec * 1_000L) {
             delay(200)
         }
-        for (i in DIM_COUNTDOWN_SEC downTo 1) {
-            dimCountdown = i
-            delay(1_000)
-            // a touch during the countdown cancels the dim entirely
-            if (System.currentTimeMillis() - lastTouch.get() < 400) {
-                dimCountdown = null
-                return@LaunchedEffect
+        // The "Dimming in N seconds" notice is a one-time-ever hint per install;
+        // after it has been shown the dims happen silently with no countdown.
+        if (Prefs.claimDimNotice()) {
+            for (i in DIM_COUNTDOWN_SEC downTo 1) {
+                dimCountdown = i
+                delay(1_000)
+                // a touch during the countdown cancels the dim entirely
+                if (System.currentTimeMillis() - lastTouch.get() < 400) {
+                    dimCountdown = null
+                    return@LaunchedEffect
+                }
             }
+            dimCountdown = null
         }
-        dimCountdown = null
         dimmed = true
     }
 
@@ -537,28 +559,37 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .zIndex(1f)
+                    .zIndex(9f)
                     .background(Color.Black.copy(alpha = (1f - dimNonClockAlpha).coerceIn(0f, 1f)))
             )
         }
 
-        // The top-right icon group keeps its device-fixed position in every
-        // orientation; each glyph turns upright on the physical screen.
-        val topIcons: @Composable () -> Unit = {
+        // Top icon group. Portrait: vertical column at top-right. Sideways:
+        // laid out as a Row along the device's top edge with each glyph turned
+        // in place (no rotating the container, so nothing pivots off screen).
+        // Upside down is reverse portrait, so it uses the portrait layout.
+        val tuneIcon: @Composable () -> Unit = {
             OverlayIcon(
                 Icons.Rounded.Tune,
-                contentDescription = "Display settings",
-                onClick = { showDisplayPane = true },
+                contentDescription = if (showDisplayPane) "Hide display settings" else "Display settings",
+                onClick = { showDisplayPane = !showDisplayPane },
                 enabled = !locked,
                 size = 22,
+                tint = if (showDisplayPane) LatentColors.Accent else LatentColors.Paper,
+                uprightRotation = uprightRotation,
             )
+        }
+        val lockIcon: @Composable () -> Unit = {
             OverlayIcon(
                 Icons.Rounded.Lock,
                 contentDescription = if (locked) "Unlock controls" else "Lock controls",
                 onClick = { locked = !locked },
                 size = 22,
                 tint = if (locked) LatentColors.Accent else LatentColors.Paper,
+                uprightRotation = uprightRotation,
             )
+        }
+        val pencilIcon: @Composable () -> Unit = {
             OverlayIcon(
                 Icons.Rounded.Edit,
                 contentDescription = "Edit session",
@@ -571,7 +602,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 },
                 enabled = !locked,
                 size = 22,
+                uprightRotation = uprightRotation,
             )
+        }
+        val dotIcon: @Composable () -> Unit = {
             RecordStatusDot(
                 pillVisible = showLockedIn,
                 modifier = Modifier.onGloballyPositioned {
@@ -580,34 +614,43 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 },
                 onClick = { showLockedIn = !showLockedIn },
                 clickLabel = if (showLockedIn) "Hide friends locked in" else "Show friends locked in",
+                uprightRotation = uprightRotation,
             )
         }
-        // The whole group moves to whatever device corner is the user's visual
-        // top-right, and turns as one upright vertical column in the same order
-        // as portrait. The corner mapping follows the sensor angle: device
-        // rotated clockwise 90 (left edge up) puts it at the device's top-left,
-        // running along the top edge like the native landscape reference.
-        val topAlign = when (deviceOrientation) {
-            90 -> Alignment.TopStart
-            180 -> Alignment.BottomStart
-            270 -> Alignment.BottomEnd
-            else -> Alignment.TopEnd
-        }
-        val topPad = when (deviceOrientation) {
-            90 -> PaddingValues(start = 6.dp, top = 8.dp)
-            180 -> PaddingValues(start = 8.dp, bottom = 6.dp)
-            270 -> PaddingValues(end = 6.dp, bottom = 8.dp)
-            else -> PaddingValues(top = 6.dp, end = 8.dp)
-        }
-        Column(
-            Modifier
-                .align(topAlign)
-                .padding(topPad)
-                .zIndex(5f)
-                .graphicsLayer { rotationZ = uprightRotation.value },
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            topIcons()
+        // While the display pane is open only the single highlighted sliders
+        // toggle stays in the top group (it closes the pane when tapped).
+        val topIconsList: List<@Composable () -> Unit> =
+            if (showDisplayPane) listOf(tuneIcon)
+            else listOf(tuneIcon, lockIcon, pencilIcon, dotIcon)
+        when (deviceOrientation) {
+            90 -> Row(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 6.dp, top = 8.dp)
+                    .zIndex(5f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                topIconsList.forEach { it() }
+            }
+            270 -> Row(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 6.dp, bottom = 8.dp)
+                    .zIndex(5f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Mirror: visual vertical order stays sliders, lock, pencil, dot.
+                topIconsList.asReversed().forEach { it() }
+            }
+            else -> Column(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 8.dp)
+                    .zIndex(5f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                topIconsList.forEach { it() }
+            }
         }
 
         // Clock and pill are one group: the column turns as a unit so as the
@@ -635,6 +678,28 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     .graphicsLayer { alpha = if (dimmed) 0f else 1f },
                 style = clockStyle,
             )
+            // One-time dimming notice sits between the clock and the pill inside
+            // the same rotated group; expanding pushes the pill down smoothly and
+            // collapsing brings it back up.
+            AnimatedVisibility(
+                visible = dimCountdown != null,
+                enter = fadeIn(tween(180)) + expandVertically(
+                    animationSpec = tween(280, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top,
+                ),
+                exit = fadeOut(tween(160)) + shrinkVertically(
+                    animationSpec = tween(240, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top,
+                ),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Spacer(Modifier.height(14.dp))
+                    DimToast(
+                        secondsLeft = dimCountdown ?: 1,
+                        icon = Icons.Rounded.Bedtime,
+                    )
+                }
+            }
             // The switch folds the pill away into the red dot instead of blinking
             // it out, and unfolds it back out of the dot on the way in.
             val pillScale by animateFloatAsState(
@@ -793,15 +858,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 .padding(bottom = bottomInset + 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            AnimatedVisibility(visible = dimCountdown != null, enter = fadeIn(), exit = fadeOut()) {
-                DimToast(
-                    secondsLeft = dimCountdown ?: 1,
-                    icon = Icons.Rounded.Bedtime,
-                    modifier = Modifier
-                        .padding(bottom = 14.dp)
-                        .uprightCounterRotation(uprightRotation),
-                )
-            }
             AnimatedVisibility(
                 visible = running && !showCamera,
                 enter = fadeIn(),
@@ -990,7 +1046,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 Box(
                     Modifier
                         .align(Alignment.TopStart)
-                        .zIndex(2f)
+                        .zIndex(10f)
                         .offset {
                             IntOffset(
                                 pos.x.roundToInt(),
@@ -1013,6 +1069,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // The display pane replaces the preview while it is open. Last child, so it
         // covers the clock and the controls and takes their taps.
         if (showDisplayPane) {
+          Box(Modifier.fillMaxSize().zIndex(4f)) {
             RecordDisplayPane(
                 dimVideo = dimVideoBrightness,
                 dimClock = dimClockBrightness,
@@ -1024,6 +1081,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 onAlarmMode = { m -> scope.launch { Prefs.setAlarmMode(m) } },
                 onClose = { showDisplayPane = false },
             )
+          }
         }
     }
 

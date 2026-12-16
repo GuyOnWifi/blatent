@@ -150,6 +150,8 @@ internal fun ProfileStatsCard(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
+    tagStyles: com.blatant.latent.data.TagStyles = com.blatant.latent.data.TagStyles.Empty,
+    tagSplitsByDay: Map<Int, List<Pair<String, Long>>> = emptyMap(),
 ) {
     val prevLabel = when (period) {
         StatsPeriod.Week -> "Previous week"
@@ -280,6 +282,8 @@ internal fun ProfileStatsCard(
                         firstLogDay = firstLogDay,
                         dayDetails = dayDetails,
                         modifier = Modifier.fillMaxWidth(),
+                        tagStyles = tagStyles,
+                        tagSplitsByDay = tagSplitsByDay,
                     )
                 }
             }
@@ -474,6 +478,7 @@ internal fun TagDonutCard(
         )
         Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.size(184.dp), contentAlignment = Alignment.Center) {
+                val tagStyles = LocalTagStyles.current
                 Canvas(Modifier.fillMaxSize()) {
                     val strokePx = 26.dp.toPx()
                     val side = minOf(size.width, size.height) - strokePx
@@ -484,7 +489,7 @@ internal fun TagDonutCard(
                     slices.forEach { slice ->
                         val fraction = slice.seconds.toFloat() / totalSec.toFloat()
                         val sweep = fraction * 360f
-                        val color = LatentTagPalette.colorFor(slice.tag, LocalTagStyles.current)
+                        val color = LatentTagPalette.colorFor(slice.tag, tagStyles)
                         drawArc(
                             color = color,
                             startAngle = start + gapDeg / 2f,

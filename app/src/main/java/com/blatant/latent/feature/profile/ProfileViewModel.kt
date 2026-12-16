@@ -33,7 +33,6 @@ data class ProfileUi(
     val friendsCount: Int? = null,
     val allTimeSec: Long = 0,
     val longestSec: Long = 0,
-    val streakWeeks: Int = 0,
     val streakWeek: StreakWeek? = null,
     val sessions: List<Session> = emptyList(),
     val loading: Boolean = true,
@@ -189,11 +188,10 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         friendsCount = p.friendsCount,
         allTimeSec = p.allTimeSec ?: stats.totalOf(sessions),
         longestSec = p.longestSec ?: stats.longestSession(sessions),
-        streakWeeks = stats.streakWeeks(sessions),
         streakWeek = StreakWeek.of(sessions),
         sessions = sessions,
         loading = loading,
-        streakWeeks = streakWeeks,
+        streakWeeks = streakWeeks ?: stats.streakWeeks(sessions),
         // Tag relationships arrive on the session when the backend provides them;
         // without a readable tagging endpoint this filters what we can see honestly.
         taggedSessions = sessions.filter { s ->

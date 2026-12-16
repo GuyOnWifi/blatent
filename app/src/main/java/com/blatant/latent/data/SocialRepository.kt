@@ -424,7 +424,9 @@ class SocialRepository(private val db: AppDatabase) {
                         )
                     }
                 }
-                out.copy(taggedPeople = people[item.session.id].orEmpty())
+                val tagged = people[item.session.id].orEmpty()
+                if (tagged.isNotEmpty()) out = out.copy(session = out.session.copy(taggedPeople = tagged))
+                out
             }
         }
     }

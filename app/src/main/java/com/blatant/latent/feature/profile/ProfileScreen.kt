@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.stickyHeader
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -190,6 +189,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
         stats.streakWeeks(ui.sessions, weekStartDay = streakWeekStart)
     }
     val streak = if (ui.isMe) localStreak else ui.streakWeeks ?: localStreak
+    val taggedSessions = ui.taggedSessions
 
     val today = LocalDate.now()
     val anchorDay = LocalDate.ofEpochDay(anchorEpochDay)
@@ -221,6 +221,15 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                 )
             }
         }
+    }
+    val tagSplitsByDay = remember(monthSessions) {
+        monthSessions.filter { it.durationSec > 0 }
+            .groupBy { it.localDay().dayOfMonth }
+            .mapValues { (_, list) ->
+                list.groupBy { it.tag?.takeIf { t -> t.isNotBlank() } ?: "Untagged" }
+                    .map { (tag, l) -> tag to l.sumOf { it.durationSec } }
+                    .sortedByDescending { it.second }
+            }
     }
 
     // Header numbers and donut slices for whichever period the pill is showing.
@@ -398,7 +407,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             }
         }
         if (showPage) {
-            stickyHeader("toggle") {
+            item("toggle") {
                 Box(Modifier.fillMaxWidth().background(LatentColors.Ink)) {
                     ViewToggle(view) { view = it }
                 }
@@ -445,6 +454,8 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                                 month = selectedMonth.takeIf { period == StatsPeriod.Month },
                                 heatByDay = heat,
                                 dayDetails = dayDetails,
+                                tagStyles = ui.tagStyles,
+                                tagSplitsByDay = tagSplitsByDay,
                                 firstLogDay = firstLogDay,
                                 allSessions = validSessions,
                                 canGoNext = canGoNext,
@@ -565,7 +576,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     if (streakSheet) {
         val week = ui.streakWeek ?: StreakWeek.of(ui.sessions)
         StreakSheet(
-            streakWeeks = ui.streakWeeks,
+            streakWeeks = streak,
             week = week,
             onDismiss = { streakSheet = false },
         )

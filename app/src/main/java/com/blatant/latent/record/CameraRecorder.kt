@@ -606,7 +606,7 @@ object CameraRecorder {
 
         val faceDetectMode = if (front) runCatching {
             val maxFaces = ch.get(CameraCharacteristics.STATISTICS_INFO_MAX_FACE_COUNT) ?: 0
-            val modes = ch.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES)
+            val modes = ch.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES) ?: intArrayOf()
             when {
                 maxFaces <= 0 -> null
                 modes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE) ->
@@ -622,21 +622,38 @@ object CameraRecorder {
             lastMeteringUpdateAtMs = 0L
         }
         val generation = cameraGeneration
-        val faceCallback = if (front && activeArray != null && faceDetectMode != null) {
-            FaceMeteringCallback(target, generation, activeArray)
+        val faceCallback: CameraCaptureSession.CaptureCallback? = if (front && activeArray != null && faceDetectMode != null) {
+            val active = activeArray
+            object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(
+                    session: CameraCaptureSession,
+                    request: CaptureRequest,
+                    result: TotalCaptureResult,
+                ) {
+                    if (generation != cameraGeneration || camera !== target) return
+                    val faces = runCatching { result.get(CaptureResult.STATISTICS_FACES) }.getOrNull()
+                    val face = faces
+                        ?.mapNotNull { f -> runCatching { f.bounds }.getOrNull() }
+                        ?.filter { it.width() > 0 && it.height() > 0 }
+                        ?.maxByOrNull { it.width().toLong() * it.height().toLong() }
+                    val region = if (face != null) faceMeteringRect(face, active) else centralMeteringRect(active)
+                    region ?: return
+                    maybeApplyFaceMetering(target, generation, region, active)
+                }
+            }
         } else {
             null
         }
 
         val fpsRange = runCatching {
-            val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
             ranges.firstOrNull { it.lower == 15 && it.upper == 30 }
                 ?: ranges.filter { it.upper <= 30 && it.lower <= 15 }
                     .maxByOrNull { it.upper * 100 + it.lower }
         }.getOrNull()
 
         val afMode = if (front) runCatching {
-            val modes = ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+            val modes = ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
             when {
                 modes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) ->
                     CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
@@ -731,7 +748,7 @@ object CameraRecorder {
         ch: CameraCharacteristics,
         key: CameraCharacteristics.Key<IntArray>,
         mode: Int,
-    ): Boolean = runCatching { ch.get(key).contains(mode) }.getOrDefault(false)
+    ): Boolean = runCatching { ch.get(key)?.contains(mode) == true }.getOrDefault(false)
 
     /** Metering rectangle covering the central 90% of the active sensor array. */
     private fun centralMeteringRect(active: Rect): MeteringRectangle? {
@@ -800,32 +817,6 @@ object CameraRecorder {
                 runCatching { future.get() }.onFailure { Log.w(TAG, "face metering update failed", it) }
             }, ContextCompat.getMainExecutor(appContext))
         }.onFailure { Log.w(TAG, "face metering update failed", it) }
-    }
-
-    /**
-     * Picks the largest face from the camera's face-detection statistics and
-     * moves AE/AF metering onto it; with no face, returns to central metering.
-     */
-    private inner class FaceMeteringCallback(
-        private val target: Camera,
-        private val generation: Int,
-        private val active: Rect,
-    ) : CameraCaptureSession.CaptureCallback() {
-        override fun onCaptureCompleted(
-            session: CameraCaptureSession,
-            request: CaptureRequest,
-            result: TotalCaptureResult,
-        ) {
-            if (generation != cameraGeneration || camera !== target) return
-            val faces = runCatching { result.get(CaptureResult.STATISTICS_FACES) }.getOrNull()
-            val face = faces
-                ?.mapNotNull { f -> runCatching { f.bounds }.getOrNull() }
-                ?.filter { it.width() > 0 && it.height() > 0 }
-                ?.maxByOrNull { it.width().toLong() * it.height().toLong() }
-            val region = if (face != null) faceMeteringRect(face, active) else centralMeteringRect(active)
-            region ?: return
-            maybeApplyFaceMetering(target, generation, region, active)
-        }
     }
 
     /** Runs on [executor]. Keeps one frame every [intervalMs] and drops the rest. */

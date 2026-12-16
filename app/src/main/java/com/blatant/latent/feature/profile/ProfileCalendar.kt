@@ -155,6 +155,8 @@ fun ProfileCalendar(
             legend = legend,
             firstLogDay = firstLogDay,
             dayDetails = dayDetails,
+            tagStyles = tagStyles,
+            tagSplitsByDay = tagSplitsByDay,
         )
     }
 }
@@ -172,6 +174,8 @@ internal fun MonthCalendarBody(
     firstLogDay: LocalDate?,
     dayDetails: Map<Int, CalendarDayDetail>?,
     modifier: Modifier = Modifier,
+    tagStyles: TagStyles = TagStyles.Empty,
+    tagSplitsByDay: Map<Int, List<Pair<String, Long>>> = emptyMap(),
 ) {
     val today = remember(month) { LocalDate.now() }
     val maxLevel = legend.maxOf { it.level }

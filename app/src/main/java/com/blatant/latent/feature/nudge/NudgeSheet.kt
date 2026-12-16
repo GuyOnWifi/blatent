@@ -303,7 +303,8 @@ fun NudgeSheetHost() {
     }
 
     val active = state.target
-    if (requested != null && active != null && active.handle == requested.handle && state.confirmation == null) {
+    val req = requested
+    if (req != null && active != null && active.handle == req.handle && state.confirmation == null) {
         ModalBottomSheet(
             onDismissRequest = { NudgeSheetPrompt.hide() },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

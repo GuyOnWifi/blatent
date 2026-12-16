@@ -141,6 +141,7 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
     var editing by remember { mutableStateOf(false) }
     var nudgeOpen by remember { mutableStateOf(false) }
     var inPost by remember { mutableStateOf<Session?>(null) }
+    var streakSheet by remember { mutableStateOf(false) }
 
     val stats = vm.stats
     val tags = remember(ui.sessions) { stats.tagsByWeight(ui.sessions) }
@@ -200,7 +201,9 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             if (showPage) {
                 Identity(ui, streak, mutualFriends, onFriends = {
                     if (ui.isMe) nav.navigate(Routes.FRIENDS) else nav.navigate(Routes.friendsOf(ui.handle))
-                })
+                }, onStreak = if (ui.isMe) {
+                    { streakSheet = true }
+                } else null)
             }
         }
         if (!ui.isMe && showPage) {
@@ -460,6 +463,14 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
             },
         )
     }
+    if (streakSheet) {
+        val week = ui.streakWeek ?: StreakWeek.of(ui.sessions)
+        StreakSheet(
+            streakWeeks = ui.streakWeeks,
+            week = week,
+            onDismiss = { streakSheet = false },
+        )
+    }
 }
 
 /** Three square tiles per row, matching the native profile wall. */
@@ -589,7 +600,7 @@ private fun MenuRow(label: String, destructive: Boolean = false, onClick: () -> 
 }
 
 @Composable
-private fun Identity(ui: ProfileUi, streakWeeks: Int, mutual: List<Person>, onFriends: () -> Unit) {
+private fun Identity(ui: ProfileUi, streakWeeks: Int, mutual: List<Person>, onFriends: () -> Unit, onStreak: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().padding(horizontal = PagePad)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Avatar(ui.avatarUrl)
@@ -605,22 +616,28 @@ private fun Identity(ui: ProfileUi, streakWeeks: Int, mutual: List<Person>, onFr
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     Spacer(Modifier.width(8.dp))
-                    // Weekly streak rides next to the name, flame + count, like the iPhone header.
-                    val streakLabel = if (streakWeeks == 1) "1-week streak" else "$streakWeeks-week streak"
-                    Row(
-                        Modifier.semantics(mergeDescendants = true) { contentDescription = streakLabel },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.Rounded.LocalFireDepartment, null, Modifier.size(13.dp),
-                            tint = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            streakWeeks.toString(),
-                            style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
-                            color = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
-                        )
+                    // Your own streak is a tappable pill (week streak | days out of 3 ›)
+                    // that opens the streak-week sheet; friends keep the quiet flame + count.
+                    val week = ui.streakWeek
+                    if (onStreak != null && week != null) {
+                        StreakPill(streakWeeks, week, onStreak)
+                    } else {
+                        val streakLabel = if (streakWeeks == 1) "1-week streak" else "$streakWeeks-week streak"
+                        Row(
+                            Modifier.semantics(mergeDescendants = true) { contentDescription = streakLabel },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Rounded.LocalFireDepartment, null, Modifier.size(13.dp),
+                                tint = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                streakWeeks.toString(),
+                                style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
+                                color = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(6.dp))

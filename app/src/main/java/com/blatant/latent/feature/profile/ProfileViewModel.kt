@@ -31,6 +31,8 @@ data class ProfileUi(
     val friendsCount: Int? = null,
     val allTimeSec: Long = 0,
     val longestSec: Long = 0,
+    val streakWeeks: Int = 0,
+    val streakWeek: StreakWeek? = null,
     val sessions: List<Session> = emptyList(),
     val loading: Boolean = true,
     /** False when we have no profile row at all (not found, or never reached the server). */
@@ -103,6 +105,8 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             friendsCount = me?.friendsCount,
             allTimeSec = stats.allTimeOf(sessions, rules),
             longestSec = stats.longestSession(sessions),
+            streakWeeks = stats.streakWeeks(sessions),
+            streakWeek = StreakWeek.of(sessions),
             sessions = sessions,
             loading = false,
             // only offer the claim while there is an account to claim them into
@@ -166,6 +170,8 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         friendsCount = p.friendsCount,
         allTimeSec = p.allTimeSec ?: stats.totalOf(sessions),
         longestSec = p.longestSec ?: stats.longestSession(sessions),
+        streakWeeks = stats.streakWeeks(sessions),
+        streakWeek = StreakWeek.of(sessions),
         sessions = sessions,
         loading = loading,
         streakWeeks = streakWeeks,

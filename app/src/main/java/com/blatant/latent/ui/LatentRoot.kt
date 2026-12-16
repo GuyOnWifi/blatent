@@ -75,6 +75,21 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -287,131 +302,125 @@ private fun LatentRootContent(nav: NavHostController, start: String?, splashUp: 
         val underBar = route == Routes.RECORD
         val barInset = inner.calculateBottomPadding()
         val layoutDirection = LocalLayoutDirection.current
-        val contentPad = PaddingValues(
-            start = if (underBar) 0.dp else inner.calculateLeftPadding(layoutDirection),
-            // Record's camera fills the whole screen edge to edge, including the
-            // top status/cutout area; Record pads its own controls if needed.
-            top = if (underBar) 0.dp else inner.calculateTopPadding(),
-            end = if (underBar) 0.dp else inner.calculateRightPadding(layoutDirection),
+        // Home and Profile sit below the status bar/cutout; Record's camera fills
+        // the whole screen edge to edge and pads its own controls if needed.
+        val tabPad = PaddingValues(
+            start = inner.calculateLeftPadding(layoutDirection),
+            top = inner.calculateTopPadding(),
+            end = inner.calculateRightPadding(layoutDirection),
         )
-        // consumeWindowInsets: the top inset is already applied here, so screens that
-        // also call statusBarsPadding() (Home, Messages, Activity...) resolve it to zero
-        // instead of stacking a second status-bar band above their header.
-        Box(Modifier.fillMaxSize().padding(contentPad).consumeWindowInsets(contentPad)) {
-            // First launch opens on the welcome flow, everyone else on Record; wait for
-            // the saved answer so the graph is built once with the right start (the
-            // splash covers the wait). Read once: the flow flips to "seen" the moment
-            // Welcome appears, and a changed startDestination would rebuild the graph.
-            val startRoute = start ?: return@Box
-            // Navigation's stock transitions are a 700ms fade with a slight scale,
-            // which reads as a zoom-out on every tap — and it is most of the ~0.9s
-            // a tab switch used to cost. Pushed pages slide the way iOS pushes
-            // (in from the right, back out to the right); the three tabs cross-fade
-            // quickly, because a bottom-bar tap is a replacement, not a push.
-            val quick = tween<Float>(durationMillis = 220)
-            val slide = tween<IntOffset>(durationMillis = 280, easing = FastOutSlowInEasing)
-            val tabOrder = listOf(Routes.HOME, Routes.RECORD, Routes.PROFILE)
-            NavHost(
-                nav,
-                startDestination = startRoute,
-                enterTransition = {
-                    val from = initialState.destination.route
-                    val to = targetState.destination.route
-                    val forward = tabOrder.indexOf(to) > tabOrder.indexOf(from)
-                    when {
-                        to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES ->
-                            slideIntoContainer(
-                                if (forward) SlideDirection.Start else SlideDirection.End,
-                                slide,
-                            )
-                        to in Routes.TAB_ROUTES -> fadeIn(quick)
-                        else -> slideIntoContainer(SlideDirection.Start, slide)
+        val contentPad = if (underBar) PaddingValues(0.dp) else tabPad
+        // First launch opens on the welcome flow, everyone else on Record; wait for
+        // the saved answer so the graph is built once with the right start (the
+        // splash covers the wait). Read once: the flow flips to "seen" the moment
+        // Welcome appears, and a changed startDestination would rebuild the graph.
+        val startRoute = start ?: return@Scaffold
+        Box(Modifier.fillMaxSize()) {
+            // The three tabs live in one swipeable pager underneath the NavHost
+            // (#194). Their NavHost destinations stay (deep links, back stack, the
+            // pill all still key off the route) but draw nothing, so the pager
+            // shows through and takes the horizontal drags.
+            TabPagerLayer(
+                nav = nav,
+                tabPad = tabPad,
+                barInset = barInset,
+                // No swiping off Record mid-session: the pill is hidden then too.
+                swipeEnabled = !(route == Routes.RECORD && activeSession != null),
+            )
+            // consumeWindowInsets: the top inset is already applied here, so screens that
+            // also call statusBarsPadding() (Home, Messages, Activity...) resolve it to zero
+            // instead of stacking a second status-bar band above their header.
+            Box(Modifier.fillMaxSize().padding(contentPad).consumeWindowInsets(contentPad)) {
+                // Navigation's stock transitions are a 700ms fade with a slight scale,
+                // which reads as a zoom-out on every tap — and it is most of the ~0.9s
+                // a tab switch used to cost. Pushed pages slide the way iOS pushes
+                // (in from the right, back out to the right). Tab to tab is the pager's
+                // job, so the (empty) tab destinations swap with no transition.
+                val quick = tween<Float>(durationMillis = 220)
+                val slide = TabSlideSpec
+                NavHost(
+                    nav,
+                    startDestination = startRoute,
+                    enterTransition = {
+                        val from = initialState.destination.route
+                        val to = targetState.destination.route
+                        when {
+                            to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES -> EnterTransition.None
+                            to in Routes.TAB_ROUTES -> fadeIn(quick)
+                            else -> slideIntoContainer(SlideDirection.Start, slide)
+                        }
+                    },
+                    exitTransition = {
+                        val from = initialState.destination.route
+                        val to = targetState.destination.route
+                        when {
+                            to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES -> ExitTransition.None
+                            to in Routes.TAB_ROUTES -> fadeOut(quick)
+                            else -> slideOutOfContainer(SlideDirection.Start, slide)
+                        }
+                    },
+                    popEnterTransition = {
+                        val from = initialState.destination.route
+                        val to = targetState.destination.route
+                        when {
+                            to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES -> EnterTransition.None
+                            from in Routes.TAB_ROUTES -> fadeIn(quick)
+                            else -> slideIntoContainer(SlideDirection.End, slide)
+                        }
+                    },
+                    popExitTransition = {
+                        val from = initialState.destination.route
+                        val to = targetState.destination.route
+                        when {
+                            to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES -> ExitTransition.None
+                            to in Routes.TAB_ROUTES -> fadeOut(quick)
+                            else -> slideOutOfContainer(SlideDirection.End, slide)
+                        }
+                    },
+                ) {
+                    // Tab destinations: drawn by TabPagerLayer underneath.
+                    composable(Routes.HOME) { }
+                    // latent://record is the reminder notification's target: it must open
+                    // the camera, not the home screen.
+                    composable(
+                        Routes.RECORD,
+                        deepLinks = listOf(navDeepLink { uriPattern = "latent://record" }),
+                    ) { }
+                    composable(Routes.PROFILE) { }
+                    composable(Routes.FRIEND) { entry ->
+                        ProfileScreen(nav, handle = entry.arguments?.getString("handle"))
                     }
-                },
-                exitTransition = {
-                    val from = initialState.destination.route
-                    val to = targetState.destination.route
-                    val forward = tabOrder.indexOf(to) > tabOrder.indexOf(from)
-                    when {
-                        to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES ->
-                            slideOutOfContainer(
-                                if (forward) SlideDirection.Start else SlideDirection.End,
-                                slide,
-                            )
-                        to in Routes.TAB_ROUTES -> fadeOut(quick)
-                        else -> slideOutOfContainer(SlideDirection.Start, slide)
+                    composable(Routes.SESSION) { entry ->
+                        SessionDetailScreen(nav, entry.arguments?.getString("sessionId") ?: "")
                     }
-                },
-                popEnterTransition = {
-                    val from = initialState.destination.route
-                    val to = targetState.destination.route
-                    val forward = tabOrder.indexOf(to) > tabOrder.indexOf(from)
-                    when {
-                        to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES ->
-                            slideIntoContainer(
-                                if (forward) SlideDirection.Start else SlideDirection.End,
-                                slide,
-                            )
-                        from in Routes.TAB_ROUTES -> fadeIn(quick)
-                        else -> slideIntoContainer(SlideDirection.End, slide)
+                    composable(Routes.EDIT) { entry ->
+                        EditScreen(nav, entry.arguments?.getString("sessionId") ?: "")
                     }
-                },
-                popExitTransition = {
-                    val from = initialState.destination.route
-                    val to = targetState.destination.route
-                    val forward = tabOrder.indexOf(to) > tabOrder.indexOf(from)
-                    when {
-                        to in Routes.TAB_ROUTES && from in Routes.TAB_ROUTES ->
-                            slideOutOfContainer(
-                                if (forward) SlideDirection.Start else SlideDirection.End,
-                                slide,
-                            )
-                        to in Routes.TAB_ROUTES -> fadeOut(quick)
-                        else -> slideOutOfContainer(SlideDirection.End, slide)
+                    composable(Routes.FRIENDS) { FriendsScreen(nav) }
+                    composable(Routes.FRIEND_REQUESTS) { com.blatant.latent.feature.friends.FriendRequestsScreen(nav) }
+                    composable(Routes.SEARCH) { SearchPeopleScreen(nav) }
+                    composable(Routes.MESSAGES) { MessagesScreen(nav) }
+                    composable(Routes.CHAT) { entry ->
+                        ChatScreen(entry.arguments?.getString("conversationId").orEmpty(), nav)
                     }
-                },
-            ) {
-                composable(Routes.HOME) { HomeScreen(nav) }
-                // latent://record is the reminder notification's target: it must open
-                // the camera, not the home screen.
-                composable(
-                    Routes.RECORD,
-                    deepLinks = listOf(navDeepLink { uriPattern = "latent://record" }),
-                ) { RecordScreen(nav, bottomInset = barInset) }
-                composable(Routes.PROFILE) { ProfileScreen(nav, handle = null) }
-                composable(Routes.FRIEND) { entry ->
-                    ProfileScreen(nav, handle = entry.arguments?.getString("handle"))
-                }
-                composable(Routes.SESSION) { entry ->
-                    SessionDetailScreen(nav, entry.arguments?.getString("sessionId") ?: "")
-                }
-                composable(Routes.EDIT) { entry ->
-                    EditScreen(nav, entry.arguments?.getString("sessionId") ?: "")
-                }
-                composable(Routes.FRIENDS) { FriendsScreen(nav) }
-                composable(Routes.FRIEND_REQUESTS) { com.blatant.latent.feature.friends.FriendRequestsScreen(nav) }
-                composable(Routes.SEARCH) { SearchPeopleScreen(nav) }
-                composable(Routes.MESSAGES) { MessagesScreen(nav) }
-                composable(Routes.CHAT) { entry ->
-                    ChatScreen(entry.arguments?.getString("conversationId").orEmpty(), nav)
-                }
-                composable(Routes.ACTIVITY) { ActivityScreen(nav) }
-                composable(Routes.FRIENDS_OF) { entry ->
-                    FriendsOfScreen(entry.arguments?.getString("handle").orEmpty(), nav)
-                }
-                composable(
-                    Routes.SETTINGS_PATTERN,
-                    arguments = listOf(
-                        androidx.navigation.navArgument("pane") {
-                            type = androidx.navigation.NavType.StringType
-                            nullable = true
-                            defaultValue = null
-                        },
-                    ),
-                ) { entry -> SettingsScreen(nav, startPane = entry.arguments?.getString("pane")) }
-                // latent://welcome reopens the flow (handy for QA without signing out).
-                composable(Routes.WELCOME, deepLinks = listOf(navDeepLink { uriPattern = "latent://welcome" })) {
-                    OnboardingScreen(nav)
+                    composable(Routes.ACTIVITY) { ActivityScreen(nav) }
+                    composable(Routes.FRIENDS_OF) { entry ->
+                        FriendsOfScreen(entry.arguments?.getString("handle").orEmpty(), nav)
+                    }
+                    composable(
+                        Routes.SETTINGS_PATTERN,
+                        arguments = listOf(
+                            androidx.navigation.navArgument("pane") {
+                                type = androidx.navigation.NavType.StringType
+                                nullable = true
+                                defaultValue = null
+                            },
+                        ),
+                    ) { entry -> SettingsScreen(nav, startPane = entry.arguments?.getString("pane")) }
+                    // latent://welcome reopens the flow (handy for QA without signing out).
+                    composable(Routes.WELCOME, deepLinks = listOf(navDeepLink { uriPattern = "latent://welcome" })) {
+                        OnboardingScreen(nav)
+                    }
                 }
             }
         }
@@ -435,6 +444,169 @@ private fun LatentRootContent(nav: NavHostController, start: String?, splashUp: 
                 android.widget.Toast
                     .makeText(ctx, "Press back again to leave Latent", android.widget.Toast.LENGTH_SHORT)
                     .show()
+            }
+        }
+    }
+}
+
+private val TabOrder = listOf(Routes.HOME, Routes.RECORD, Routes.PROFILE)
+
+/** The tab slide, shared by pager taps and the push/pop slides it mirrors. */
+private val TabSlideSpec = tween<IntOffset>(durationMillis = 280, easing = FastOutSlowInEasing)
+private val TabSlideFloat = tween<Float>(durationMillis = 280, easing = FastOutSlowInEasing)
+
+/**
+ * Children (feed media carousel, story row, tag chips, week strip, sliders)
+ * scroll first; whatever horizontal travel or fling they leave over at their
+ * own edge is swallowed here instead of turning the whole tab.
+ */
+private val KeepChildHorizontalScroll = object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        Offset(available.x, 0f)
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) =
+        Velocity(available.x, 0f)
+}
+
+/**
+ * Home, Record and Profile in one [HorizontalPager] (#194): the page follows the
+ * finger, past 2/3 of the width it snaps on to the next tab, short of that it
+ * springs back. The route stays the source of truth: a settled swipe calls
+ * [goTab] exactly as a pill tap does, and any route change (pill, deep link,
+ * back) scrolls the pager to match.
+ *
+ * Pushed routes (session, settings...) still come from the NavHost drawn above.
+ * The pager mirrors the transitions the tab used to run as a NavHost entry
+ * (slide out left on push, in from the left on pop, fade in on a fresh
+ * navigate) and then leaves composition, like a covered NavHost entry would;
+ * [rememberSaveableStateHolder] keeps each tab's saved state for its return.
+ */
+@Composable
+private fun TabPagerLayer(
+    nav: NavHostController,
+    tabPad: PaddingValues,
+    barInset: Dp,
+    swipeEnabled: Boolean,
+) {
+    val top by nav.currentBackStackEntryAsState()
+    val stack by nav.currentBackStack.collectAsState()
+    val route = top?.destination?.route
+    val onTab = route in Routes.TAB_ROUTES
+    val pager = rememberPagerState(initialPage = TabOrder.indexOf(route).coerceAtLeast(0)) { TabOrder.size }
+    val holder = rememberSaveableStateHolder()
+    // Layer offset as a fraction of the width, and its alpha, for push/pop.
+    val shift = remember { Animatable(0f) }
+    val fade = remember { Animatable(1f) }
+    var shown by remember { mutableStateOf(onTab) }
+    // The back stack as of the last top-entry change: the new top already on it
+    // means we got here by popping.
+    val prevIds = remember { mutableListOf<String>() }
+    var prevRoute by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(top?.id) {
+        val wasTab = prevRoute in Routes.TAB_ROUTES
+        val first = prevRoute == null
+        val pop = top?.id != null && top?.id in prevIds
+        prevRoute = route
+        prevIds.clear()
+        nav.currentBackStack.value.mapTo(prevIds) { it.id }
+        val page = TabOrder.indexOf(route)
+        when {
+            page >= 0 && (wasTab || first) -> {
+                shown = true
+                if (first) {
+                    pager.scrollToPage(page)
+                } else if (pager.currentPage != page || pager.currentPageOffsetFraction != 0f) {
+                    // A swipe that just settled here already matches; a pill tap,
+                    // deep link or back slides over like the old tab transition.
+                    if (!pager.isScrollInProgress || pager.targetPage != page) {
+                        pager.animateScrollToPage(page, animationSpec = TabSlideFloat)
+                    }
+                }
+            }
+            page >= 0 -> {
+                // Still mid slide-out (popped straight back): reverse from there.
+                val wasShown = shown
+                pager.scrollToPage(page)
+                shown = true
+                if (pop) {
+                    fade.snapTo(1f)
+                    if (!wasShown) shift.snapTo(-1f)
+                    shift.animateTo(0f, TabSlideFloat)
+                } else {
+                    shift.snapTo(0f)
+                    fade.snapTo(0f)
+                    fade.animateTo(1f, tween(220))
+                }
+            }
+            wasTab && shown -> {
+                // Pushed over a tab (or the tab was popped): slide away with it.
+                fade.snapTo(1f)
+                shift.animateTo(if (pop) 1f else -1f, TabSlideFloat)
+                shown = false
+                shift.snapTo(0f)
+            }
+            else -> shown = false
+        }
+    }
+
+    // A user swipe that settles on another page switches tabs the normal way.
+    var swiping by remember { mutableStateOf(false) }
+    LaunchedEffect(pager) {
+        pager.interactionSource.interactions.collect {
+            if (it is DragInteraction.Start) swiping = true
+        }
+    }
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.isScrollInProgress }.collect { scrolling ->
+            if (scrolling || !swiping) return@collect
+            swiping = false
+            val current = nav.currentBackStackEntry?.destination?.route
+            val target = TabOrder[pager.settledPage]
+            if (current in Routes.TAB_ROUTES && current != target) goTab(nav, current, target)
+        }
+    }
+
+    if (!shown) return
+    // The current Home entry: Home's "Try again" re-navigates HOME to rebuild it.
+    val homeEntry = stack.lastOrNull { it.destination.route == Routes.HOME }?.id
+    HorizontalPager(
+        state = pager,
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationX = shift.value * size.width
+                alpha = fade.value
+            },
+        userScrollEnabled = swipeEnabled && onTab,
+        beyondViewportPageCount = 0,
+        key = { TabOrder[it] },
+        flingBehavior = PagerDefaults.flingBehavior(
+            state = pager,
+            snapPositionalThreshold = 2f / 3f,
+        ),
+    ) { page ->
+        val tab = TabOrder[page]
+        // Compose a page for real only while it is (or is becoming) the tab, or
+        // the finger is dragging it into view: a pill tap from Home to Profile
+        // must not spin up Record's camera on the way through.
+        val live = swiping || page == pager.settledPage || page == pager.targetPage
+        val pad = if (tab == Routes.RECORD) PaddingValues(0.dp) else tabPad
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(pad)
+                .consumeWindowInsets(pad)
+                .nestedScroll(KeepChildHorizontalScroll),
+        ) {
+            if (live) {
+                holder.SaveableStateProvider(tab) {
+                    when (tab) {
+                        Routes.HOME -> androidx.compose.runtime.key(homeEntry) { HomeScreen(nav) }
+                        Routes.RECORD -> RecordScreen(nav, bottomInset = barInset)
+                        else -> ProfileScreen(nav, handle = null)
+                    }
+                }
             }
         }
     }

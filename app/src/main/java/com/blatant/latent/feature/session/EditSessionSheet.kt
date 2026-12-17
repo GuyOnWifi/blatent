@@ -180,7 +180,7 @@ fun EditSessionSheet(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                timeRange(session.startedAtSec, session.durationSec),
+                timeRange(session.startedAtSec, session.endedAtOrFallbackSec),
                 style = LatentTypography.sans.copy(fontSize = 13.sp),
                 color = LatentColors.Text2,
                 maxLines = 1,

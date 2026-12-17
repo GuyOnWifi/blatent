@@ -46,6 +46,7 @@ object LiveSessionStore {
             session.pauseReason?.name ?: "",
             session.pausedAtSec?.toString() ?: "",
             session.startOrientationDegrees.toString(),
+            session.endedAtSec?.toString() ?: "",
         )
         editor.putString(KEY, fields.joinToString("|")).commit()
     }
@@ -87,6 +88,7 @@ object LiveSessionStore {
                 // the process was killed — otherwise a night of battery saving
                 // would silently finish the session for you.
                 pausedAtSec = nowSec,
+                endedAtSec = f.getOrNull(13)?.toLongOrNull() ?: f.getOrNull(11)?.toLongOrNull(),
                 startOrientationDegrees = f.getOrNull(12)?.toIntOrNull() ?: 0,
             )
         }.getOrNull()

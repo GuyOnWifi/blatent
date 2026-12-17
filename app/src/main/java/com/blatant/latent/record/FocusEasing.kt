@@ -363,12 +363,23 @@ internal fun pickShortExposureNs(
     val lo = minExposureNs.coerceAtLeast(1L)
     val hi = maxExposureNs.coerceAtLeast(lo)
     val target = preferredNs.coerceIn(lo, hi)
-    val periods = (target / period).coerceAtLeast(1L)
-    var candidate = (periods * period).coerceIn(lo, hi)
-    // If the range cannot fit a whole period, stay inside the range.
-    if (candidate < lo) candidate = lo
-    if (candidate > hi) candidate = hi
-    return candidate
+    var periods = (target / period).coerceAtLeast(1L)
+    var candidate = periods * period
+    // If one period is shorter than the sensor's minimum, snap upward to the
+    // first whole period that fits (still avoiding rolling bands).
+    if (candidate < lo) {
+        periods = (lo + period - 1L) / period
+        candidate = periods * period
+    }
+    if (candidate > hi) {
+        val maxPeriods = hi / period
+        candidate = if (maxPeriods >= 1L && maxPeriods * period >= lo) {
+            maxPeriods * period
+        } else {
+            hi
+        }
+    }
+    return candidate.coerceIn(lo, hi)
 }
 
 /**
@@ -380,25 +391,49 @@ internal class ManualExposureController(
     private val maxIso: Int,
     private val targetLuma: Float = 112f,
 ) {
-    var iso: Int = minIso.coerceIn(minIso, maxIso)
+    @Volatile var iso: Int = minIso.coerceIn(minIso, maxIso)
         private set
     private var lastUpdateMs = Long.MIN_VALUE / 4
+    private var saturatedFrames = 0
+    /** True when shutter/ISO cannot reach the target tone and auto AE should take over. */
+    @Volatile var wantsAutoFallback: Boolean = false
+        private set
 
     fun reset() {
+        iso = minIso.coerceIn(minIso, maxIso)
         lastUpdateMs = Long.MIN_VALUE / 4
+        saturatedFrames = 0
+        wantsAutoFallback = false
     }
 
     /**
      * Returns the ISO to request, or null when no meaningful change is needed.
-     * [nowMs] and [minIntervalMs] throttle request churn.
+     * [nowMs] and [minIntervalMs] throttle request churn. If the fixed shutter
+     * is too long/short for the scene even at the ISO limits, two consecutive
+     * readings request a fallback to auto exposure instead of leaving the
+     * preview/recording permanently too dark or blown out.
      */
     fun update(measuredLuma: Float, nowMs: Long, minIntervalMs: Long = 100L): Int? {
         if (measuredLuma <= 1f || nowMs - lastUpdateMs < minIntervalMs) return null
-        val ratio = (targetLuma / measuredLuma).coerceIn(0.45f, 2.2f)
+        val wantedRatio = targetLuma / measuredLuma
+        val ratio = wantedRatio.coerceIn(0.45f, 2.2f)
         val rawNext = (iso * ratio).roundToInt().coerceIn(minIso, maxIso)
+        val tooDarkAtMax = iso >= maxIso && rawNext >= maxIso && wantedRatio > 1.25f
+        val tooBrightAtMin = iso <= minIso && rawNext <= minIso && wantedRatio < 0.8f
+        if (tooDarkAtMax || tooBrightAtMin) {
+            lastUpdateMs = nowMs
+            saturatedFrames++
+            if (saturatedFrames >= 2) wantsAutoFallback = true
+            return null
+        }
+        saturatedFrames = 0
         if (abs(rawNext - iso).toFloat() / max(iso, 1) < 0.04f) return null
         iso = rawNext
         lastUpdateMs = nowMs
         return iso
     }
 }
+
+/** A new refocus trigger should not abort a glide/search that is already moving the lens. */
+internal fun shouldStartRefocus(reason: RefocusReason, lensMoving: Boolean): Boolean =
+    !lensMoving || reason == RefocusReason.FACE_CHANGED

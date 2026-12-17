@@ -50,6 +50,8 @@ data class SessionRow(
     val ownerId: String? = null,
     val startedAtSec: Long,
     val durationSec: Long,
+    /** Real wall-clock end; null for rows migrated before it existed. */
+    val endedAtSec: Long? = null,
     val tag: String?,
     /** Optional one-liner: what the session was about (sessions.note on the backend). */
     val note: String? = null,
@@ -181,7 +183,7 @@ interface ProfileDao {
 
 @Database(
     entities = [SessionRow::class, ProfileRow::class],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -248,9 +250,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v7 adds the real wall-clock [SessionRow.endedAtSec]; existing rows stay null. */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN endedAtSec INTEGER")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "latent.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
     }
 }

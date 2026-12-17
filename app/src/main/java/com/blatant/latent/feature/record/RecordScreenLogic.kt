@@ -205,6 +205,18 @@ internal fun blackLayerAlpha(nonClockAlpha: Float, progress: Float): Float =
     progress * (1f - nonClockAlpha).coerceIn(0f, 1f)
 
 /**
+ * Whether the hidden viewfinder should stop streaming: only for a real idle
+ * dim (not the settings pane's live dim preview) whose fade has fully finished
+ * and whose Video Brightness is 0, where the opaque black layer hides it.
+ */
+internal fun shouldSuspendPreview(
+    dimmed: Boolean,
+    dimProgress: Float,
+    previewing: Boolean,
+    videoBrightness: Float,
+): Boolean = dimmed && !previewing && dimProgress >= 1f && videoBrightness <= 0f
+
+/**
  * The window backlight while a dim fades in or out: null (no override) at
  * [progress] 0, otherwise linear from the phone's own [from] to [to].
  */

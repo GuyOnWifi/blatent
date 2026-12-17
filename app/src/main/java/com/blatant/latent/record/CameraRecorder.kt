@@ -107,6 +107,13 @@ data class ZoomInfo(
     fun clamp(value: Float): Float = value.coerceIn(minRatio, maxRatio)
 }
 
+/** Zoom ratio for a user label (1x, 2x, 5x) anchored at the lens's widest minZoomRatio. */
+internal fun zoomRatioForLabel(label: Float, minRatio: Float, maxRatio: Float): Float {
+    val min = if (minRatio.isFinite() && minRatio > 0f) minRatio else 1f
+    val max = if (maxRatio.isFinite() && maxRatio >= min) maxRatio else min
+    return (min * label.coerceAtLeast(1f)).coerceIn(min, max)
+}
+
 /**
  * The focus camera. One process-wide owner of CameraX, so the camera can
  * outlive the record screen: when you lock the phone mid-session the screen
@@ -153,7 +160,7 @@ object CameraRecorder {
     private var boundFront: Boolean? = null
     @Volatile private var analyzerSet = false
     private var previewSurface: Preview.SurfaceProvider? = null
-    private var camera: Camera? = null
+    @Volatile private var camera: Camera? = null
     private var zoomObserved: Camera? = null
 
     /**
@@ -176,7 +183,7 @@ object CameraRecorder {
     @Volatile private var manualExposureNs = 0L
     @Volatile private var manualExposureIsoMin = 50
     @Volatile private var manualExposureIsoMax = 3200
-    private var focusGlide: FocusGlide? = null
+    @Volatile private var focusGlide: FocusGlide? = null
     private var focusSearch: FocusSearch? = null
     private var searchNextAtMs = 0L
     private var lastGlideAtMs = 0L
@@ -188,6 +195,8 @@ object CameraRecorder {
     private val toneEasing = ToneEasing()
     /** User-requested zoom label anchored to the lens's widest (minZoomRatio); 1.0x until asked. */
     private var userZoomLabel = 1f
+    /** A zoom label was requested while CameraX had no ZoomState yet; apply it when range arrives. */
+    private var zoomApplyLabelOnState = false
 
     private val _front = MutableStateFlow(true)
     /** true for the selfie lens, the default: Latent films you working. */
@@ -198,14 +207,23 @@ object CameraRecorder {
     val zoom: StateFlow<ZoomInfo> = _zoom.asStateFlow()
 
     private val zoomObserver = Observer<ZoomState> { zs ->
-        if (zs == null) return@Observer
         val min = zs.minZoomRatio
         val max = zs.maxZoomRatio
         val prev = _zoom.value
-        val clamped = prev.ratio.coerceIn(min, max)
-        if (prev.minRatio != min || prev.maxRatio != max || prev.ratio != clamped) {
-            // Only observe the lens range/current ratio; never change zoom here.
-            _zoom.value = ZoomInfo(clamped, min, max)
+        val rangeChanged = prev.minRatio != min || prev.maxRatio != max
+        val applyLabel = zoomApplyLabelOnState || rangeChanged
+        val ratio = if (applyLabel) {
+            zoomRatioForLabel(userZoomLabel, min, max)
+        } else {
+            prev.ratio.coerceIn(min, max)
+        }
+        zoomApplyLabelOnState = false
+        if (rangeChanged || prev.ratio != ratio) {
+            _zoom.value = ZoomInfo(ratio, min, max)
+        }
+        if (applyLabel) {
+            val observed = zoomObserved
+            if (camera != null && observed != null) applyZoom(observed, ratio)
         }
     }
 
@@ -262,13 +280,13 @@ object CameraRecorder {
     private var encoderSessionId: String? = null
     private val segments = TimelapseSegments { File(appContext.filesDir, "sessions") }
     private var lastFrameAtMs = 0L
-    // Last kept frame as NV21 for the session thumbnail, plus one reusable
-    // scratch buffer for the YUV rotation/mirror/crop transform.
+    // Last kept frame as NV21 for the session thumbnail, reused per frame.
     private var lastFrameYuv: ByteArray? = null
     private var lastFrameWidth = 0
     private var lastFrameHeight = 0
-    // Raw capture-resolution scratch for kept-frame copy + output transform.
-    private var rawScratch: ByteArray? = null
+    // Raw capture-resolution buffer shared by direct renders and the burst's
+    // sharpest candidate (never live at the same time).
+    private var rawBest: ByteArray? = null
     // Reusable output buffer for the transformed 1080p NV21 frame.
     private var outFrame: ByteArray? = null
     @Volatile private var speed = 1f
@@ -284,7 +302,6 @@ object CameraRecorder {
     // Sharpest-frame burst state (touched only on [executor]).
     private var burstCount = 0
     private var burstBestSharpness = -1f
-    private var rawBest: ByteArray? = null
     private var rawBestWidth = 0
     private var rawBestHeight = 0
     private var rawBestRotation = 0
@@ -339,6 +356,16 @@ object CameraRecorder {
         refresh()
     }
 
+    /**
+     * The screen is fully dimmed to opaque black with Video Brightness at 0:
+     * stop the Preview use case producing frames without unbinding the camera
+     * or touching the recording analysis stream. Main thread.
+     */
+    fun suspendPreview(surface: Preview.SurfaceProvider) {
+        if (previewSurface !== surface) return
+        preview.surfaceProvider = null
+    }
+
     /** Front to back and back again. Main thread. */
     fun flipLens() {
         _front.value = !_front.value
@@ -353,15 +380,20 @@ object CameraRecorder {
      * Main thread.
      */
     fun setZoom(requested: Float) {
-        val zs = camera?.cameraInfo?.zoomState?.value
-        val min = zs?.minZoomRatio ?: _zoom.value.minRatio
-        val max = zs?.maxZoomRatio ?: _zoom.value.maxRatio
-        val base = min.coerceAtLeast(0.01f)
         val label = requested.coerceAtLeast(0.1f)
         userZoomLabel = label
-        val ratio = (base * label).coerceIn(min, max)
+        val activeCamera = camera
+        val zs = activeCamera?.cameraInfo?.zoomState?.value
+        if (activeCamera != null && zs == null) {
+            // Zoom range not published yet; the observer applies this label.
+            zoomApplyLabelOnState = true
+            return
+        }
+        val min = zs?.minZoomRatio ?: _zoom.value.minRatio
+        val max = zs?.maxZoomRatio ?: _zoom.value.maxRatio
+        val ratio = zoomRatioForLabel(label, min, max)
         _zoom.value = ZoomInfo(ratio, min, max)
-        camera?.let { applyZoom(it, ratio) }
+        activeCamera?.let { applyZoom(it, ratio) }
     }
 
     /** Applies only the user-requested zoom; focus eases on its own if it softens. */
@@ -415,14 +447,23 @@ object CameraRecorder {
             // The first stretch owns the final path; later ones (and anything a
             // previous process left on disk) record into parts merged on end.
             val target = segments.nextTarget(sessionId)
+            val pending = segments.pending()
             // Pacing continues where the session left off: pause/resume and a
             // restore after process death both recount what is on disk.
-            committedFrames = segments.pending().sumOf { countSamples(it) }
+            committedFrames = pending.sumOf { countSamples(it) }
             // Clip orientation follows the start pose only: started sideways
             // -> landscape 1920x1080 that plays upright; started upright ->
-            // portrait 1080x1920. The on-screen preview still never changes.
-            val w = if (sessionLandscape) OUT_LONG else OUT_SHORT
-            val h = if (sessionLandscape) OUT_SHORT else OUT_LONG
+            // portrait 1080x1920. If an older build left 720p segments for this
+            // same session, keep those dimensions so the merge has one format.
+            val defaultW = if (sessionLandscape) OUT_LONG else OUT_SHORT
+            val defaultH = if (sessionLandscape) OUT_SHORT else OUT_LONG
+            val existingSize = pending.firstNotNullOfOrNull { videoSize(it) }
+            val (w, h) = chooseEncoderDimensions(
+                defaultWidth = defaultW,
+                defaultHeight = defaultH,
+                existingWidth = existingSize?.first ?: 0,
+                existingHeight = existingSize?.second ?: 0,
+            )
             encoder = TimelapseEncoder(target, width = w, height = h)
             encoderFile = target
             encoderSessionId = sessionId
@@ -622,6 +663,12 @@ object CameraRecorder {
         lastFrameYuv = null
         lastFrameWidth = 0
         lastFrameHeight = 0
+        // Drop capture-resolution scratch between sessions instead of keeping
+        // ~8 MB allocated for the life of the process.
+        rawBest = null
+        outFrame = null
+        burstFirstSig = null
+        samplingSignature = null
     }
 
     private fun sessionFile(id: String, ext: String) =
@@ -670,8 +717,18 @@ object CameraRecorder {
                     ex.release()
                     continue
                 }
+                val partFormat = ex.getTrackFormat(track)
+                val base = format
+                if (base != null && !sameFormat(base, partFormat)) {
+                    // One mp4 track can only carry one resolution/codec config
+                    // (e.g. an old 720p segment next to a 1080p one). Skip the
+                    // mismatch instead of writing a corrupt bitstream.
+                    Log.w(TAG, "timelapse merge skipped ${part.name}: incompatible video format")
+                    ex.release()
+                    continue
+                }
                 ex.selectTrack(track)
-                if (format == null) format = ex.getTrackFormat(track)
+                if (format == null) format = partFormat
                 extractors.add(ex)
                 sources.add(part)
             }
@@ -734,6 +791,39 @@ object CameraRecorder {
 
     private fun videoTrack(ex: MediaExtractor): Int? = (0 until ex.trackCount).firstOrNull { i ->
         ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+    }
+
+    private fun formatWidth(format: MediaFormat): Int =
+        runCatching { format.getInteger(MediaFormat.KEY_WIDTH) }.getOrDefault(0)
+
+    private fun formatHeight(format: MediaFormat): Int =
+        runCatching { format.getInteger(MediaFormat.KEY_HEIGHT) }.getOrDefault(0)
+
+    private fun sameFormat(a: MediaFormat, b: MediaFormat): Boolean = sameVideoFormat(
+        widthA = formatWidth(a),
+        heightA = formatHeight(a),
+        mimeA = runCatching { a.getString(MediaFormat.KEY_MIME) }.getOrNull(),
+        widthB = formatWidth(b),
+        heightB = formatHeight(b),
+        mimeB = runCatching { b.getString(MediaFormat.KEY_MIME) }.getOrNull(),
+    )
+
+    private fun videoSize(file: File): Pair<Int, Int>? {
+        if (!file.exists() || file.length() == 0L) return null
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(file.absolutePath)
+            val track = videoTrack(ex) ?: return null
+            val format = ex.getTrackFormat(track)
+            val w = formatWidth(format)
+            val h = formatHeight(format)
+            if (w > 1 && h > 1) w to h else null
+        } catch (t: Throwable) {
+            Log.w(TAG, "timelapse size probe failed", t)
+            null
+        } finally {
+            runCatching { ex.release() }
+        }
     }
 
     /** Keyframe flag of every video sample in [file], or null when unreadable. */
@@ -818,16 +908,24 @@ object CameraRecorder {
             mirrorFrames = wantFront
             camera = newCamera
             if (newCamera != null) {
-                newCamera.cameraInfo.zoomState.value?.let { zs ->
+                val zs = newCamera.cameraInfo.zoomState.value
+                if (zs != null) {
                     val min = zs.minZoomRatio
                     val max = zs.maxZoomRatio
-                    val ratio = (min * userZoomLabel.coerceAtLeast(1f)).coerceIn(min, max)
+                    val ratio = zoomRatioForLabel(userZoomLabel, min, max)
                     _zoom.value = ZoomInfo(ratio, min, max)
+                    zoomApplyLabelOnState = false
+                } else {
+                    // Keep the requested label pending until CameraX publishes
+                    // this lens's zoom range; never carry the old lens's ratio.
+                    zoomApplyLabelOnState = true
                 }
-                newCamera.cameraInfo.zoomState.observe(owner, zoomObserver)
                 zoomObserved = newCamera
-                val info = _zoom.value
-                applyZoom(newCamera, info.clamp(info.ratio))
+                newCamera.cameraInfo.zoomState.observe(owner, zoomObserver)
+                if (zs != null) {
+                    val info = _zoom.value
+                    applyZoom(newCamera, info.clamp(info.ratio))
+                }
                 applyCameraTuning(newCamera, wantFront)
             }
         }
@@ -985,7 +1083,9 @@ object CameraRecorder {
             ManualExposureController(isoRange.lower, isoRange.upper)
         } else null
         val capturingNow = SessionManager.state.value?.capturing == true
-        manualExposureAvailable = exposureNs != null && controller != null
+        // Only use manual short exposure where the lens can also return to AUTO.
+        manualExposureAvailable = exposureNs != null && controller != null &&
+            aeModes.contains(CaptureRequest.CONTROL_AE_MODE_ON)
         manualExposureActive = manualExposureAvailable && capturingNow
         manualExposureNs = exposureNs ?: 0L
         if (isoRange != null) {
@@ -1227,6 +1327,8 @@ object CameraRecorder {
     private fun onRefocusNeeded(reason: RefocusReason, nowMs: Long) {
         val gen = cameraGeneration
         if (tunedGeneration != gen) return
+        val lensMoving = focusSearch?.active == true || focusGlide?.isMoving == true
+        if (!shouldStartRefocus(reason, lensMoving)) return
         if (!focusManualSupported) {
             if (focusFallbackMode == FocusFallback.TRIGGERED_AF) {
                 val target = camera ?: return
@@ -1307,10 +1409,10 @@ object CameraRecorder {
     }
 
     private fun applyFocusDistanceAsync(diopters: Float) {
-        val target = camera ?: return
         val gen = cameraGeneration
         main.launch {
-            if (gen != cameraGeneration || camera !== target || !focusManualSupported) return@launch
+            val target = camera ?: return@launch
+            if (gen != cameraGeneration || !focusManualSupported) return@launch
             runCatching {
                 val future = target.cameraControl.applyCamera2InteropAsync {
                     setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
@@ -1325,10 +1427,10 @@ object CameraRecorder {
 
     /** Switches manual short-exposure on only while recording; preview stays AUTO. */
     private fun applyManualExposureModeAsync(enable: Boolean) {
-        val target = camera ?: return
         val gen = cameraGeneration
         main.launch {
-            if (gen != cameraGeneration || camera !== target || !manualExposureAvailable) return@launch
+            val target = camera ?: return@launch
+            if (gen != cameraGeneration || !manualExposureAvailable) return@launch
             val controller = exposureController ?: return@launch
             val exposureNs = manualExposureNs
             if (exposureNs <= 0L) return@launch
@@ -1342,6 +1444,8 @@ object CameraRecorder {
                         setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, controller.iso)
                     } else {
                         setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                        clearCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME)
+                        clearCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY)
                     }
                 }
                 future.addListener({
@@ -1352,10 +1456,10 @@ object CameraRecorder {
     }
 
     private fun applyManualIsoAsync(iso: Int) {
-        val target = camera ?: return
         val gen = cameraGeneration
         main.launch {
-            if (gen != cameraGeneration || camera !== target || !manualExposureActive) return@launch
+            val target = camera ?: return@launch
+            if (gen != cameraGeneration || !manualExposureActive) return@launch
             runCatching {
                 val future = target.cameraControl.applyCamera2InteropAsync {
                     setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
@@ -1446,6 +1550,15 @@ object CameraRecorder {
      * and area-downsampled to the 1080p output, then tone-eased and encoded.
      */
     private fun onFrame(proxy: ImageProxy) {
+        try {
+            processFrame(proxy)
+        } catch (t: Throwable) {
+            Log.w(TAG, "frame processing failed", t)
+            runCatching { proxy.close() }
+        }
+    }
+
+    private fun processFrame(proxy: ImageProxy) {
         val enc = encoder
         if (enc == null) {
             proxy.close()
@@ -1471,7 +1584,14 @@ object CameraRecorder {
             val ctrl = exposureController
             if (ctrl != null) {
                 val iso = ctrl.update(stats.luma, now, 120L)
-                if (iso != null) applyManualIsoAsync(iso)
+                if (ctrl.wantsAutoFallback) {
+                    // Fixed shutter + ISO bounds cannot expose this scene: hand
+                    // both preview and recording back to auto exposure.
+                    manualExposureActive = false
+                    applyManualExposureModeAsync(false)
+                } else if (iso != null) {
+                    applyManualIsoAsync(iso)
+                }
             }
         }
 
@@ -1526,11 +1646,21 @@ object CameraRecorder {
         val yPix = yP.pixelStride
         val uPix = uP.pixelStride
         val vPix = vP.pixelStride
-        for (y in 0 until h) {
-            val srcRow = y * yRow
-            val dstRow = y * w
-            for (x in 0 until w) {
-                out[dstRow + x] = yBuf.get(srcRow + x * yPix)
+        if (yPix == 1) {
+            // Bulk copy each luma row; a per-pixel ByteBuffer.get across a
+            // 1440p frame is a major single-thread heat source at 30 fps.
+            val dup = yBuf.duplicate()
+            for (y in 0 until h) {
+                dup.position(y * yRow)
+                dup.get(out, y * w, w)
+            }
+        } else {
+            for (y in 0 until h) {
+                val srcRow = y * yRow
+                val dstRow = y * w
+                for (x in 0 until w) {
+                    out[dstRow + x] = yBuf.get(srcRow + x * yPix)
+                }
             }
         }
         val ySize = w * h
@@ -1587,8 +1717,8 @@ object CameraRecorder {
         val srcW = proxy.width
         val srcH = proxy.height
         val rawSize = srcW * srcH * 3 / 2
-        val raw = rawScratch?.takeIf { it.size == rawSize }
-            ?: ByteArray(rawSize).also { rawScratch = it }
+        val raw = rawBest?.takeIf { it.size == rawSize }
+            ?: ByteArray(rawSize).also { rawBest = it }
         return try {
             if (proxy.format != ImageFormat.YUV_420_888 || srcW <= 1 || srcH <= 1) {
                 Log.w(TAG, "unexpected analysis format ${proxy.format}")
@@ -1653,7 +1783,10 @@ object CameraRecorder {
         val correction = toneEasing.update(tone)
         if (!correction.isIdentity) applyToneCorrection(frame, w, h, correction)
         runCatching { enc.addFrame(frame) }.onFailure { Log.w(TAG, "encode failed", it) }
-        lastFrameYuv = frame.copyOf()
+        val size = w * h * 3 / 2
+        val last = lastFrameYuv?.takeIf { it.size == size }
+            ?: ByteArray(size).also { lastFrameYuv = it }
+        if (frame.size >= size) System.arraycopy(frame, 0, last, 0, size)
         lastFrameWidth = w
         lastFrameHeight = h
     }

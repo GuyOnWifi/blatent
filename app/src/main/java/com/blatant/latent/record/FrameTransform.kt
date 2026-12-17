@@ -166,11 +166,11 @@ private fun copyAreaNv21(
     var sy0 = 0f
     var sy1 = 0f
 
-    fun sensorBox(ox: Int, oy: Int, half: Boolean) {
+    fun sensorBox(ox: Int, oy: Int, spanW: Int = 1, spanH: Int = 1, half: Boolean = false) {
         val ux0 = ((ox - halfW) * invScale + upHalfW).coerceIn(0f, uprightW.toFloat())
-        val ux1 = ((ox + 1 - halfW) * invScale + upHalfW).coerceIn(0f, uprightW.toFloat())
+        val ux1 = ((ox + spanW - halfW) * invScale + upHalfW).coerceIn(0f, uprightW.toFloat())
         val uy0 = ((oy - halfH) * invScale + upHalfH).coerceIn(0f, uprightH.toFloat())
-        val uy1 = ((oy + 1 - halfH) * invScale + upHalfH).coerceIn(0f, uprightH.toFloat())
+        val uy1 = ((oy + spanH - halfH) * invScale + upHalfH).coerceIn(0f, uprightH.toFloat())
         val mx0 = if (mirror) uprightW - ux1 else ux0
         val mx1 = if (mirror) uprightW - ux0 else ux1
         when (rot) {
@@ -200,7 +200,7 @@ private fun copyAreaNv21(
     for (oy in 0 until dstH) {
         val dstRow = oy * dstW
         for (ox in 0 until dstW) {
-            sensorBox(ox, oy, half = false)
+            sensorBox(ox, oy)
             val x0 = floor(sx0).toInt().coerceIn(0, srcW - 1)
             val x1 = (ceil(sx1).toInt() - 1).coerceIn(0, srcW - 1)
             val y0 = floor(sy0).toInt().coerceIn(0, srcH - 1)
@@ -231,12 +231,14 @@ private fun copyAreaNv21(
     // Chroma: same weighted area in the half-resolution chroma grid.
     for (oy in 0 until dstCH) {
         for (ox in 0 until dstCW) {
-            sensorBox(ox * 2, oy * 2, half = true)
-            // Footprint in chroma cells spans two output pixels horizontally/vertically.
+            // A chroma cell spans two output luma pixels in each direction; map
+            // that whole footprint (not just its first pixel) so rotations and
+            // mirrors that reverse an axis still extend the right source edge.
+            sensorBox(ox * 2, oy * 2, spanW = 2, spanH = 2, half = true)
             val bx0 = sx0
-            val bx1 = sx1 + 1f * invScale / 2f
+            val bx1 = sx1
             val by0 = sy0
-            val by1 = sy1 + 1f * invScale / 2f
+            val by1 = sy1
             val cx0 = floor(bx0).toInt().coerceIn(0, srcCW - 1)
             val cx1 = (ceil(bx1).toInt() - 1).coerceIn(0, srcCW - 1)
             val cy0 = floor(by0).toInt().coerceIn(0, srcCH - 1)

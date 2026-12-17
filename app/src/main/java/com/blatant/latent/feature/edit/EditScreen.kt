@@ -100,11 +100,13 @@ fun EditScreen(nav: NavHostController, sessionId: String) {
         session = s
         loaded = true
         val all = runCatching { SessionRepository(db).sessions.first() }.getOrDefault(emptyList())
+        val startedAt = s?.startedAtSec ?: (System.currentTimeMillis() / 1000)
         spec = StorySpec(
             durationSec = s?.durationSec ?: 0,
-            startedAtSec = s?.startedAtSec ?: (System.currentTimeMillis() / 1000),
+            startedAtSec = startedAt,
             tag = s?.tag,
             streakWeeks = runCatching { StatsRepository(db).streakWeeks(all) }.getOrDefault(0),
+            endedAtSec = s?.endedAtOrFallbackSec ?: startedAt,
         )
         // The handle burned into the story comes from the profile row you edit in
         // Settings — auth metadata still holds the old one (and the email prefix is
@@ -238,7 +240,7 @@ fun EditScreen(nav: NavHostController, sessionId: String) {
                     spec = current,
                     videoPath = videoPath,
                     handle = handle,
-                    endedAtSec = (session?.startedAtSec ?: 0) + (session?.durationSec ?: 0),
+                    endedAtSec = session?.endedAtOrFallbackSec ?: 0L,
                     painter = painter,
                     exportProgress = exportProgress,
                     playhead = playhead,

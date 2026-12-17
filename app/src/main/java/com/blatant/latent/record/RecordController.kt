@@ -352,7 +352,7 @@ object RecordController {
                     clearResumeWindow(app)
                     return@withLock null
                 }
-                if (cur.running) SessionManager.pause()
+                if (cur.running) SessionManager.pause(stored.endedAtSec)
                 startResumeTicker(app)
                 ResumeWindow.scheduleAutoSave(app, stored.deadlineMs)
                 stored.copy(
@@ -461,6 +461,7 @@ object RecordController {
                     id = id,
                     startedAtSec = meta.startedAtSec,
                     durationSec = meta.durationSec,
+                    endedAtSec = meta.endedAtSec,
                     videoLocalPath = clip,
                     thumbnailLocalPath = thumb,
                     isDraft = true,

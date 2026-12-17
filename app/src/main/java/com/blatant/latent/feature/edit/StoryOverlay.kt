@@ -51,6 +51,8 @@ data class StorySpec(
     /** Trim window as fractions of the source clip, 0..1. */
     val trimIn: Float = 0f,
     val trimOut: Float = 1f,
+    /** Real wall-clock end, epoch seconds; null falls back to startedAtSec + durationSec. */
+    val endedAtSec: Long? = null,
 )
 
 /**
@@ -122,7 +124,10 @@ class StoryOverlayPainter(context: Context) {
                 centeredText(canvas, formatClock(s), cx, cy, sans, w * 0.075f)
             }
             TimerStyle.Clock -> {
-                val now = Instant.ofEpochSecond(spec.startedAtSec + elapsed).atZone(ZoneId.systemDefault())
+                val realEnd = spec.endedAtSec ?: (spec.startedAtSec + spec.durationSec)
+                val span = (realEnd - spec.startedAtSec).coerceAtLeast(0L)
+                val atSec = spec.startedAtSec + (span * p.toDouble()).roundToLong()
+                val now = Instant.ofEpochSecond(atSec).atZone(ZoneId.systemDefault())
                 val main = clockFmt.format(now)
                 val ampm = ampmFmt.format(now).lowercase(Locale.US)
                 text.typeface = sans

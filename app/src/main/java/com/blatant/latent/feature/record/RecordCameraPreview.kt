@@ -3,8 +3,10 @@ package com.blatant.latent.feature.record
 import androidx.camera.view.PreviewView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -35,12 +37,19 @@ private class Ref<T>(var value: T)
  * paint immediately; the preview fills in a moment later.
  */
 @Composable
-internal fun CameraPreview(modifier: Modifier = Modifier) {
+internal fun CameraPreview(
+    modifier: Modifier = Modifier,
+    previewSuspended: Boolean = false,
+) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // Plain holder, not snapshot state: touched only from the lifecycle callback.
+    // Plain holders, not snapshot state: touched only from callbacks/effects.
     val pending = remember { Ref<Job?>(null) }
+    val attached = remember { Ref(false) }
+    val started = remember { Ref(false) }
+    val suspended = remember { Ref(false) }
+    val off = rememberUpdatedState(previewSuspended)
     val previewView = remember {
         PreviewView(context).apply {
             // The phone is the frame: fill the screen, cropping the overflow like
@@ -54,34 +63,79 @@ internal fun CameraPreview(modifier: Modifier = Modifier) {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
     }
+    val surface = remember(previewView) { previewView.surfaceProvider }
+
+    fun cancelPending() {
+        pending.value?.cancel()
+        pending.value = null
+    }
+
+    fun attach(immediate: Boolean) {
+        cancelPending()
+        if (attached.value) return
+        if (immediate) {
+            attached.value = true
+            CameraRecorder.attachPreview(surface)
+        } else {
+            pending.value = scope.launch {
+                // one laid-out frame first, then a short settle
+                withFrameNanos { }
+                delay(PREVIEW_WARMUP_MS)
+                pending.value = null
+                if (!attached.value && started.value && !off.value) {
+                    attached.value = true
+                    CameraRecorder.attachPreview(surface)
+                }
+            }
+        }
+    }
+
+    fun detach() {
+        cancelPending()
+        attached.value = false
+        CameraRecorder.detachPreview(surface)
+    }
+
     DisposableEffect(lifecycle, previewView) {
-        val surface = previewView.surfaceProvider
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
-                    pending.value?.cancel()
-                    pending.value = scope.launch {
-                        // one laid-out frame first, then a short settle
-                        withFrameNanos { }
-                        delay(PREVIEW_WARMUP_MS)
-                        CameraRecorder.attachPreview(surface)
-                    }
+                    started.value = true
+                    if (!off.value) attach(immediate = false)
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    pending.value?.cancel()
-                    pending.value = null
-                    CameraRecorder.detachPreview(surface)
+                    started.value = false
+                    detach()
                 }
                 else -> Unit
             }
         }
         lifecycle.addObserver(observer)
         onDispose {
-            pending.value?.cancel()
-            pending.value = null
+            started.value = false
+            cancelPending()
             lifecycle.removeObserver(observer)
+            attached.value = false
             CameraRecorder.detachPreview(surface)
         }
     }
+
+    LaunchedEffect(previewSuspended) {
+        if (previewSuspended) {
+            cancelPending()
+            if (attached.value) {
+                attached.value = false
+                CameraRecorder.suspendPreview(surface)
+            }
+            suspended.value = true
+        } else {
+            val wasSuspended = suspended.value
+            suspended.value = false
+            if (wasSuspended && started.value && !attached.value) {
+                attach(immediate = true)
+            }
+        }
+    }
+
     AndroidView(factory = { previewView }, modifier = modifier)
 }

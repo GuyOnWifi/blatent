@@ -331,11 +331,11 @@ fun liveClock(sec: Long): String = formatClock(sec)
 
 private val clockFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 
-/** "9:50 pm – 3:02 am": when the stretch of work actually happened. */
-fun timeRange(startSec: Long, durationSec: Long): String {
+/** "9:30 AM – 10:00 AM": when the stretch of work actually happened. */
+fun timeRange(startSec: Long, endSec: Long): String {
     val zone = ZoneId.systemDefault()
     val a = Instant.ofEpochSecond(startSec).atZone(zone).format(clockFmt)
-    val b = Instant.ofEpochSecond(startSec + durationSec).atZone(zone).format(clockFmt)
+    val b = Instant.ofEpochSecond(endSec).atZone(zone).format(clockFmt)
     return "$a – $b"
 }
 
@@ -587,9 +587,11 @@ fun SessionCard(
     }
     val firstVideo = remember(slides) { slides.indexOfFirst { it.video != null } }
     val pager = rememberPagerState(pageCount = { slides.size.coerceAtLeast(1) })
-    val range = remember(s.startedAtSec, s.durationSec) { timeRange(s.startedAtSec, s.durationSec) }
-    val sharedAt = remember(s.sharedAtSec, s.startedAtSec, s.durationSec) {
-        s.sharedAtSec ?: (s.startedAtSec + s.durationSec)
+    val range = remember(s.startedAtSec, s.durationSec, s.endedAtSec) {
+        timeRange(s.startedAtSec, s.endedAtOrFallbackSec)
+    }
+    val sharedAt = remember(s.sharedAtSec, s.startedAtSec, s.durationSec, s.endedAtSec) {
+        s.sharedAtSec ?: s.endedAtOrFallbackSec
     }
     val sharedLabel = remember(sharedAt) { relativeTime(sharedAt) }
     var showPeople by remember(s.id) { mutableStateOf(false) }

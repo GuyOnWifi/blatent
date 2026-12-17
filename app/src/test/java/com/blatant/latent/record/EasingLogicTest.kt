@@ -244,6 +244,10 @@ class EasingLogicTest {
         assertEquals(8_333_333L, pickShortExposureNs(60, 100_000L, 100_000_000L))
         // Cannot exceed the sensor's max.
         assertTrue(pickShortExposureNs(50, 100_000L, 5_000_000L) <= 5_000_000L)
+        // Sensor minimum above one mains period snaps up to whole periods when it fits.
+        assertEquals(2 * 8_333_333L, pickShortExposureNs(60, 15_000_000L, 100_000_000L))
+        // If the advertised range has no room below the minimum, clamp to min.
+        assertEquals(15_000_000L, pickShortExposureNs(60, 15_000_000L, 12_000_000L))
     }
 
     @Test fun manualExposureRaisesIsoWhenDarkAndLowersWhenBright() {
@@ -261,5 +265,41 @@ class EasingLogicTest {
         // Bounded by max ISO.
         repeat(20) { c.update(1.1f, 10_000L + it, minIntervalMs = 0) }
         assertTrue(c.iso <= 3200)
+    }
+
+    @Test fun manualExposureResetClearsStaleIsoAndFallback() {
+        val c = ManualExposureController(minIso = 50, maxIso = 3200)
+        repeat(10) { c.update(20f, 1000L + it * 200L, minIntervalMs = 100L) }
+        assertTrue(c.iso > 50)
+        c.reset()
+        assertEquals(50, c.iso)
+        assertFalse(c.wantsAutoFallback)
+    }
+
+    @Test fun manualExposureRequestsAutoFallbackWhenFixedShutterSaturates() {
+        // Bright daylight: even minimum ISO is still blown out.
+        val bright = ManualExposureController(minIso = 50, maxIso = 3200)
+        assertNull(bright.update(250f, 1000L, minIntervalMs = 0))
+        assertFalse(bright.wantsAutoFallback)
+        assertNull(bright.update(250f, 1100L, minIntervalMs = 0))
+        assertTrue(bright.wantsAutoFallback)
+
+        // Dark room: even maximum ISO is still too dark.
+        val dark = ManualExposureController(minIso = 100, maxIso = 100)
+        assertNull(dark.update(20f, 1000L, minIntervalMs = 0))
+        assertNull(dark.update(20f, 1100L, minIntervalMs = 0))
+        assertTrue(dark.wantsAutoFallback)
+
+        // A normal scene never asks for fallback.
+        val normal = ManualExposureController(minIso = 50, maxIso = 3200)
+        repeat(5) { normal.update(110f, 1000L + it * 200L, minIntervalMs = 100L) }
+        assertFalse(normal.wantsAutoFallback)
+    }
+
+    @Test fun softRefocusDoesNotInterruptALensMoveButFaceChangeCanRetarget() {
+        assertTrue(shouldStartRefocus(RefocusReason.SOFT, lensMoving = false))
+        assertFalse(shouldStartRefocus(RefocusReason.SOFT, lensMoving = true))
+        assertTrue(shouldStartRefocus(RefocusReason.FACE_CHANGED, lensMoving = false))
+        assertTrue(shouldStartRefocus(RefocusReason.FACE_CHANGED, lensMoving = true))
     }
 }

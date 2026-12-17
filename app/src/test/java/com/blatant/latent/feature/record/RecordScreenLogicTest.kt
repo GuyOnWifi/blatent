@@ -147,6 +147,53 @@ class RecordScreenLogicTest {
     }
 
     @Test
+    fun previewSuspendsOnlyAtFullDimWithZeroVideoBrightness() {
+        assertTrue(
+            shouldSuspendPreview(
+                dimmed = true,
+                dimProgress = 1f,
+                previewing = false,
+                videoBrightness = 0f,
+            )
+        )
+        // Not before the fade has fully finished.
+        assertFalse(
+            shouldSuspendPreview(
+                dimmed = true,
+                dimProgress = 0.99f,
+                previewing = false,
+                videoBrightness = 0f,
+            )
+        )
+        // Not while awake, or when the dim is only the settings preview.
+        assertFalse(
+            shouldSuspendPreview(
+                dimmed = false,
+                dimProgress = 1f,
+                previewing = false,
+                videoBrightness = 0f,
+            )
+        )
+        assertFalse(
+            shouldSuspendPreview(
+                dimmed = true,
+                dimProgress = 1f,
+                previewing = true,
+                videoBrightness = 0f,
+            )
+        )
+        // Video Brightness above 0 keeps the viewfinder on.
+        assertFalse(
+            shouldSuspendPreview(
+                dimmed = true,
+                dimProgress = 1f,
+                previewing = false,
+                videoBrightness = 0.01f,
+            )
+        )
+    }
+
+    @Test
     fun dimAlphasAndBacklightInterpolate() {
         assertEquals(1f, dimLayerAlpha(0.2f, 0f), 1e-6f)
         assertEquals(0.2f, dimLayerAlpha(0.2f, 1f), 1e-6f)

@@ -435,6 +435,18 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     }
     val dimFading by remember { derivedStateOf { dimProgress.value > 0f } }
     val dimShown = dimmed || previewing || dimFading
+    // The viewfinder is hidden under opaque black only once the dim fade has
+    // finished and Video Brightness is 0; stop it streaming then so it saves power.
+    val previewSuspended by remember(dimmed, previewing, dimVideoBrightness) {
+        derivedStateOf {
+            shouldSuspendPreview(
+                dimmed = dimmed,
+                dimProgress = dimProgress.value,
+                previewing = previewing,
+                videoBrightness = dimVideoBrightness,
+            )
+        }
+    }
 
     ResetBrightnessOnExitEffect()
     DimBacklightEffect(previewing, dimLevels.panel, sysBrightness, dimProgress)
@@ -490,7 +502,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                         .aspectRatio(9f / 16f)
                         .clip(RoundedCornerShape(24.dp))
                 ) {
-                    CameraPreview(Modifier.fillMaxSize())
+                    CameraPreview(
+                        Modifier.fillMaxSize(),
+                        previewSuspended = previewSuspended,
+                    )
                 }
             }
         }

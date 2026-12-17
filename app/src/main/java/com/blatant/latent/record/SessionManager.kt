@@ -45,6 +45,8 @@ data class ActiveSession(
     val pauseReason: PauseReason? = null,
     /** Wall-clock second the clock stopped; drives the 15 minute grace. */
     val pausedAtSec: Long? = null,
+    /** Wall-clock second recording actually stopped (cleared when resumed). */
+    val endedAtSec: Long? = null,
     /**
      * Physical device orientation (0/90/180/270 clockwise) when recording
      * started. Locks the saved clip's orientation for the whole session: 90/270
@@ -174,25 +176,41 @@ object SessionManager {
         if (it.cameraOn == on) it else it.copy(cameraOn = on)
     }
 
-    fun pause() = mutate {
+    fun pause(atSec: Long? = null) = mutate {
         if (!it.running) it
-        else it.copy(running = false, pauseReason = PauseReason.MANUAL, pausedAtSec = nowSec())
+        else {
+            val at = atSec ?: nowSec()
+            it.copy(
+                running = false,
+                pauseReason = PauseReason.MANUAL,
+                pausedAtSec = at,
+                endedAtSec = it.endedAtSec ?: at,
+            )
+        }
     }
 
     fun resume() = mutate {
         if (it.done) it
-        else it.copy(running = true, leftApp = false, pauseReason = null, pausedAtSec = null)
+        else it.copy(
+            running = true,
+            leftApp = false,
+            pauseReason = null,
+            pausedAtSec = null,
+            endedAtSec = null,
+        )
     }
 
     /** Called when the app leaves the foreground: the clock stops, honestly. */
     fun onAppBackground() = mutate {
+        val at = it.pausedAtSec ?: nowSec()
         it.copy(
             running = false,
             leftApp = true,
             // If you paused yourself, keep that reason; leaving only adds the grace clock.
             pauseReason = it.pauseReason ?: PauseReason.LEFT_APP,
             // keep the first moment you left if you were already paused
-            pausedAtSec = it.pausedAtSec ?: nowSec(),
+            pausedAtSec = at,
+            endedAtSec = it.endedAtSec ?: at,
         )
     }
 
@@ -220,7 +238,10 @@ object SessionManager {
             SessionMode.STOPWATCH -> s.copy(accumulatedSec = s.accumulatedSec + 1)
             SessionMode.TIMER -> {
                 val next = s.copy(accumulatedSec = s.accumulatedSec + 1)
-                if (next.done) next.copy(running = false, pausedAtSec = nowSec()) else next
+                if (next.done) {
+                    val at = nowSec()
+                    next.copy(running = false, pausedAtSec = at, endedAtSec = at)
+                } else next
             }
             SessionMode.POMODORO -> {
                 val worked = if (s.phase == PomodoroPhase.FOCUS) 1 else 0
@@ -251,6 +272,7 @@ object SessionManager {
             id = s.id,
             startedAtSec = s.startedAtSec,
             durationSec = s.accumulatedSec,
+            endedAtSec = s.endedAtSec ?: s.pausedAtSec ?: nowSec(),
             tag = null,
         )
         onFinished?.invoke(session)

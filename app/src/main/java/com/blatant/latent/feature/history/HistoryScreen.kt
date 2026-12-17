@@ -286,7 +286,7 @@ private fun HistoryPage(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                timeRange(session.startedAtSec, session.durationSec),
+                timeRange(session.startedAtSec, session.endedAtOrFallbackSec),
                 style = LatentTypography.sans.copy(fontSize = 14.sp),
                 color = LatentColors.Paper.copy(alpha = 0.9f),
             )

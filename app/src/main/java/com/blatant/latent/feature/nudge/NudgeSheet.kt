@@ -615,8 +615,9 @@ private fun ClipPreview(
                 val start = clip.startedAtSec
                 if (start != null && clip.durationSec > 0) {
                     Spacer(Modifier.height(2.dp))
+                    val end = clip.endedAtSec ?: (start + clip.durationSec)
                     Text(
-                        timeRange(start, clip.durationSec).uppercase(Locale.US),
+                        timeRange(start, end).uppercase(Locale.US),
                         style = LatentTypography.mono.copy(fontSize = 8.sp, letterSpacing = 0.6.sp),
                         color = LatentColors.Text3,
                         maxLines = 1,

@@ -201,7 +201,13 @@ data class Session(
      * still carry the first clip and cover for callers that only want one.
      */
     val media: List<PostMedia> = emptyList(),
-)
+    /** Real wall-clock end, epoch seconds; null on older rows (fall back to start + duration). */
+    val endedAtSec: Long? = null,
+) {
+    /** The end to display/push: the stored real end, or start + duration for legacy rows. */
+    val endedAtOrFallbackSec: Long
+        get() = endedAtSec ?: (startedAtSec + durationSec)
+}
 
 /** A person on Latent: your streak, your numbers, your grid. */
 data class FriendProfile(

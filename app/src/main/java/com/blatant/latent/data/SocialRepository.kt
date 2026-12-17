@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
@@ -119,6 +120,7 @@ data class NudgeClip(
     val tag: String? = null,
     val durationSec: Long = 0L,
     val startedAtSec: Long? = null,
+    val endedAtSec: Long? = null,
     val thumbnailUrl: String? = null,
     val thumbnailPath: String? = null,
     val playbackUrl: String? = null,
@@ -278,7 +280,7 @@ class SocialRepository(private val db: AppDatabase) {
                     emit(FeedState(withMedia(last), loaded = true).also { cachedFeed = it })
                 }
             }
-        }
+        }.distinctUntilChanged()
     }
 
     /**
@@ -315,7 +317,7 @@ class SocialRepository(private val db: AppDatabase) {
         changes("session-$sessionId", listOf("kudos", "comments")).collect {
             emit(load())
         }
-    }
+    }.distinctUntilChanged()
 
     /** Re-runs [block] whenever the signed-in user changes; signed out is just [empty]. */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -507,6 +509,7 @@ class SocialRepository(private val db: AppDatabase) {
                 id = row.id,
                 startedAtSec = row.startedAtSec,
                 durationSec = row.durationSec,
+                endedAtSec = row.endedAtSec,
                 tag = row.tag,
                 privacy = row.privacy,
                 videoLocalPath = row.videoLocalPath,
@@ -542,6 +545,7 @@ class SocialRepository(private val db: AppDatabase) {
                 id = sessionId,
                 startedAtSec = row.epochSec("started_at") ?: 0,
                 durationSec = row.long("duration_secs") ?: 0,
+                endedAtSec = row.epochSec("ended_at"),
                 // A session's tags live in session_tags (one row per tag with the
                 // seconds spent on it); work_types is the single legacy label.
                 // Prefer the real tag list, largest first, and fall back to the
@@ -667,7 +671,7 @@ class SocialRepository(private val db: AppDatabase) {
                     emit(CommentsState(last, loaded = true))
                 }
             }
-        }
+        }.distinctUntilChanged()
     }
 
     /** Null when the server didn't answer; an empty list is a real "no comments yet". */
@@ -779,7 +783,7 @@ class SocialRepository(private val db: AppDatabase) {
                 last = first
                 emit(LiveNowState(last, loaded = true).also { cachedLive = it })
             }
-            changes("live", listOf("presence")).collect {
+            changes("live", listOf("presence"), pollMs = LIVE_POLL_MS).collect {
                 val next = fetchLive()
                 if (next == null) {
                     emit(LiveNowState(last, loaded = true, failed = true))
@@ -788,7 +792,7 @@ class SocialRepository(private val db: AppDatabase) {
                     emit(LiveNowState(last, loaded = true).also { cachedLive = it })
                 }
             }
-        }
+        }.distinctUntilChanged()
     }
 
     /**
@@ -904,7 +908,7 @@ class SocialRepository(private val db: AppDatabase) {
                         emit(last!!)
                     }
                 }
-            }
+            }.distinctUntilChanged()
         }
     }
 
@@ -1028,7 +1032,7 @@ class SocialRepository(private val db: AppDatabase) {
 
     private suspend fun fetchLatestClip(me: String): NudgeClip? = withNetworkTimeout {
         val sessions = Supabase.client.from("sessions")
-            .select(Columns.raw("id, started_at, duration_secs, work_type:work_types(label, color), session_tags(label, seconds, sort_order)")) {
+            .select(Columns.raw("id, started_at, ended_at, duration_secs, work_type:work_types(label, color), session_tags(label, seconds, sort_order)")) {
                 filter { eq("owner_id", me) }
                 order("started_at", Order.DESCENDING)
                 limit(20)
@@ -1062,6 +1066,7 @@ class SocialRepository(private val db: AppDatabase) {
                 .also { sessionRow.workTypeColor(it, ownerId = me) },
             durationSec = sessionRow.long("duration_secs") ?: 0L,
             startedAtSec = sessionRow.epochSec("started_at"),
+            endedAtSec = sessionRow.epochSec("ended_at"),
             thumbnailUrl = signed?.thumbnail,
             playbackUrl = signed?.playback,
             posterColors = previewPalette(mediaRow.str("preview")),
@@ -1081,6 +1086,7 @@ class SocialRepository(private val db: AppDatabase) {
             tag = row.tag,
             durationSec = row.durationSec,
             startedAtSec = row.startedAtSec,
+            endedAtSec = row.endedAtSec,
             thumbnailUrl = row.thumbnailRemoteUrl,
             thumbnailPath = row.thumbnailLocalPath,
             playbackUrl = row.videoRemoteUrl,
@@ -1172,39 +1178,44 @@ class SocialRepository(private val db: AppDatabase) {
     // ------------------------------------------------------------ realtime
 
     /**
-     * A ping whenever something on [tables] changes. Prefers a Supabase realtime
-     * channel; if that can't subscribe within a few seconds (offline, realtime
-     * disabled on the project, RLS says no) it quietly falls back to a 30 second
-     * poll. Our own writes ping too, so a kudos shows up without waiting.
+     * A ping whenever something on [tables] changes. Listens on a Supabase realtime
+     * channel AND always polls every [pollMs] (30 seconds by default): a channel can
+     * join cleanly while its postgres_changes subscription is refused, so realtime
+     * alone can silently go quiet. Polling runs only while this flow is collected, so
+     * screens that stop it with collectAsStateWithLifecycle stop polling too. Our own
+     * writes ping immediately, so a kudos shows up without waiting.
      */
-    private fun changes(name: String, tables: List<String>): Flow<Unit> = channelFlow {
+    private fun changes(
+        name: String,
+        tables: List<String>,
+        pollMs: Long = POLL_MS,
+    ): Flow<Unit> = channelFlow {
         launch { localChanges.collect { send(Unit) } }
+
+        // Start polling alongside the subscription attempt, not after it: a slow
+        // realtime handshake must not delay the first refresh.
+        launch {
+            while (true) {
+                delay(pollMs)
+                send(Unit)
+            }
+        }
 
         var channel: RealtimeChannel? = null
         // try/catch rather than runCatching: runCatching also swallows the
-        // CancellationException raised when the screen goes away mid-subscribe,
-        // which turned a plain cancel into "realtime is down, start polling".
-        val live = try {
+        // CancellationException raised when the screen goes away mid-subscribe.
+        try {
             val ch = Supabase.client.channel("$name-${UUID.randomUUID()}")
             channel = ch
             for (t in tables) {
                 val f = ch.postgresChangeFlow<PostgresAction>(schema = "public") { table = t }
                 launch { f.collect { send(Unit) } }
             }
-            withTimeoutOrNull(REALTIME_TIMEOUT_MS) { ch.subscribe(blockUntilSubscribed = true) } != null
+            withTimeoutOrNull(REALTIME_TIMEOUT_MS) { ch.subscribe(blockUntilSubscribed = true) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            false
-        }
-
-        if (!live) {
-            launch {
-                while (true) {
-                    delay(POLL_MS)
-                    send(Unit)
-                }
-            }
+            // Realtime is best-effort; the poll loop above keeps updates coming.
         }
         try {
             awaitCancellation()
@@ -1219,6 +1230,7 @@ class SocialRepository(private val db: AppDatabase) {
 
     companion object {
         private const val POLL_MS = 30_000L
+        private const val LIVE_POLL_MS = 10_000L
         private const val PRESENCE_FRESH_SEC = 120L
         private const val REALTIME_TIMEOUT_MS = 8_000L
         const val NUDGE_DEFAULT_MESSAGE = "Time to lock in."
@@ -1226,7 +1238,7 @@ class SocialRepository(private val db: AppDatabase) {
 
         /** Embeds the author, tag, kudos-givers and counts alongside each session. */
         private const val FEED_COLUMNS =
-            "id, owner_id, started_at, duration_secs, visibility, feed_published_at, note, " +
+            "id, owner_id, started_at, ended_at, duration_secs, visibility, feed_published_at, note, " +
                 // Only the song out of the (large) post_card blob: title/artist/preview/start/length/link/artwork.
                 "song:post_card->song, " +
                 // The stamp layout flags, likewise lifted out instead of shipping the whole blob

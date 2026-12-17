@@ -141,7 +141,7 @@ internal object ProfileRemote {
     suspend fun sharedSessions(userId: String): List<Session> {
         val sessions = withNetworkTimeout {
             val rows = Supabase.client.from("sessions")
-                .select(Columns.raw("id, owner_id, started_at, duration_secs, visibility, feed_published_at, work_type:work_types(label, color), kudos(count), comments(count)")) {
+                .select(Columns.raw("id, owner_id, started_at, ended_at, duration_secs, visibility, feed_published_at, work_type:work_types(label, color), kudos(count), comments(count)")) {
                     filter {
                         eq("owner_id", userId)
                         neq("visibility", Privacy.Private.wire)
@@ -167,7 +167,7 @@ internal object ProfileRemote {
         val sessions = withNetworkTimeout {
             ids.chunked(100).flatMap { batch ->
                 Supabase.client.from("sessions")
-                    .select(Columns.raw("id, owner_id, started_at, duration_secs, visibility, feed_published_at, work_type:work_types(label, color), kudos(count), comments(count)")) {
+                    .select(Columns.raw("id, owner_id, started_at, ended_at, duration_secs, visibility, feed_published_at, work_type:work_types(label, color), kudos(count), comments(count)")) {
                         filter {
                             isIn("id", batch)
                             neq("visibility", Privacy.Private.wire)
@@ -287,6 +287,7 @@ internal object ProfileRemote {
             id = id,
             startedAtSec = epochSec("started_at") ?: return null,
             durationSec = long("duration_secs") ?: 0L,
+            endedAtSec = epochSec("ended_at"),
             tag = (get("work_type") as? JsonObject)?.str("label"),
             tagColor = (get("work_type") as? JsonObject)?.let { wt ->
                 TagStyles.colorArgb(wt["color"]).also { TagColors.observe(str("owner_id"), wt.str("label"), it) }

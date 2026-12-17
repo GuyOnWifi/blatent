@@ -33,6 +33,8 @@ data class ResumeWindowState(
     /** Snapshot of the stopped session, used to save even if in-memory state is gone. */
     val durationSec: Long = 0L,
     val startedAtSec: Long = 0L,
+    /** The moment recording actually stopped, kept even if the save happens later. */
+    val endedAtSec: Long? = null,
 ) {
     /** Wall-clock milliseconds left before the automatic save. */
     fun remainingMs(nowMs: Long = System.currentTimeMillis()): Long =
@@ -67,6 +69,7 @@ object ResumeWindow {
         val now = System.currentTimeMillis()
         val deadline = deadlineFrom(stoppedAtMs, now)
         val left = (deadline - now).coerceAtLeast(0L)
+        val stoppedAtSec = minOf(stoppedAtMs, now) / 1000L
         val state = ResumeWindowState(
             active = true,
             sessionId = session.id,
@@ -76,6 +79,7 @@ object ResumeWindow {
             clipVersion = clipVersionOf(clipPath),
             durationSec = session.accumulatedSec,
             startedAtSec = session.startedAtSec,
+            endedAtSec = session.endedAtSec ?: session.pausedAtSec ?: stoppedAtSec,
         )
         ResumeWindowStore.save(app, state)
         _state.value = state
@@ -180,6 +184,7 @@ internal object ResumeWindowStore {
     private const val KEY_CLIP = "clip_path"
     private const val KEY_DURATION = "duration_sec"
     private const val KEY_STARTED = "started_at_sec"
+    private const val KEY_ENDED = "ended_at_sec"
 
     private fun prefs(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -190,6 +195,7 @@ internal object ResumeWindowStore {
         editor.putString(KEY_CLIP, state.clipPath)
         editor.putLong(KEY_DURATION, state.durationSec)
         editor.putLong(KEY_STARTED, state.startedAtSec)
+        state.endedAtSec?.let { editor.putLong(KEY_ENDED, it) } ?: editor.remove(KEY_ENDED)
         editor.commit()
     }
 
@@ -213,6 +219,7 @@ internal object ResumeWindowStore {
             clipPath = p.getString(KEY_CLIP, null),
             durationSec = p.getLong(KEY_DURATION, 0L),
             startedAtSec = p.getLong(KEY_STARTED, 0L),
+            endedAtSec = if (p.contains(KEY_ENDED)) p.getLong(KEY_ENDED, 0L).takeIf { it > 0L } else null,
         )
     }
 }

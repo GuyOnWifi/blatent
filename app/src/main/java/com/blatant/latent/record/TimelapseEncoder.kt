@@ -22,27 +22,52 @@ import java.io.File
  */
 class TimelapseEncoder(
     private val output: File,
-    val width: Int = 1080,
-    val height: Int = 1920,
+    width: Int = 1080,
+    height: Int = 1920,
     private val fps: Int = 30,
 ) {
+    /** Actual encoder dimensions after falling back if 1080p is unsupported. */
+    val width: Int
+    val height: Int
     private var codec: MediaCodec? = null
     private var muxer: MediaMuxer? = null
     private var track = -1
     private var muxerStarted = false
+    private var startFailed = false
     private var frameIndex = 0L
     private val info = MediaCodec.BufferInfo()
+
+    init {
+        val chosen = resolveEncoderSize(width, height)
+        this.width = chosen.first
+        this.height = chosen.second
+    }
 
     val framesWritten: Long get() = frameIndex
 
     private fun ensureStarted() {
-        if (codec != null) return
+        if (codec != null || startFailed) return
         output.parentFile?.mkdirs()
-        codec = runCatching { startCodec(allKeyframes = true) }
+        val started = runCatching { startCodec(allKeyframes = true) }
             .onFailure { Log.w(TAG, "all-keyframe encode refused; falling back", it) }
             .getOrNull()
-            ?: startCodec(allKeyframes = false)
-        muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            ?: runCatching { startCodec(allKeyframes = false) }
+                .onFailure { Log.w(TAG, "timelapse encoder unavailable", it) }
+                .getOrNull()
+        if (started == null) {
+            startFailed = true
+            return
+        }
+        try {
+            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            codec = started
+        } catch (t: Throwable) {
+            runCatching { started.release() }
+            runCatching { output.delete() }
+            Log.w(TAG, "timelapse muxer failed", t)
+            startFailed = true
+            throw t
+        }
     }
 
     /**
@@ -52,18 +77,29 @@ class TimelapseEncoder(
      * rate; the clip is capped near 30 s, so files stay smaller than before.
      */
     private fun startCodec(allKeyframes: Boolean): MediaCodec {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setInteger(
-                MediaFormat.KEY_COLOR_FORMAT,
-                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
-            )
-            setInteger(MediaFormat.KEY_BIT_RATE, if (allKeyframes) INTRA_BIT_RATE else BIT_RATE)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            // 0 = every frame a keyframe. Fallback: one every 5 s of playback.
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, if (allKeyframes) 0 else KEY_FRAME_INTERVAL_SEC)
-        }
         val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         try {
+            val requestedBitrate = if (allKeyframes) INTRA_BIT_RATE else BIT_RATE
+            val bitrate = runCatching {
+                val video = c.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    .videoCapabilities
+                if (video == null) {
+                    requestedBitrate
+                } else {
+                    val range = video.bitrateRange
+                    clampBitrate(requestedBitrate, range.lower, range.upper)
+                }
+            }.getOrDefault(requestedBitrate)
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+                )
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                // 0 = every frame a keyframe. Fallback: one every 5 s of playback.
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, if (allKeyframes) 0 else KEY_FRAME_INTERVAL_SEC)
+            }
             c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             c.start()
         } catch (t: Throwable) {
@@ -90,10 +126,44 @@ class TimelapseEncoder(
             c.queueInputBuffer(index, 0, 0, ptsUs(), 0)
             return
         }
-        writeNv21(image, nv21)
-        c.queueInputBuffer(index, 0, size, ptsUs(), 0)
+        val queuedSize = try {
+            writeNv21(image, nv21)
+            val layoutSize = inputLayoutSize(image)
+            val capacity = runCatching { c.getInputBuffer(index)?.capacity() ?: 0 }.getOrDefault(0)
+            if (capacity > 0) layoutSize.coerceAtMost(capacity) else layoutSize
+        } catch (t: Throwable) {
+            // Never leave an input Image/buffer checked out on failure.
+            Log.w(TAG, "timelapse frame write failed", t)
+            runCatching { c.queueInputBuffer(index, 0, 0, ptsUs(), 0) }
+            return
+        }
+        c.queueInputBuffer(index, 0, queuedSize, ptsUs(), 0)
         frameIndex++
         drain(endOfStream = false)
+    }
+
+    /**
+     * Bytes actually occupied by the encoder's Image layout, which may be
+     * larger than width*height*3/2 when rowStride has hardware alignment
+     * padding (e.g. 1080-pixel rows padded to 1088). Queueing the packed size
+     * can truncate the final rows/chroma on encoders that honour strides.
+     */
+    private fun inputLayoutSize(image: Image): Int {
+        val planes = image.planes
+        var size = width * height * 3 / 2
+        fun planeEnd(plane: Image.Plane, cols: Int, rows: Int): Int {
+            if (cols <= 0 || rows <= 0) return 0
+            return (rows - 1) * plane.rowStride + (cols - 1) * plane.pixelStride + 1
+        }
+        if (planes.size >= 3) {
+            val yBytes = planeEnd(planes[0], width, height)
+            val chromaBytes = maxOf(
+                planeEnd(planes[1], width / 2, height / 2),
+                planeEnd(planes[2], width / 2, height / 2),
+            )
+            size = maxOf(size, yBytes + chromaBytes)
+        }
+        return size
     }
 
     private fun ptsUs() = frameIndex * 1_000_000L / fps
@@ -222,5 +292,23 @@ class TimelapseEncoder(
         const val KEY_FRAME_INTERVAL_SEC = 5
         /** All-keyframe 1080p stream: keeps detail for remux thinning and sharp stills. */
         const val INTRA_BIT_RATE = 24_000_000
+
+        fun resolveEncoderSize(requestedWidth: Int, requestedHeight: Int): Pair<Int, Int> {
+            val chosen = runCatching {
+                val probe = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                try {
+                    val caps = probe.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    val video = caps.videoCapabilities
+                    video?.let { v ->
+                        chooseEncoderSize(requestedWidth, requestedHeight) { w, h ->
+                            v.isSizeSupported(w, h)
+                        }
+                    }
+                } finally {
+                    runCatching { probe.release() }
+                }
+            }.getOrNull()
+            return chosen ?: (requestedWidth to requestedHeight)
+        }
     }
 }

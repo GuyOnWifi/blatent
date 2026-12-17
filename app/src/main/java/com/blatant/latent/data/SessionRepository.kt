@@ -166,6 +166,7 @@ class SessionRepository(private val db: AppDatabase) {
                     dao.upsert(SessionRow(
                         id = id, ownerId = me, startedAtSec = started,
                         durationSec = o.long("duration_secs") ?: 0L,
+                        endedAtSec = o.epochSec("ended_at"),
                         tag = tag, note = o.string("note"),
                         privacy = Privacy.fromWire(o.string("visibility")),
                         videoLocalPath = null, videoRemoteUrl = null,
@@ -252,7 +253,7 @@ class SessionRepository(private val db: AppDatabase) {
 
     private suspend fun push(me: String, row: SessionRow) {
         val workTypeId = row.tag?.takeIf { it.isNotBlank() }?.let { workTypeId(me, it) }
-        val endSec = row.startedAtSec + row.durationSec
+        val endSec = row.endedAtSec ?: (row.startedAtSec + row.durationSec)
         val endIso = Instant.ofEpochSecond(endSec).toString()
         val shared = row.privacy != Privacy.Private
         val publishedIso = Instant.ofEpochSecond(row.sharedAtSec ?: endSec).toString()
@@ -371,6 +372,7 @@ class SessionRepository(private val db: AppDatabase) {
         id = id,
         startedAtSec = startedAtSec,
         durationSec = durationSec,
+        endedAtSec = endedAtSec,
         tag = tag,
         note = note,
         privacy = privacy,
@@ -390,6 +392,7 @@ class SessionRepository(private val db: AppDatabase) {
         ownerId = ownerId,
         startedAtSec = startedAtSec,
         durationSec = durationSec,
+        endedAtSec = endedAtSec,
         tag = tag,
         note = note,
         privacy = privacy,
@@ -409,7 +412,7 @@ class SessionRepository(private val db: AppDatabase) {
         const val DELETED_KEEP_DAYS = 30L
         private const val HISTORY_PAGE = 500L
         private const val HISTORY_COLUMNS =
-            "id, owner_id, started_at, duration_secs, visibility, feed_published_at, note, " +
+            "id, owner_id, started_at, ended_at, duration_secs, visibility, feed_published_at, note, " +
                 "song:post_card->song, work_type:work_types(label, color), session_tags(label, seconds, sort_order)"
         /** Launch, sign-in and the profile all call syncOwnHistory; one at a time. */
         private val syncMutex = kotlinx.coroutines.sync.Mutex()

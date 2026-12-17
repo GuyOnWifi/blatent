@@ -75,8 +75,21 @@ object TagColors {
             synchronized(fetched) { fetched.clear() }
             scope.launch { runCatching { Prefs.setTagColorCache(null) } }
         }
+        if (userId != previous && previous != null) {
+            TagRepository.reset()
+        }
         publish()
-        if (userId != null) scope.launch { refresh(userId) }
+        if (userId != null) {
+            scope.launch { refresh(userId) }
+            TagRepository.refreshAsync(userId)
+        }
+    }
+
+    /** Native `work_types` rows for [ownerId] also colour and order their tags. */
+    fun observeWorkTypes(ownerId: String?, tags: List<TagType>) {
+        if (tags.isEmpty()) return
+        val sheet = TagStyles(tags.mapIndexed { i, tag -> TagStyle(tag.label, tag.argb, i) })
+        observeAll(ownerId, sheet)
     }
 
     /** [ownerId]'s colours, falling back to everyone else's for labels they haven't styled. */

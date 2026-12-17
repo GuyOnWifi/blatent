@@ -137,6 +137,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     // The sliders button opens the display pane, not the focus sheet.
     var showDisplayPane by rememberSaveable { mutableStateOf(false) }
     var showCancelSheet by rememberSaveable { mutableStateOf(false) }
+    var showDraftsSheet by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showDisplayPane) { showDisplayPane = false }
     var reviewOpen by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = reviewOpen) { reviewOpen = false }
@@ -750,7 +751,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             bottomInset = bottomInset,
             uprightRotation = uprightRotation,
             onControlsTop = { controlsTopPx = it },
-            onLibrary = { nav.navigate(Routes.PROFILE) { launchSingleTop = true } },
+            onLibrary = { showDraftsSheet = true },
             onPause = { RecordController.finish(context) },
             onClockMode = { showModeSheet = true },
             onToggleCamera = { toggleCamera() },
@@ -875,6 +876,16 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     }
 
     // ---- sheets & dialogs ---------------------------------------------------
+    if (showDraftsSheet) {
+        DraftsSheet(
+            onDismiss = { showDraftsSheet = false },
+            onOpen = { id ->
+                showDraftsSheet = false
+                nav.navigate(Routes.edit(id))
+            },
+        )
+    }
+
     if (showModeSheet) {
         ModeSheet(
             mode = mode,

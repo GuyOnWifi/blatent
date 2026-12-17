@@ -177,6 +177,12 @@ data class Session(
     val kudosCount: Int = 0,
     val commentCount: Int = 0,
     val sharedAtSec: Long? = null,
+    /**
+     * True while this session is a local draft: recorded and kept on this phone
+     * but not yet posted. Drafts are never pushed, uploaded or merged into cloud
+     * history; posting flips this to false and queues the normal upload.
+     */
+    val isDraft: Boolean = false,
     /** Attached song, pushed as `post_card.song`. */
     val song: Song? = null,
     /** The tag rows behind [tag], in the order the poster worked them. */

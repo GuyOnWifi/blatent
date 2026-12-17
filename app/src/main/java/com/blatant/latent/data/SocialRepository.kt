@@ -1072,8 +1072,8 @@ class SocialRepository(private val db: AppDatabase) {
         val rows = runCatchingCancellable { db.sessionDao().observeFor(owner).first() }
             .getOrNull().orEmpty()
         val row = rows.firstOrNull {
-            it.videoLocalPath != null || it.thumbnailLocalPath != null ||
-                it.videoRemoteUrl != null || it.thumbnailRemoteUrl != null
+            !it.draft && (it.videoLocalPath != null || it.thumbnailLocalPath != null ||
+                it.videoRemoteUrl != null || it.thumbnailRemoteUrl != null)
         } ?: return null
         return NudgeClip(
             mediaId = null,

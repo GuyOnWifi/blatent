@@ -55,6 +55,7 @@ import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.StatsRepository
 import com.blatant.latent.data.local.AppDatabase
+import com.blatant.latent.data.remote.MediaUploads
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.ui.Routes
 import io.github.jan.supabase.auth.auth
@@ -180,26 +181,33 @@ fun EditScreen(nav: NavHostController, sessionId: String) {
         TopBar(
             onClose = { nav.popBackStack() },
             onDone = {
-                // ✓ means "I'm done with this session": it is saved, tagged, and
-                // pushed to the backend so your friends can see it if you chose
-                // Friends/Group. It used to only export an mp4 and open a share
-                // sheet, which looked like nothing was uploaded at all.
+                // ✓ is the "post it" action. A recording saved as a local draft
+                // only becomes a posted session here: mark it posted, flush any
+                // pending caption/tag/privacy, push the row and upload its media.
                 scope.launch {
                     val repo = SessionRepository(AppDatabase.instance)
                     val fresh = repo.get(sessionId)
                     // Flush any pending edits now so the toast and the upload reflect
                     // what is on screen, not what the debounce last wrote.
-                    val saved = if (fresh != null && draftReady) {
-                        val updated = fresh.copy(
+                    val edited = if (fresh != null && draftReady) {
+                        fresh.copy(
                             note = draftNote.trim().ifBlank { null },
                             tag = draftTag,
                             privacy = draftPrivacy,
                         )
-                        if (updated != fresh) repo.save(updated)
-                        updated
                     } else fresh
+                    val saved = edited?.copy(isDraft = false)
                     if (saved != null) {
+                        if (saved != fresh) repo.save(saved)
                         runCatching { repo.pushDirty() }
+                        runCatching {
+                            MediaUploads.upload(
+                                sessionId = saved.id,
+                                videoPath = saved.videoLocalPath,
+                                thumbPath = saved.thumbnailLocalPath,
+                                durationSec = saved.durationSec,
+                            )
+                        }
                         android.widget.Toast.makeText(
                             context,
                             when (saved.privacy) {
@@ -364,6 +372,7 @@ private fun SessionDetails(
     var privacy by remember(sessionId) { mutableStateOf(Privacy.Private) }
     var song by remember(sessionId) { mutableStateOf<com.blatant.latent.data.Song?>(null) }
     var pickingSong by remember(sessionId) { mutableStateOf(false) }
+    var showTags by remember(sessionId) { mutableStateOf(false) }
     var ready by remember(sessionId) { mutableStateOf(false) }
 
     LaunchedEffect(initial) {
@@ -447,6 +456,16 @@ private fun SessionDetails(
                     )
                 }
             }
+            Text(
+                "＋",
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(LatentColors.Control)
+                    .clickable { showTags = true }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
+                color = LatentColors.Text2,
+            )
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -487,6 +506,13 @@ private fun SessionDetails(
             current = song,
             onPick = { song = it; pickingSong = false },
             onDismiss = { pickingSong = false },
+        )
+    }
+    if (showTags) {
+        com.blatant.latent.feature.tags.TagsSheet(
+            selectedTag = tag,
+            onSelect = { tag = it },
+            onDismiss = { showTags = false },
         )
     }
 }

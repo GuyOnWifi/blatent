@@ -7,12 +7,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.Rect
-import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
-import android.hardware.camera2.CaptureResult
-import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
 import android.graphics.ImageFormat
 import android.graphics.YuvImage
@@ -28,8 +26,10 @@ import androidx.camera.camera2.interop.applyCamera2InteropAsync
 import androidx.camera.camera2.interop.cameraCharacteristics
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
 import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -63,6 +63,36 @@ import kotlin.math.max
 /** What a finished recording left on disk. Either may be missing. */
 data class RecordedMedia(val videoPath: String?, val thumbnailPath: String?)
 
+/**
+ * Rotation to apply to analysis frames before encoding. The start pose adds to
+ * the back lens's sensor rotation, while the front lens rotates the opposite
+ * way (and is mirrored after rotation in [CameraRecorder.transformYuv]).
+ */
+internal fun encodeRotationDegrees(
+    front: Boolean,
+    rotationDegrees: Int,
+    sessionStartOrientation: Int,
+): Int {
+    val rotation = ((rotationDegrees % 360) + 360) % 360
+    val start = ((sessionStartOrientation % 360) + 360) % 360
+    return if (front) (rotation - start + 360) % 360 else (rotation + start) % 360
+}
+
+/**
+ * Picks the mains anti-banding mode to request. AUTO is the only safe choice
+ * without knowing the local mains frequency (50 vs 60 Hz); null leaves the
+ * lens's default alone when the mode is not advertised.
+ */
+internal fun pickAntibandingMode(available: IntArray, autoMode: Int): Int? =
+    if (autoMode in available) autoMode else null
+
+/**
+ * Whether the lens can run a triggered AF scan that CameraX can lock. Fixed
+ * focus lenses only advertise OFF (and no AF regions), so leave them alone.
+ */
+internal fun canTriggerFocusLock(availableAfModes: IntArray, autoMode: Int, maxAfRegions: Int): Boolean =
+    maxAfRegions > 0 && autoMode in availableAfModes
+
 /** The lens's supported zoom range and where we currently are. */
 data class ZoomInfo(
     val ratio: Float = 1f,
@@ -90,9 +120,6 @@ object CameraRecorder {
 
     private const val TAG = "CameraRecorder"
 
-
-    /** Face metering only needs to follow at a few Hz; avoid reconfiguring the stream every frame. */
-    private const val FACE_METERING_INTERVAL_MS = 1_200L
 
     /**
      * Temporal averaging: up to this many YUV frames from each save window are
@@ -124,8 +151,10 @@ object CameraRecorder {
      * callback from a previous camera/lens can never update the new one.
      */
     @Volatile private var cameraGeneration = 0
-    @Volatile private var lastMeteringRect: Rect? = null
-    @Volatile private var lastMeteringUpdateAtMs = 0L
+    /** Generation whose Camera2Interop options are applied and ready for a focus trigger. */
+    @Volatile private var tunedGeneration = -1
+    @Volatile private var focusLockSupported = false
+    @Volatile private var focusTriggeredGeneration = -1
 
     private val _front = MutableStateFlow(true)
     /** true for the selfie lens, the default: Latent films you working. */
@@ -144,9 +173,7 @@ object CameraRecorder {
         if (prev.minRatio != min || prev.maxRatio != max || prev.ratio != clamped) {
             _zoom.value = ZoomInfo(clamped, min, max)
             if (clamped != prev.ratio) {
-                camera?.cameraControl?.let { ctrl ->
-                    runCatching { ctrl.setZoomRatio(clamped) }
-                }
+                camera?.let { applyZoom(it, clamped) }
             }
         }
     }
@@ -296,8 +323,17 @@ object CameraRecorder {
         val base = min.coerceAtLeast(0.01f)
         val ratio = (base * requested.coerceAtLeast(0.1f)).coerceIn(min, max)
         _zoom.value = ZoomInfo(ratio, min, max)
-        camera?.cameraControl?.let { ctrl ->
-            runCatching { ctrl.setZoomRatio(ratio) }
+        camera?.let { applyZoom(it, ratio) }
+    }
+
+    /** Applies zoom, then re-focuses once the new framing has settled. */
+    private fun applyZoom(target: Camera, ratio: Float) {
+        runCatching {
+            val future = target.cameraControl.setZoomRatio(ratio)
+            future.addListener({
+                runCatching { future.get() }
+                triggerFocusLock(target, cameraGeneration, force = true)
+            }, ContextCompat.getMainExecutor(appContext))
         }
     }
 
@@ -701,8 +737,7 @@ object CameraRecorder {
         if (!wanted) {
             if (bound) {
                 cameraGeneration++
-                lastMeteringRect = null
-                lastMeteringUpdateAtMs = 0L
+                focusLockSupported = false
                 zoomObserved?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
                 zoomObserved = null
                 camera = null
@@ -718,8 +753,7 @@ object CameraRecorder {
         val wantFront = resolveLens(p, _front.value)
         if (!bound || boundFront != wantFront) {
             cameraGeneration++
-            lastMeteringRect = null
-            lastMeteringUpdateAtMs = 0L
+            focusLockSupported = false
             zoomObserved?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
             zoomObserved = null
             camera = null
@@ -746,8 +780,8 @@ object CameraRecorder {
                     _zoom.value = ZoomInfo(ratio, min, max)
                 }
                 val info = _zoom.value
-                runCatching { newCamera.cameraControl.setZoomRatio(info.clamp(info.ratio)) }
-                applyCameraTuning(newCamera, wantFront)
+                applyZoom(newCamera, info.clamp(info.ratio))
+                applyCameraTuning(newCamera)
             }
         }
 
@@ -755,6 +789,9 @@ object CameraRecorder {
         if (capturing && !analyzerSet) {
             analysis.setAnalyzer(executor, ::onFrame)
             analyzerSet = true
+            // Re-run the one-shot AF scan when recording starts/resumes: the
+            // subject may have moved while the preview was sitting on the lock.
+            camera?.let { triggerFocusLock(it, cameraGeneration, force = true) }
         } else if (!capturing && analyzerSet) {
             analysis.clearAnalyzer()
             analyzerSet = false
@@ -775,7 +812,7 @@ object CameraRecorder {
      * logged and simply leave CameraX's defaults in place.
      */
     @Suppress("DEPRECATION")
-    private fun applyCameraTuning(target: Camera, front: Boolean) {
+    private fun applyCameraTuning(target: Camera) {
         val info = target.cameraInfo
         val lowLightSupported = runCatching {
             val pm = appContext.packageManager
@@ -783,10 +820,13 @@ object CameraRecorder {
             hasCameraFeature && info.isLowLightBoostSupported()
         }.getOrDefault(false)
         if (lowLightSupported) {
+            // Low Light Boost switches the whole exposure/tone curve on and off
+            // with ambient brightness, which reads as sudden brightness jumps
+            // between timelapse frames. Keep it off for the recording stream.
             runCatching {
-                val boost = target.cameraControl.enableLowLightBoostAsync(true)
+                val boost = target.cameraControl.enableLowLightBoostAsync(false)
                 boost.addListener({
-                    runCatching { boost.get() }.onFailure { Log.w(TAG, "low light boost failed", it) }
+                    runCatching { boost.get() }.onFailure { Log.w(TAG, "low light boost off failed", it) }
                 }, ContextCompat.getMainExecutor(appContext))
             }.onFailure { Log.w(TAG, "low light boost unavailable", it) }
         }
@@ -795,55 +835,35 @@ object CameraRecorder {
         val activeArray = runCatching {
             ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         }.getOrNull()
-        val centralAe = activeArray?.let { centralMeteringRect(it) }
+        val maxAeRegions = runCatching {
+            ch.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+        }.getOrDefault(0)
+        // One fixed central region for the whole session. Moving the AE region
+        // with the detected face made auto-exposure chase face-box jitter and
+        // re-meter the background whenever the face left the frame.
+        val centralAe = if (maxAeRegions > 0) activeArray?.let { centralMeteringRect(it) } else null
 
-        val faceDetectMode = if (front) runCatching {
-            val maxFaces = ch.get(CameraCharacteristics.STATISTICS_INFO_MAX_FACE_COUNT) ?: 0
-            val modes = ch.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES) ?: intArrayOf()
-            when {
-                maxFaces <= 0 -> null
-                modes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE) ->
-                    CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
-                modes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL) ->
-                    CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL
-                else -> null
-            }
-        }.getOrNull() else null
-
-        if (front) {
-            lastMeteringRect = centralAe?.rect
-            lastMeteringUpdateAtMs = 0L
-        }
         val generation = cameraGeneration
-        val faceCallback: CameraCaptureSession.CaptureCallback? = if (front && activeArray != null && faceDetectMode != null) {
-            val active = activeArray
-            object : CameraCaptureSession.CaptureCallback() {
-                override fun onCaptureCompleted(
-                    session: CameraCaptureSession,
-                    request: CaptureRequest,
-                    result: TotalCaptureResult,
-                ) {
-                    if (generation != cameraGeneration || camera !== target) return
-                    val faces = runCatching { result.get(CaptureResult.STATISTICS_FACES) }.getOrNull()
-                    val face = faces
-                        ?.mapNotNull { f -> runCatching { f.bounds }.getOrNull() }
-                        ?.filter { it.width() > 0 && it.height() > 0 }
-                        ?.maxByOrNull { it.width().toLong() * it.height().toLong() }
-                    val region = if (face != null) faceMeteringRect(face, active) else centralMeteringRect(active)
-                    region ?: return
-                    maybeApplyFaceMetering(target, generation, region, active)
-                }
-            }
-        } else {
-            null
-        }
+        val afModes = runCatching {
+            ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+        }.getOrDefault(intArrayOf())
+        val maxAfRegions = runCatching {
+            ch.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+        }.getOrDefault(0)
+        val afLockSupported = canTriggerFocusLock(
+            availableAfModes = afModes,
+            autoMode = CaptureRequest.CONTROL_AF_MODE_AUTO,
+            maxAfRegions = maxAfRegions,
+        )
+        focusLockSupported = afLockSupported
+        tunedGeneration = -1
 
         val fpsRange = runCatching {
             val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
-            // Keep the live preview smooth: prefer [30,30] (then [15,30])
-            // rather than pinning the session to [15,15], which made the
-            // viewfinder visibly choppy. Low-light noise is still handled by
-            // the temporal frame averaging; [15,15] is only a last resort.
+            // Keep the live preview and analysis cadence smooth: prefer [30,30]
+            // (then [15,30]) rather than pinning the session to [15,15], which
+            // made the viewfinder visibly choppy. A fixed 30 fps cadence also
+            // keeps per-window frame averaging regular; [15,15] is a last resort.
             ranges.firstOrNull { it.lower == 30 && it.upper == 30 }
                 ?: ranges.firstOrNull { it.lower == 15 && it.upper == 30 }
                 ?: ranges.firstOrNull { it.lower == 15 && it.upper == 15 }
@@ -851,26 +871,10 @@ object CameraRecorder {
                     .maxByOrNull { it.upper * 100 + it.lower }
         }.getOrNull()
 
-        val afMode = if (front) runCatching {
-            val modes = ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
-            when {
-                modes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) ->
-                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                modes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) ->
-                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                else -> null
-            }
-        }.getOrNull() else null
-
-        // Scene mode FACE_PRIORITY overrides AE/AF/AWB modes, so only use it as a
-        // fallback when hardware face statistics aren't available and Low Light
-        // Boost doesn't need CameraX's own AE mode.
-        val sceneFacePriority = front && faceCallback == null && !lowLightSupported &&
-            supports(
-                ch,
-                CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES,
-                CaptureRequest.CONTROL_SCENE_MODE_FACE_PRIORITY,
-            )
+        val antibandingMode = runCatching {
+            val modes = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES) ?: intArrayOf()
+            pickAntibandingMode(modes, CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO)
+        }.getOrNull()
 
         runCatching {
             val future = target.cameraControl.applyCamera2InteropAsync {
@@ -928,59 +932,70 @@ object CameraRecorder {
                         CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF,
                     )
                 }
-                // AE target range 15-30 fps (when the lens supports it) lets exposures run
-                // longer in dim light instead of pinning the sensor at 30 fps.
                 fpsRange?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
 
-                if (front) {
-                    afMode?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, it) }
-                    if (supports(ch, CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES, CaptureRequest.CONTROL_AWB_MODE_AUTO)) {
-                        setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
-                    }
-                    // Low Light Boost via Camera2Interop: only when the lens advertises
-                    // support and the AE mode exists in its available modes. runCatching
-                    // around the interop call keeps unsupported HALs from crashing.
-                    if (lowLightSupported && supports(
-                            ch,
-                            CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES,
-                            CaptureRequest.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY,
-                        )
-                    ) {
-                        runCatching {
-                            setCaptureRequestOption(
-                                CaptureRequest.CONTROL_AE_MODE,
-                                CaptureRequest.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY,
-                            )
-                        }.onFailure { Log.w(TAG, "low light boost option failed", it) }
-                    }
-                    // When Low Light Boost is available, let CameraX drive the AE mode:
-                    // enabling boost switches it to ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY.
-                    if (!lowLightSupported &&
-                        supports(ch, CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES, CaptureRequest.CONTROL_AE_MODE_ON)
-                    ) {
-                        setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                    }
-                    if (sceneFacePriority) {
-                        setCaptureRequestOption(
-                            CaptureRequest.CONTROL_SCENE_MODE,
-                            CaptureRequest.CONTROL_SCENE_MODE_FACE_PRIORITY,
-                        )
-                    }
-                    // Continuous AE metering over the central 90% of the frame until face
-                    // statistics move the metering region onto the face.
-                    centralAe?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it)) }
-                    if (faceDetectMode != null) {
-                        setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, faceDetectMode)
-                    }
-                    if (faceCallback != null) {
-                        setRepeatingCaptureCallback(executor, faceCallback)
-                    }
+                // Keep exposure/WB in plain AUTO on both lenses, with scene
+                // overrides disabled: FACE_PRIORITY and Low Light Boost both
+                // change the AE/AWB response mid-recording and cause pumping.
+                if (supports(ch, CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES, CaptureRequest.CONTROL_SCENE_MODE_DISABLED)) {
+                    setCaptureRequestOption(CaptureRequest.CONTROL_SCENE_MODE, CaptureRequest.CONTROL_SCENE_MODE_DISABLED)
                 }
+                if (supports(ch, CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES, CaptureRequest.CONTROL_AE_MODE_ON)) {
+                    setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                }
+                if (supports(ch, CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES, CaptureRequest.CONTROL_AWB_MODE_AUTO)) {
+                    setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+                }
+                // Align exposure times with the local mains waveform where the
+                // HAL supports it; otherwise short exposures beat against 50/60 Hz.
+                antibandingMode?.let {
+                    setCaptureRequestOption(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, it)
+                }
+                centralAe?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it)) }
+                // AF is triggered and locked through CameraX's FocusMeteringAction
+                // (see triggerFocusLock), which drives AUTO + AF_TRIGGER itself.
             }
             future.addListener({
                 runCatching { future.get() }.onFailure { Log.w(TAG, "camera2 tuning failed", it) }
+                if (generation == cameraGeneration && camera === target) {
+                    tunedGeneration = generation
+                    triggerFocusLock(target, generation, force = false)
+                }
             }, ContextCompat.getMainExecutor(appContext))
-        }.onFailure { Log.w(TAG, "camera2 tuning unavailable", it) }
+        }.onFailure {
+            Log.w(TAG, "camera2 tuning unavailable", it)
+            if (generation == cameraGeneration && camera === target) {
+                tunedGeneration = generation
+                triggerFocusLock(target, generation, force = false)
+            }
+        }
+    }
+
+    /**
+     * One-shot AF trigger then lock for either lens. CameraX's
+     * FocusMeteringAction with an AF-only center point sets AF_MODE_AUTO and
+     * triggers a scan; [FocusMeteringAction.Builder.disableAutoCancel] keeps
+     * the resulting focus lock until the next explicit trigger (session start,
+     * resume, zoom or lens change) instead of continuously hunting.
+     */
+    private fun triggerFocusLock(target: Camera, generation: Int, force: Boolean) {
+        if (generation != cameraGeneration || camera !== target) return
+        if (tunedGeneration != generation || !focusLockSupported) return
+        if (!force && focusTriggeredGeneration == generation) return
+        focusTriggeredGeneration = generation
+        runCatching {
+            val factory = object : MeteringPointFactory() {
+                override fun convertPoint(x: Float, y: Float): PointF = PointF(x, y)
+            }
+            val point = factory.createPoint(0.5f, 0.5f)
+            val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
+                .disableAutoCancel()
+                .build()
+            val future = target.cameraControl.startFocusAndMetering(action)
+            future.addListener({
+                runCatching { future.get() }.onFailure { Log.w(TAG, "focus lock failed", it) }
+            }, ContextCompat.getMainExecutor(appContext))
+        }.onFailure { Log.w(TAG, "focus lock unavailable", it) }
     }
 
     private fun supports(
@@ -1003,77 +1018,19 @@ object CameraRecorder {
         }.getOrNull()
     }
 
-    /** A padded metering rectangle around a detected face, clamped to the active array. */
-    private fun faceMeteringRect(face: Rect, active: Rect): MeteringRectangle? {
-        if (active.width() <= 0 || active.height() <= 0) return null
-        if (face.width() <= 0 || face.height() <= 0) return null
-        val padX = max(face.width() * 0.15f, active.width() * 0.05f).toInt()
-        val padY = max(face.height() * 0.15f, active.height() * 0.05f).toInt()
-        val left = (face.left - padX).coerceIn(active.left, active.right - 1)
-        val top = (face.top - padY).coerceIn(active.top, active.bottom - 1)
-        val right = (face.right + padX).coerceIn(left + 1, active.right)
-        val bottom = (face.bottom + padY).coerceIn(top + 1, active.bottom)
-        return runCatching {
-            MeteringRectangle(Rect(left, top, right, bottom), MeteringRectangle.METERING_WEIGHT_MAX)
-        }.getOrNull()
-    }
-
-    private fun meteringMoved(prev: Rect, next: Rect, active: Rect): Boolean {
-        // A wider deadband: exposure regions should follow a person across the
-        // frame, not chase a few pixels of face-box jitter (that pumped AE).
-        val thresholdX = active.width() * 0.08f
-        val thresholdY = active.height() * 0.08f
-        return abs(prev.centerX() - next.centerX()) > thresholdX ||
-            abs(prev.centerY() - next.centerY()) > thresholdY ||
-            abs(prev.width() - next.width()) > active.width() * 0.1f ||
-            abs(prev.height() - next.height()) > active.height() * 0.1f
-    }
-
-    /** Runs on [executor]'s capture callback; rate-limits region updates. */
-    private fun maybeApplyFaceMetering(
-        target: Camera,
-        generation: Int,
-        region: MeteringRectangle,
-        active: Rect,
-    ) {
-        val now = SystemClock.elapsedRealtime()
-        val prev = lastMeteringRect
-        if (prev != null) {
-            if (!meteringMoved(prev, region.rect, active)) return
-            if (now - lastMeteringUpdateAtMs < FACE_METERING_INTERVAL_MS) return
-        }
-        lastMeteringUpdateAtMs = now
-        lastMeteringRect = region.rect
-        main.launch { applyFaceMetering(target, generation, region) }
-    }
-
-    private fun applyFaceMetering(target: Camera, generation: Int, region: MeteringRectangle) {
-        if (generation != cameraGeneration || camera !== target) return
-        runCatching {
-            val future = target.cameraControl.applyCamera2InteropAsync {
-                // Exposure only. Writing CONTROL_AF_REGIONS from every face frame
-                // made the front camera start a fresh AF scan each time the detected
-                // face wobbled, which read as constant re-focusing on the Pixel.
-                // Continuous-video AF keeps tracking the subject on its own, and the
-                // lens only moves when the scene or the lens actually changes.
-                setCaptureRequestOption(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
-            }
-            future.addListener({
-                runCatching { future.get() }.onFailure { Log.w(TAG, "face metering update failed", it) }
-            }, ContextCompat.getMainExecutor(appContext))
-        }.onFailure { Log.w(TAG, "face metering update failed", it) }
-    }
-
     /**
      * Runs on [executor]. The analysis stream delivers 15-30 YUV frames per
      * second while the timelapse wants one every paced interval. Instead of
      * throwing frames away, up to [MAX_AVERAGE_FRAMES] frames from each save
      * window are buffered and averaged into one timelapse frame: simple
      * per-pixel mean in NV21 (Y, then VU), which cuts sensor/ISO noise by
-     * roughly sqrt(N) without touching exposure or colour. The very first
-     * frame of a session is still saved immediately so short sessions get a
-     * picture. Sizes are checked defensively; a mismatch just resets the
-     * accumulator.
+     * roughly sqrt(N) without touching exposure or colour. Averaging also
+     * smooths residual frame-to-frame brightness ripple from mains flicker
+     * when the window spans whole 50/60 Hz cycles, but it cannot remove
+     * within-frame rolling-shutter banding; the AE anti-banding mode above is
+     * still what keeps the exposure itself clean. The very first frame of a
+     * session is still saved immediately so short sessions get a picture.
+     * Sizes are checked defensively; a mismatch just resets the accumulator.
      */
     private fun onFrame(proxy: ImageProxy) {
         val enc = encoder
@@ -1135,10 +1092,16 @@ object CameraRecorder {
             } else if (proxy.width <= 0 || proxy.height <= 0) {
                 null
             } else {
-                // Encode-path rotation only: add the locked start pose to the
-                // camera's own rotation so a sideways-started clip lands upright
-                // at 1280x720. The preview use case is untouched.
-                val encodeRotation = (proxy.imageInfo.rotationDegrees + sessionStartOrientation) % 360
+                // Encode-path rotation only: combine the locked start pose with
+                // the camera's own rotation so a sideways-started clip lands
+                // upright at 1280x720. The front lens rotates the other way;
+                // mirrorFrames also identifies the bound front lens. The preview
+                // use case is untouched.
+                val encodeRotation = encodeRotationDegrees(
+                    front = mirrorFrames,
+                    rotationDegrees = proxy.imageInfo.rotationDegrees,
+                    sessionStartOrientation = sessionStartOrientation,
+                )
                 transformYuv(proxy, encodeRotation, mirrorFrames, w, h, scratch)
                 scratch
             }

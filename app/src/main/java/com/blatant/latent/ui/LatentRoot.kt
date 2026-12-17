@@ -107,6 +107,7 @@ import com.blatant.latent.feature.edit.EditScreen
 import com.blatant.latent.feature.friends.FriendsOfScreen
 import com.blatant.latent.feature.friends.FriendsScreen
 import com.blatant.latent.feature.friends.SearchPeopleScreen
+import com.blatant.latent.feature.history.HistoryScreen
 import com.blatant.latent.feature.home.HomeScreen
 import com.blatant.latent.feature.messages.ChatScreen
 import com.blatant.latent.feature.messages.MessagesScreen
@@ -123,6 +124,7 @@ object Routes {
     const val RECORD = "record"
     const val PROFILE = "profile"
     const val SESSION = "session/{sessionId}"
+    const val HISTORY = "history/{sessionId}"
     const val FRIEND = "friend/{handle}"
     const val EDIT = "edit/{sessionId}"
     const val SETTINGS = "settings"
@@ -139,6 +141,7 @@ object Routes {
     const val CHAT = "chat/{conversationId}"
 
     fun session(id: String) = "session/$id"
+    fun history(id: String) = "history/$id"
     fun friend(handle: String) = "friend/$handle"
     fun edit(id: String) = "edit/$id"
     fun friendsOf(handle: String) = "friends_of/$handle"
@@ -402,6 +405,9 @@ private fun LatentRootContent(nav: NavHostController, start: String?, splashUp: 
                     }
                     composable(Routes.SESSION) { entry ->
                         SessionDetailScreen(nav, entry.arguments?.getString("sessionId") ?: "")
+                    }
+                    composable(Routes.HISTORY) { entry ->
+                        HistoryScreen(nav, entry.arguments?.getString("sessionId") ?: "")
                     }
                     composable(Routes.EDIT) { entry ->
                         EditScreen(nav, entry.arguments?.getString("sessionId") ?: "")

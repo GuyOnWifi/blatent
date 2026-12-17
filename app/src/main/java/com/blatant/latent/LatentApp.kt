@@ -1,6 +1,7 @@
 package com.blatant.latent
 
 import android.app.Application
+import com.blatant.latent.data.DraftRules
 import com.blatant.latent.data.Prefs
 import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.ThumbSizing
@@ -53,11 +54,11 @@ class LatentApp : Application() {
                     repo.pushDirty()
                     // Cloud -> device: bring back sessions this install never had.
                     repo.syncOwnHistory()
-                    // Backfill: upload any locally recorded clip the cloud doesn't
-                    // have a media row for yet. One batched media query skips
-                    // everything already registered, instead of one query per
-                    // local session at launch.
-                    val clips = repo.sessions.first().filter { it.videoLocalPath != null }
+                    // Backfill: upload any posted local clip the cloud doesn't
+                    // have a media row for yet. Drafts are never uploaded here.
+                    // One batched media query skips everything already registered,
+                    // instead of one query per local session at launch.
+                    val clips = DraftRules.backfillClips(repo.sessions.first())
                     if (clips.isNotEmpty()) {
                         val uploaded = MediaUploads.uploadedSessionIds(clips.map { it.id })
                         for (s in clips) {

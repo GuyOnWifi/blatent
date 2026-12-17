@@ -80,12 +80,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.formatClock
 import com.blatant.latent.data.LiveNowUser
+import com.blatant.latent.feature.session.isLandscapeFrame
 import kotlinx.coroutines.delay
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -113,10 +115,19 @@ internal fun ClipPlayer(
     val context = LocalContext.current
     val player = remember { ExoPlayer.Builder(context).build() }
     var ended by remember { mutableStateOf(false) }
+    var landscape by remember { mutableStateOf(false) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 ended = playbackState == Player.STATE_ENDED
+            }
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                landscape = isLandscapeFrame(
+                    videoSize.width,
+                    videoSize.height,
+                    videoSize.unappliedRotationDegrees,
+                    videoSize.pixelWidthHeightRatio,
+                )
             }
         }
         player.addListener(listener)
@@ -128,6 +139,7 @@ internal fun ClipPlayer(
     LaunchedEffect(path, version) {
         if (path != null) {
             ended = false
+            landscape = false
             player.setMediaItem(MediaItem.fromUri(Uri.fromFile(java.io.File(path))))
             player.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             player.prepare()
@@ -156,7 +168,17 @@ internal fun ClipPlayer(
                     this.player = player
                 }
             },
-            update = { it.player = player },
+            update = {
+                it.player = player
+                it.resizeMode = if (landscape) {
+                    androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                } else {
+                    androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                }
+                it.setBackgroundColor(
+                    if (landscape) android.graphics.Color.BLACK else android.graphics.Color.TRANSPARENT
+                )
+            },
         )
         if (replayButton) {
             AnimatedVisibility(

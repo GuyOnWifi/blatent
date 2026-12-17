@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 
 /**
  * Sessions are written to Room first — the phone is the source of truth —
@@ -36,14 +37,24 @@ class SessionRepository(private val db: AppDatabase) {
 
     private val dao = db.sessionDao()
 
-    /** Everything you recorded on this account, except posts in Recently deleted. */
+    /** Posted sessions on this account, except posts in Recently deleted. */
     @OptIn(ExperimentalCoroutinesApi::class)
     val sessions: Flow<List<Session>> =
         combine(
             Supabase.userId.flatMapLatest { owner -> dao.observeFor(owner) },
             Prefs.deletedSessions,
         ) { rows, gone ->
-            rows.filter { it.id !in gone }.map { it.toDomain() }
+            DraftRules.posted(rows.filter { it.id !in gone }.map { it.toDomain() })
+        }
+
+    /** Unposted local drafts for this phone, newest first. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val drafts: Flow<List<Session>> =
+        combine(
+            Supabase.userId.flatMapLatest { owner -> dao.observeDrafts(owner) },
+            Prefs.deletedSessions,
+        ) { rows, gone ->
+            DraftRules.visibleDrafts(rows.filter { it.id !in gone }.map { it.toDomain() })
         }
 
     /** Posts in Recently deleted, newest deletion first, with when they were deleted. */
@@ -83,7 +94,8 @@ class SessionRepository(private val db: AppDatabase) {
      * never uploaded until someone claims it.
      */
     suspend fun save(session: Session) {
-        dao.upsert(session.toRow(ownerId = Supabase.currentOwnerId(), dirty = true))
+        // Drafts stay off the push queue until posting flips isDraft to false.
+        dao.upsert(session.toRow(ownerId = Supabase.currentOwnerId(), dirty = !session.isDraft))
         // The daily reminder measures its gap from here; a new session also
         // un-stops the "we'll stop these for now" reminders.
         Prefs.bumpLastSessionSec(session.startedAtSec)
@@ -91,7 +103,8 @@ class SessionRepository(private val db: AppDatabase) {
 
     /** Only this account's sessions open; another account's id reads as missing. */
     suspend fun get(id: String): Session? =
-        dao.byIdFor(id, Supabase.currentOwnerId())?.toDomain()
+        (dao.byIdFor(id, Supabase.currentOwnerId())
+            ?: dao.byId(id)?.takeIf { it.ownerId == null && it.draft })?.toDomain()
 
     /** Deletes one session for good, local files included. */
     suspend fun delete(id: String) {
@@ -112,10 +125,11 @@ class SessionRepository(private val db: AppDatabase) {
     /**
      * Cloud -> device history. Fetches the signed-in account's own sessions
      * (private and unpublished included) and inserts the ones this device has
-     * no row for. Existing rows are never touched, so local media paths and
-     * unsynced edits survive. New rows get signed poster URLs, and rows that
-     * only exist in the cloud are re-signed on every call because the links
-     * expire after 15 minutes. Returns how many rows were inserted.
+     * no row for. Existing rows — including local drafts — are never touched,
+     * so local media paths, unsynced edits and unposted drafts survive. New rows
+     * get signed poster URLs, and rows that only exist in the cloud are
+     * re-signed on every call because the links expire after 15 minutes. Returns
+     * how many rows were inserted.
      */
     suspend fun syncOwnHistory(): Int {
         if (!Supabase.enabled) return 0
@@ -136,7 +150,8 @@ class SessionRepository(private val db: AppDatabase) {
                     .flatMap { dao.existingIds(it) }.toSet()
                 for (o in page) {
                     val id = o.string("id") ?: continue
-                    if (id in have) continue
+                    // Local rows (drafts included) are protected from being overwritten.
+                    if (!DraftRules.shouldInsertHistoryRow(have, id)) continue
                     val started = o.epochSec("started_at") ?: continue
                     val tag = o.arrayOf("session_tags")
                         .mapNotNull { t -> t.string("label")?.takeIf(String::isNotBlank)?.let { it to (t.long("seconds") ?: 0L) } }
@@ -221,6 +236,7 @@ class SessionRepository(private val db: AppDatabase) {
                 pushOwner = me
             }
             for (row in dao.dirtyRowsFor(me)) {
+                if (!DraftRules.pushable(row.draft)) continue
                 try {
                     push(me, row)
                     // Clear only the flag: never upsert the old snapshot over newer edits.
@@ -309,6 +325,7 @@ class SessionRepository(private val db: AppDatabase) {
 
     /** Your tag is a row in work_types; find it by label, or make it. */
     private suspend fun workTypeId(me: String, label: String): String {
+        syncWorkTypeCache()
         workTypes[label]?.let { return it }
         val table = Supabase.client.from("work_types")
         val found = table.select(Columns.raw("id, color")) {
@@ -326,9 +343,18 @@ class SessionRepository(private val db: AppDatabase) {
     }
 
     private val workTypes = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private var workTypesGeneration = -1L
 
     /** Whose id [workTypes] was filled for, so it is never reused across accounts. */
     private var pushOwner: String? = null
+
+    private fun syncWorkTypeCache() {
+        val generation = workTypeGeneration.get()
+        if (generation != workTypesGeneration) {
+            workTypes.clear()
+            workTypesGeneration = generation
+        }
+    }
 
     /**
      * Removes the timelapse and poster this row kept on disk. Without this the
@@ -355,6 +381,7 @@ class SessionRepository(private val db: AppDatabase) {
         kudosCount = kudosCount,
         commentCount = commentCount,
         sharedAtSec = sharedAtSec,
+        isDraft = draft,
         song = Song.parse(songJson),
     )
 
@@ -373,6 +400,7 @@ class SessionRepository(private val db: AppDatabase) {
         kudosCount = kudosCount,
         commentCount = commentCount,
         sharedAtSec = sharedAtSec,
+        draft = isDraft,
         songJson = song?.toJson()?.toString(),
         dirty = dirty,
     )
@@ -385,6 +413,12 @@ class SessionRepository(private val db: AppDatabase) {
                 "song:post_card->song, work_type:work_types(label, color), session_tags(label, seconds, sort_order)"
         /** Launch, sign-in and the profile all call syncOwnHistory; one at a time. */
         private val syncMutex = kotlinx.coroutines.sync.Mutex()
+        private val workTypeGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+        /** Drops every cached label -> work_type id after tags are renamed or deleted. */
+        fun invalidateWorkTypeCache() {
+            workTypeGeneration.incrementAndGet()
+        }
     }
 }
 

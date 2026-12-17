@@ -306,7 +306,7 @@ fun SettingsScreen(nav: NavHostController, startPane: String? = null) {
                     Pane.Privacy -> PrivacyPane(onOpen = open)
                     Pane.BlockedAccounts -> BlockedAccountsPane()
                     Pane.BlockedApps -> BlockedAppsPane()
-                    Pane.Tags -> TagsPane()
+                    Pane.Tags -> com.blatant.latent.feature.tags.TagsSettingsPane()
                     Pane.Deleted -> DeletedPane()
                 }
             }

@@ -61,6 +61,8 @@ data class SessionRow(
     val kudosCount: Int,
     val commentCount: Int,
     val sharedAtSec: Long?,
+    /** true while this session is an unposted phone-local draft. */
+    val draft: Boolean = false,
     /** `post_card.song` as JSON (see [com.blatant.latent.data.Song]); null = no song. */
     val songJson: String? = null,
     /** true while the cloud copy is missing or stale */
@@ -72,6 +74,10 @@ interface SessionDao {
     /** The rows that belong to [owner]; null is "recorded signed out, on this device". */
     @Query("SELECT * FROM sessions WHERE ownerId IS :owner ORDER BY startedAtSec DESC")
     fun observeFor(owner: String?): kotlinx.coroutines.flow.Flow<List<SessionRow>>
+
+    /** Unposted local drafts for [owner], plus drafts recorded signed out, newest first. */
+    @Query("SELECT * FROM sessions WHERE draft = 1 AND (ownerId IS :owner OR ownerId IS NULL) ORDER BY startedAtSec DESC")
+    fun observeDrafts(owner: String?): kotlinx.coroutines.flow.Flow<List<SessionRow>>
 
     /** Diagnostic only: across accounts. Never feed this to a screen. */
     @Query("SELECT * FROM sessions ORDER BY startedAtSec DESC")
@@ -93,34 +99,38 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE startedAtSec >= :since ORDER BY startedAtSec DESC")
     suspend fun since(since: Long): List<SessionRow>
 
-    @Query("SELECT COALESCE(SUM(durationSec), 0) FROM sessions WHERE startedAtSec >= :from AND startedAtSec < :to")
+    @Query("SELECT COALESCE(SUM(durationSec), 0) FROM sessions WHERE draft = 0 AND startedAtSec >= :from AND startedAtSec < :to")
     fun sumBetween(from: Long, to: Long): kotlinx.coroutines.flow.Flow<Long>
 
-    @Query("SELECT COUNT(*) FROM sessions WHERE startedAtSec >= :from AND startedAtSec < :to")
+    @Query("SELECT COUNT(*) FROM sessions WHERE draft = 0 AND startedAtSec >= :from AND startedAtSec < :to")
     fun countBetween(from: Long, to: Long): kotlinx.coroutines.flow.Flow<Int>
 
-    @Query("SELECT COALESCE(SUM(durationSec), 0) FROM sessions WHERE startedAtSec >= :from")
+    @Query("SELECT COALESCE(SUM(durationSec), 0) FROM sessions WHERE draft = 0 AND startedAtSec >= :from")
     fun totalSince(from: Long): kotlinx.coroutines.flow.Flow<Long>
 
     @Upsert
     suspend fun upsert(row: SessionRow)
 
-    /** Only the signed-in account's queue: signed-out rows wait for a claim. */
-    @Query("SELECT * FROM sessions WHERE ownerId = :owner AND dirty = 1 ORDER BY startedAtSec DESC")
+    /** Only the signed-in account's queue: signed-out rows wait for a claim, drafts are never queued. */
+    @Query("SELECT * FROM sessions WHERE ownerId = :owner AND dirty = 1 AND draft = 0 ORDER BY startedAtSec DESC")
     suspend fun dirtyRowsFor(owner: String): List<SessionRow>
 
     /** Clear only the dirty flag — never overwrite newer edits with a stale push snapshot. */
     @Query("UPDATE sessions SET dirty = 0 WHERE id = :id")
     suspend fun markClean(id: String)
 
-    @Query("SELECT COUNT(*) FROM sessions WHERE ownerId IS NULL")
+    @Query("SELECT COUNT(*) FROM sessions WHERE ownerId IS NULL AND draft = 0")
     fun observeUnownedCount(): kotlinx.coroutines.flow.Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM sessions WHERE ownerId IS NULL")
+    /** A deleted tag's sessions move to the catch-all tag, keeping their time. */
+    @Query("UPDATE sessions SET tag = :to, dirty = 1 WHERE tag = :from")
+    suspend fun reassignTag(from: String, to: String)
+
+    @Query("SELECT COUNT(*) FROM sessions WHERE ownerId IS NULL AND draft = 0")
     suspend fun unownedCount(): Int
 
-    /** Hands the device's account-less rows to [owner], marked for upload. Returns how many moved. */
-    @Query("UPDATE sessions SET ownerId = :owner, dirty = 1 WHERE ownerId IS NULL")
+    /** Hands the device's account-less posted rows to [owner], marked for upload. Drafts stay local. */
+    @Query("UPDATE sessions SET ownerId = :owner, dirty = 1 WHERE ownerId IS NULL AND draft = 0")
     suspend fun adoptUnowned(owner: String): Int
 
     @Query("DELETE FROM sessions WHERE id = :id")
@@ -130,13 +140,12 @@ interface SessionDao {
     @Query("SELECT id FROM sessions WHERE id IN (:ids)")
     suspend fun existingIds(ids: List<String>): List<String>
 
-    /** Cloud-only rows: the signed-in account's sessions with no media on this device. */
-    @Query("SELECT * FROM sessions WHERE ownerId = :owner AND videoLocalPath IS NULL AND thumbnailLocalPath IS NULL ORDER BY startedAtSec DESC LIMIT :limit")
+    /** Cloud-only rows: the signed-in account's posted sessions with no media on this device. */
+    @Query("SELECT * FROM sessions WHERE ownerId = :owner AND draft = 0 AND videoLocalPath IS NULL AND thumbnailLocalPath IS NULL ORDER BY startedAtSec DESC LIMIT :limit")
     suspend fun cloudOnlyFor(owner: String, limit: Int): List<SessionRow>
 
-    /** Touches only the signed-URL columns, so a concurrent edit is never overwritten. */
-    /** Song edits only touch the song and mark the row for push. */
-    @Query("UPDATE sessions SET songJson = :song, dirty = 1 WHERE id = :id")
+    /** Song edits only touch the song and mark posted rows for push; drafts stay local. */
+    @Query("UPDATE sessions SET songJson = :song, dirty = CASE WHEN draft = 1 THEN 0 ELSE 1 END WHERE id = :id")
     suspend fun setSong(id: String, song: String?)
 
     @Query("UPDATE sessions SET videoRemoteUrl = :video, thumbnailRemoteUrl = :thumb WHERE id = :id")
@@ -172,7 +181,7 @@ interface ProfileDao {
 
 @Database(
     entities = [SessionRow::class, ProfileRow::class],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -228,9 +237,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v6 adds [SessionRow.draft]. Existing rows default to 0 (already posted),
+         * so history and uploads for everything recorded before drafts existed
+         * carry on unchanged.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN draft INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "latent.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
     }
 }

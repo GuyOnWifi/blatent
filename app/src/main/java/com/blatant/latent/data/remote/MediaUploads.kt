@@ -1,6 +1,8 @@
 package com.blatant.latent.data.remote
 
 import com.blatant.latent.BuildConfig
+import com.blatant.latent.data.DraftRules
+import com.blatant.latent.data.local.AppDatabase
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
@@ -85,6 +87,12 @@ object MediaUploads {
         withContext(Dispatchers.IO) {
           uploadLocks.getOrPut(sessionId) { kotlinx.coroutines.sync.Mutex() }.withLock {
             runCatching {
+                // Defense in depth: an unposted local draft must never reach
+                // storage even if a caller forgets to filter it out.
+                val localDraft = runCatching {
+                    AppDatabase.instance.sessionDao().byId(sessionId)?.draft
+                }.getOrNull()
+                if (!DraftRules.uploadAllowed(localDraft)) return@withContext false
                 val session = Supabase.client.auth.currentSessionOrNull() ?: return@withContext false
                 val owner = Supabase.client.auth.currentUserOrNull()?.id ?: return@withContext false
                 val video = videoPath?.let(::File)?.takeIf { it.exists() && it.length() > 0 }

@@ -3,7 +3,6 @@ package com.blatant.latent.record
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
-import android.util.Log
 import androidx.core.content.ContextCompat
 import com.blatant.latent.data.Prefs
 import com.blatant.latent.data.Session
@@ -31,7 +30,7 @@ import java.io.File
 /**
  * The one place a session begins and ends. Wraps [SessionManager] (the clock)
  * with everything around it: the camera, the foreground service, quiet
- * notifications, and saving the finished work to Room and then the cloud.
+ * notifications, and saving the finished work to Room as a local draft until posted.
  *
  * The record screen, the notification's Finish button and the service's
  * auto-finish all come through here, so a session is saved exactly once.
@@ -42,8 +41,6 @@ import java.io.File
  * deadline passes.
  */
 object RecordController {
-
-    private const val TAG = "RecordController"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -444,10 +441,15 @@ object RecordController {
     private suspend fun saveDraftFromStore(app: Context, meta: ResumeWindowState): String? {
         val id = meta.sessionId ?: return null
         CameraRecorder.init(app)
-        val clip = runCatching { CameraRecorder.clipFor(id)?.absolutePath }.getOrNull()
+        // Recover any segments written before a process kill so the draft keeps
+        // its timelapse even when no live encoder survived.
+        val media = runCatching { CameraRecorder.endSession(id) }.getOrNull()
+        val clip = media?.videoPath?.takeIf { File(it).exists() && File(it).length() > 0 }
+            ?: runCatching { CameraRecorder.clipFor(id)?.absolutePath }.getOrNull()
             ?: meta.clipPath?.takeIf { File(it).exists() && File(it).length() > 0 }
-        val thumb = File(File(app.filesDir, "sessions"), "$id.jpg")
-            .takeIf { it.exists() && it.length() > 0 }?.absolutePath
+        val thumb = media?.thumbnailPath?.takeIf { File(it).exists() && File(it).length() > 0 }
+            ?: File(File(app.filesDir, "sessions"), "$id.jpg")
+                .takeIf { it.exists() && it.length() > 0 }?.absolutePath
         if (meta.durationSec < 1 && clip == null) return null
         return withContext(NonCancellable) {
             _saving.value = true
@@ -461,22 +463,13 @@ object RecordController {
                     durationSec = meta.durationSec,
                     videoLocalPath = clip,
                     thumbnailLocalPath = thumb,
+                    isDraft = true,
                 )
                 val full = base.copy(tag = tag, privacy = privacy ?: base.privacy)
                 val repo = SessionRepository(AppDatabase.instance)
                 withContext(Dispatchers.IO) { repo.save(full) }
-                _finishedId.value = full.id
-                scope.launch(Dispatchers.IO) {
-                    runCatching { repo.pushDirty() }.onFailure { Log.w(TAG, "cloud push failed", it) }
-                    runCatching {
-                        com.blatant.latent.data.remote.MediaUploads.upload(
-                            sessionId = full.id,
-                            videoPath = full.videoLocalPath,
-                            thumbPath = full.thumbnailLocalPath,
-                            durationSec = full.durationSec,
-                        )
-                    }.onFailure { Log.w(TAG, "media upload failed", it) }
-                }
+                // Stays a phone-local draft: no push and no media upload until
+                // the person opens it from Drafts and posts it.
                 full.id
             } finally {
                 _saving.value = false
@@ -489,9 +482,9 @@ object RecordController {
     }
 
     /**
-     * Ends the running session, closes the timelapse, and writes the session
-     * to Room (cloud push follows on its own). Returns the saved id, or null
-     * if there was nothing worth keeping.
+     * Ends the running session, closes the timelapse, and writes it to Room as
+     * a local draft (no push or upload until the person posts it). Returns the
+     * saved id, or null if there was nothing worth keeping.
      */
     suspend fun finishAndSave(context: Context): String? = withContext(NonCancellable) {
         val app = context.applicationContext
@@ -521,23 +514,13 @@ object RecordController {
                 privacy = privacy ?: session.privacy,
                 videoLocalPath = media.videoPath,
                 thumbnailLocalPath = media.thumbnailPath,
+                isDraft = true,
             )
             val repo = SessionRepository(AppDatabase.instance)
             withContext(Dispatchers.IO) { repo.save(full) }
+            // Stays a phone-local draft until posted from the editor; nothing
+            // is pushed or uploaded from the recording path.
             _finishedId.value = full.id
-            scope.launch(Dispatchers.IO) {
-                runCatching { repo.pushDirty() }.onFailure { Log.w(TAG, "cloud push failed", it) }
-                // Then put the clip in R2 and register its media row so friends
-                // can actually watch it (and this phone can re-fetch its poster).
-                runCatching {
-                    com.blatant.latent.data.remote.MediaUploads.upload(
-                        sessionId = full.id,
-                        videoPath = full.videoLocalPath,
-                        thumbPath = full.thumbnailLocalPath,
-                        durationSec = full.durationSec,
-                    )
-                }.onFailure { Log.w(TAG, "media upload failed", it) }
-            }
             full.id
         } finally {
             _saving.value = false

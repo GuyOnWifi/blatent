@@ -597,7 +597,10 @@ fun ProfileScreen(nav: NavHostController, handle: String?) {
                         }
                         gridRows(
                             sessions = gridSessions,
-                            onOpen = { nav.navigate(Routes.session(it.id)) },
+                            onOpen = { s ->
+                                if (ui.isMe) nav.navigate(Routes.history(s.id))
+                                else nav.navigate(Routes.session(s.id))
+                            },
                             onPerson = { h -> nav.navigate(Routes.friend(h)) },
                         )
                     }

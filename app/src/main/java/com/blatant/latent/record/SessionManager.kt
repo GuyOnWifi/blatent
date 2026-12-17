@@ -48,7 +48,7 @@ data class ActiveSession(
     /**
      * Physical device orientation (0/90/180/270 clockwise) when recording
      * started. Locks the saved clip's orientation for the whole session: 90/270
-     * -> landscape 1280x720 upright clip, 0 -> portrait 720x1280. Rotation
+     * -> landscape 1920x1080 upright clip, 0 -> portrait 1080x1920. Rotation
      * mid-session never changes it.
      */
     val startOrientationDegrees: Int = 0,

@@ -226,6 +226,27 @@ internal fun clockCaption(session: ActiveSession?, mode: SessionMode): String? =
     session?.phaseLabel
         ?: if (session == null && mode == SessionMode.POMODORO) "ROUND 1 · FOCUS" else null
 
+internal data class ClockScaleTargets(val active: Float = 1f, val dim: Float = 1f)
+
+/**
+ * Scale targets for the current clock text. [measuredForKey] must be the width
+ * captured for *this* text/style key; when a new key (longer text such as
+ * 59:59 -> 1:00:00, or 9:59 -> 10:00) has not been measured yet, hold the
+ * previous targets instead of scaling against the previous text's width.
+ */
+internal fun clockScaleTargets(
+    measuredForKey: Int?,
+    running: Boolean,
+    shortSidePx: Float,
+    previous: ClockScaleTargets,
+): ClockScaleTargets {
+    if (measuredForKey == null || measuredForKey <= 0) return previous
+    val ref = measuredForKey.toFloat()
+    val active = clockActiveScale(running, ref, shortSidePx)
+    val dim = clockDimScale(ref, shortSidePx, active)
+    return ClockScaleTargets(active, dim)
+}
+
 /** Clock scale while recording: about [CLOCK_ACTIVE_WIDTH] of the short side, never shrinking. */
 internal fun clockActiveScale(running: Boolean, clockRefWidthPx: Float, shortSidePx: Float): Float =
     if (running && clockRefWidthPx > 0f && shortSidePx > 0f) {

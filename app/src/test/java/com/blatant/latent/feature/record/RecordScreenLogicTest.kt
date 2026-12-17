@@ -178,6 +178,22 @@ class RecordScreenLogicTest {
     }
 
     @Test
+    fun clockScaleHoldsPreviousUntilNewTextIsMeasured() {
+        val previous = ClockScaleTargets(active = 2.7f, dim = 5f)
+        // New text length has no measured width yet: keep previous targets.
+        assertEquals(previous, clockScaleTargets(null, running = true, shortSidePx = 1000f, previous = previous))
+        assertEquals(previous, clockScaleTargets(0, running = true, shortSidePx = 1000f, previous = previous))
+        // Once measured, use only the new text's own width.
+        val next = clockScaleTargets(200, running = true, shortSidePx = 1000f, previous = previous)
+        assertEquals(1.35f, next.active, 1e-5f)
+        assertEquals(2.5f, next.dim, 1e-5f)
+        // Not running: no active growth, but dimmed size still from measured width.
+        val idle = clockScaleTargets(200, running = false, shortSidePx = 1000f, previous = previous)
+        assertEquals(1f, idle.active, 1e-6f)
+        assertEquals(2.5f, idle.dim, 1e-5f)
+    }
+
+    @Test
     fun clockScalesNeverShrink() {
         assertEquals(1f, clockActiveScale(false, 100f, 1000f), 1e-6f)
         assertEquals(1f, clockActiveScale(true, 0f, 1000f), 1e-6f)

@@ -22,8 +22,8 @@ import java.io.File
  */
 class TimelapseEncoder(
     private val output: File,
-    val width: Int = 720,
-    val height: Int = 1280,
+    val width: Int = 1080,
+    val height: Int = 1920,
     private val fps: Int = 30,
 ) {
     private var codec: MediaCodec? = null
@@ -217,10 +217,10 @@ class TimelapseEncoder(
         const val TAG = "TimelapseEncoder"
         const val TIMEOUT_US = 10_000L
 
-        /** Native clips run around 5.6 Mbps; 6 Mbps keeps 720p detail. */
-        const val BIT_RATE = 6_000_000
+        /** 1080p high-quality H.264. */
+        const val BIT_RATE = 14_000_000
         const val KEY_FRAME_INTERVAL_SEC = 5
-        /** All-keyframe stream: ~330 kbit per 720p frame at 30 fps. */
-        const val INTRA_BIT_RATE = 10_000_000
+        /** All-keyframe 1080p stream: keeps detail for remux thinning and sharp stills. */
+        const val INTRA_BIT_RATE = 24_000_000
     }
 }

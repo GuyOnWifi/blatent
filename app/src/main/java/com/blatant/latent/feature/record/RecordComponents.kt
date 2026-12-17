@@ -138,15 +138,34 @@ internal enum class ClockStyle(val id: String, val label: String) {
     }
 }
 
-/** The big session clock: Gambarino, warm white, M:SS under an hour then H:MM:SS. */
+/**
+ * The big session clock: Gambarino, warm white, M:SS under an hour then H:MM:SS.
+ * Tabular figures plus an invisible wide-digit mask keep the box width constant
+ * across digit changes, so the centred clock never jumps (most visible 0:59->1:00).
+ */
 @Composable
 private fun ClockText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        color = LatentColors.Paper,
-        style = style.copy(shadow = ScrimShadow, textAlign = TextAlign.Center),
-        modifier = modifier,
+    val clockStyle = style.copy(
+        shadow = ScrimShadow,
+        textAlign = TextAlign.Center,
+        fontFeatureSettings = "tnum",
     )
+    val mask = remember(text.length) {
+        text.map { if (it.isDigit()) '8' else it }.joinToString("")
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Text(
+            text = mask,
+            color = LatentColors.Paper,
+            style = clockStyle,
+            modifier = Modifier.graphicsLayer { alpha = 0f },
+        )
+        Text(
+            text = text,
+            color = LatentColors.Paper,
+            style = clockStyle,
+        )
+    }
 }
 
 /** The big session clock: warm white on the preview, in the chosen style. */

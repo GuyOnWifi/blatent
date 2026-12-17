@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -533,14 +534,25 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         var clockSize by remember { mutableStateOf(IntSize.Zero) }
         var groupHeightPx by remember { mutableStateOf(0) }
         // Width of the clock per text length and style, captured once, so the
-        // scale does not wobble as proportional digits tick; a new length
-        // (9:59 to 10:00) eases to its own scale.
+        // scale does not wobble as digits tick. A new length (59:59 -> 1:00:00,
+        // 9:59 -> 10:00) has no width yet: hold the previous scale targets
+        // until onSizeChanged measures this text instead of using the old text's
+        // width (which overshot and then animated back).
         val clockRefWidths = remember { mutableStateMapOf<String, Int>() }
         val clockKey = "${clockStyle.id}:${clockText.length}"
-        val clockRefW = (clockRefWidths[clockKey] ?: clockSize.width).toFloat()
         val shortSidePx = minOf(rootWidthPx, rootHeightPx).toFloat()
-        val activeScaleTarget = clockActiveScale(running, clockRefW, shortSidePx)
-        val dimScaleTarget = clockDimScale(clockRefW, shortSidePx, activeScaleTarget)
+        var heldClockTargets by remember { mutableStateOf(ClockScaleTargets()) }
+        val clockTargets = clockScaleTargets(
+            measuredForKey = clockRefWidths[clockKey],
+            running = running,
+            shortSidePx = shortSidePx,
+            previous = heldClockTargets,
+        )
+        SideEffect {
+            if (heldClockTargets != clockTargets) heldClockTargets = clockTargets
+        }
+        val activeScaleTarget = clockTargets.active
+        val dimScaleTarget = clockTargets.dim
         val activeScale by animateFloatAsState(
             targetValue = activeScaleTarget,
             animationSpec = tween(500, easing = FastOutSlowInEasing),

@@ -349,12 +349,16 @@ internal fun BoxScope.RecordBottomControls(
             )
         }
         if (showCamera) {
+            // Sideways the rotated labels need extra clearance from the
+            // upright record button so the selector never sits under it.
             ZoomPill(
                 ratio = zoom.ratio,
                 minRatio = zoom.minRatio,
                 maxRatio = zoom.maxRatio,
                 onPick = { CameraRecorder.setZoom(it) },
-                modifier = Modifier.padding(bottom = 12.dp),
+                modifier = Modifier.padding(
+                    bottom = if (isSideways(uiOrientation)) 48.dp else 12.dp,
+                ),
                 uprightRotation = uprightRotation,
             )
         }

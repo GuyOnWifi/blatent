@@ -761,6 +761,7 @@ internal fun LockedInPopout(
     onHide: () -> Unit,
     modifier: Modifier = Modifier,
     maxHeight: Dp = Dp.Unspecified,
+    onProfile: ((String) -> Unit)? = null,
 ) {
     if (users.isEmpty()) return
     val now = com.blatant.latent.feature.home.rememberNowSecState()
@@ -806,7 +807,7 @@ internal fun LockedInPopout(
             ) {
                 users.forEachIndexed { i, user ->
                     if (i > 0) Hairline()
-                    LockedInRow(user, now)
+                    LockedInRow(user, now) { handle -> onProfile?.invoke(handle) }
                 }
             }
             Hairline()
@@ -851,11 +852,20 @@ internal fun LockedInPopout(
 }
 
 @Composable
-private fun LockedInRow(user: LiveNowUser, now: androidx.compose.runtime.State<Long>) {
+private fun LockedInRow(
+    user: LiveNowUser,
+    now: androidx.compose.runtime.State<Long>,
+    onProfile: ((String) -> Unit)? = null,
+) {
     val name = user.displayName.ifBlank { user.handle }
     Row(
         Modifier
             .fillMaxWidth()
+            .then(
+                if (onProfile != null && user.handle.isNotBlank()) {
+                    Modifier.clickable(role = Role.Button, onClickLabel = "View profile") { onProfile(user.handle) }
+                } else Modifier
+            )
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

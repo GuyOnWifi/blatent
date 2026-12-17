@@ -481,6 +481,7 @@ internal fun LiveListPopout(
     uprightRotation: State<Float>,
     onSettings: () -> Unit,
     onHide: () -> Unit,
+    onProfile: ((String) -> Unit)? = null,
     pillBounds: Rect? = null,
     rootWidthPx: Int = 0,
 ) {
@@ -526,6 +527,7 @@ internal fun LiveListPopout(
                     .uprightCounterRotation(uprightRotation),
                 onSettings = onSettings,
                 onHide = onHide,
+                onProfile = onProfile,
             )
         }
         return
@@ -547,6 +549,7 @@ internal fun LiveListPopout(
             modifier = Modifier.uprightCounterRotation(uprightRotation),
             onSettings = onSettings,
             onHide = onHide,
+            onProfile = onProfile,
         )
     }
 }

@@ -192,10 +192,14 @@ fun ActivityScreen(nav: NavHostController) {
                 ) {
                     if (incoming.isNotEmpty()) {
                         item(key = "friend-requests") {
-                            FriendRequestsRow(incoming) { nav.navigate(Routes.FRIEND_REQUESTS) }
+                            FriendRequestsRow(
+                                incoming = incoming,
+                                onOpen = { nav.navigate(Routes.FRIEND_REQUESTS) },
+                                onProfile = { h -> nav.navigate(Routes.friend(h)) },
+                            )
                         }
                     }
-                    activitySections(sections, snap.thumbnails, ::open)
+                    activitySections(sections, snap.thumbnails, ::open) { h -> nav.navigate(Routes.friend(h)) }
                 }
             }
         }
@@ -206,6 +210,7 @@ private fun LazyListScope.activitySections(
     sections: List<Pair<String, List<ActivityItem>>>,
     thumbnails: Map<String, String>,
     onOpen: (ActivityItem) -> Unit,
+    onProfile: (String) -> Unit,
 ) {
     sections.forEach { (label, rows) ->
         item(key = "section-$label") {
@@ -219,7 +224,7 @@ private fun LazyListScope.activitySections(
         rows.forEach { row ->
             item(key = row.id) {
                 val thumb = row.thumbnailUrl ?: row.sessionId?.let { thumbnails[it] }
-                ActivityRow(item = row, thumbnail = thumb, onOpen = { onOpen(row) })
+                ActivityRow(item = row, thumbnail = thumb, onOpen = { onOpen(row) }, onProfile = onProfile)
             }
         }
     }
@@ -245,7 +250,11 @@ private fun ActivityHeader(onBack: () -> Unit) {
 
 /** "Friend requests": newest requester's avatar, how many, chevron. Opens the list. */
 @Composable
-private fun FriendRequestsRow(incoming: List<Person>, onOpen: () -> Unit) {
+private fun FriendRequestsRow(
+    incoming: List<Person>,
+    onOpen: () -> Unit,
+    onProfile: (String) -> Unit,
+) {
     val first = incoming.first()
     Row(
         Modifier
@@ -254,7 +263,12 @@ private fun FriendRequestsRow(incoming: List<Person>, onOpen: () -> Unit) {
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Avatar(first.avatarUrl, first.displayName.ifBlank { first.handle }, 52.dp)
+        Avatar(
+            first.avatarUrl,
+            first.displayName.ifBlank { first.handle },
+            52.dp,
+            Modifier.clip(CircleShape).clickable(role = Role.Button, onClickLabel = "View profile") { onProfile(first.handle) },
+        )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -308,6 +322,7 @@ private fun ActivityRow(
     item: ActivityItem,
     thumbnail: String?,
     onOpen: () -> Unit,
+    onProfile: (String) -> Unit,
 ) {
     val relative = relativeTime(item.createdAt)
     Row(
@@ -317,7 +332,7 @@ private fun ActivityRow(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ActorAvatars(item)
+        ActorAvatars(item) { actor -> actor.handle?.takeIf { it.isNotBlank() }?.let(onProfile) }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -339,14 +354,17 @@ private fun ActivityRow(
 
 /** One avatar, or two overlapping for a grouped row; a heart badge on kudos. */
 @Composable
-private fun ActorAvatars(item: ActivityItem) {
+private fun ActorAvatars(item: ActivityItem, onActor: (ActivityActor) -> Unit) {
     val size = 52.dp
     val a = item.actors.getOrNull(0)
     val b = item.actors.getOrNull(1)
     Box(Modifier.size(size)) {
         if (b != null) {
             val small: Dp = 38.dp
-            Avatar(b.avatarUrl, b.label, small, Modifier.align(Alignment.TopStart))
+            Avatar(
+                b.avatarUrl, b.label, small,
+                Modifier.align(Alignment.TopStart).clip(CircleShape).clickable(role = Role.Button) { onActor(b) },
+            )
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
@@ -356,10 +374,16 @@ private fun ActorAvatars(item: ActivityItem) {
                     .background(LatentColors.Ink),
                 contentAlignment = Alignment.Center,
             ) {
-                Avatar(a?.avatarUrl, a?.label ?: "Someone", small)
+                Avatar(
+                    a?.avatarUrl, a?.label ?: "Someone", small,
+                    Modifier.clip(CircleShape).clickable(role = Role.Button, enabled = a != null) { a?.let(onActor) },
+                )
             }
         } else {
-            Avatar(a?.avatarUrl, a?.label ?: "Someone", size)
+            Avatar(
+                a?.avatarUrl, a?.label ?: "Someone", size,
+                Modifier.clip(CircleShape).clickable(role = Role.Button, enabled = a != null) { a?.let(onActor) },
+            )
         }
         if (item.kind == ActivityKind.Kudos || item.kind == ActivityKind.CommentLike) {
             Box(

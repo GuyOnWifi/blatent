@@ -817,6 +817,10 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     showLiveList = false
                     showLockedIn = false
                 },
+                onProfile = { handle ->
+                    showLiveList = false
+                    nav.navigate(Routes.friend(handle))
+                },
             )
         }
 

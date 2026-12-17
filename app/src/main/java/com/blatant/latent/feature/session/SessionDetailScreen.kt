@@ -48,6 +48,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -368,7 +369,7 @@ private fun DetailCard(
             // video reads as something people are reacting to. We show the two most
             // recent; the full thread is below.
             if (!playing && comments.isNotEmpty()) {
-                CommentBubbles(comments.take(2))
+                CommentBubbles(comments.take(2), onProfile)
             }
         },
     )
@@ -459,7 +460,7 @@ internal fun isLandscapeFrame(width: Int, height: Int, rotationDegrees: Int = 0,
  * sits higher and the second lower so they don't stack into a wall.
  */
 @Composable
-private fun BoxScope.CommentBubbles(comments: List<FeedComment>) {
+private fun BoxScope.CommentBubbles(comments: List<FeedComment>, onProfile: (String) -> Unit) {
     Column(
         Modifier
             .align(Alignment.TopStart)
@@ -478,9 +479,16 @@ private fun BoxScope.CommentBubbles(comments: List<FeedComment>) {
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val commenter = c.authorHandle
                 Box(
                     Modifier
                         .size(46.dp)
+                        .clip(CircleShape)
+                        .then(
+                            if (commenter.isNotBlank()) Modifier.clickable(role = Role.Button, onClickLabel = "View profile") {
+                                onProfile(commenter)
+                            } else Modifier
+                        )
                         .border(1.5.dp, LatentColors.Accent.copy(alpha = 0.85f), CircleShape)
                         .padding(3.dp),
                 ) {

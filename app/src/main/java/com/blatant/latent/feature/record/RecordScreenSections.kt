@@ -52,6 +52,8 @@ import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.ui.NativeIcons
 import com.blatant.latent.data.LiveNowUser
+import com.blatant.latent.data.SessionRepository
+import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.record.CameraRecorder
 import com.blatant.latent.record.SessionMode
 import kotlin.math.roundToInt
@@ -247,6 +249,11 @@ internal fun BoxScope.RecordBottomControls(
     val zoom by CameraRecorder.zoom.collectAsStateWithLifecycle()
     val front by CameraRecorder.front.collectAsStateWithLifecycle()
     val lensLabel = stringResource(if (front) R.string.record_flip_front else R.string.record_flip_back)
+    // Newest draft, if any: the bottom-left button shows its poster instead of
+    // the plain drafts glyph. repo.drafts is already newest-first.
+    val repo = remember { SessionRepository(AppDatabase.instance) }
+    val drafts by remember(repo) { repo.drafts }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val newestDraft = drafts.firstOrNull()
 
     // Locking in fades the drafts (library) and camera on/off buttons out;
     // they fade back when the session ends. They keep their slots, so the
@@ -274,14 +281,25 @@ internal fun BoxScope.RecordBottomControls(
     val libraryControl: @Composable () -> Unit = {
         if (cancelSlot == CancelSlot.Library) cancelControl()
         else Box(Modifier.graphicsLayer { alpha = idleAlpha }) {
-            OverlayIcon(
-                icon = NativeIcons.Drafts,
-                contentDescription = "Session library",
-                // Guarded instead of disabled so the glyph fades, not greys.
-                onClick = { if (!recording) onLibrary() },
-                enabled = !locked,
-                uprightRotation = uprightRotation,
-            )
+            val draft = newestDraft
+            if (draft != null) {
+                DraftsThumbnailButton(
+                    session = draft,
+                    // Guarded instead of disabled so the button fades, not greys.
+                    onClick = { if (!recording) onLibrary() },
+                    enabled = !locked,
+                    uprightRotation = uprightRotation,
+                )
+            } else {
+                OverlayIcon(
+                    icon = NativeIcons.Drafts,
+                    contentDescription = "Session library",
+                    // Guarded instead of disabled so the glyph fades, not greys.
+                    onClick = { if (!recording) onLibrary() },
+                    enabled = !locked,
+                    uprightRotation = uprightRotation,
+                )
+            }
         }
     }
     val clockControl: @Composable () -> Unit = {

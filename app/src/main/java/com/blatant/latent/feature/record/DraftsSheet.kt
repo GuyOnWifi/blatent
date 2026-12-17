@@ -2,6 +2,7 @@ package com.blatant.latent.feature.record
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -40,6 +42,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -279,8 +283,13 @@ private fun draftDate(epochSec: Long): String =
     Instant.ofEpochSecond(epochSec).atZone(ZoneId.systemDefault()).toLocalDate()
         .format(DraftDateFormat)
 
+/**
+ * A draft's poster: its local thumbnail file when there is one, otherwise a
+ * frame pulled from the local clip (cached by PosterFrames). Shared by the
+ * Drafts sheet rows and the Record screen's drafts button.
+ */
 @Composable
-private fun DraftThumbnail(session: Session) {
+internal fun DraftPoster(session: Session, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val thumbFile = remember(session.thumbnailLocalPath) {
         session.thumbnailLocalPath?.let(::File)?.takeIf { it.exists() && it.length() > 0 }
@@ -294,12 +303,7 @@ private fun DraftThumbnail(session: Session) {
             value = PosterFrames.load(context, session)
         }
     }
-    Box(
-        Modifier
-            .size(72.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(LatentColors.Surface),
-    ) {
+    Box(modifier) {
         when {
             thumbFile != null -> AsyncImage(
                 model = thumbFile,
@@ -314,6 +318,18 @@ private fun DraftThumbnail(session: Session) {
                 contentScale = ContentScale.Crop,
             )
         }
+    }
+}
+
+@Composable
+private fun DraftThumbnail(session: Session) {
+    Box(
+        Modifier
+            .size(72.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(LatentColors.Surface),
+    ) {
+        DraftPoster(session, Modifier.fillMaxSize())
         Box(
             Modifier
                 .align(Alignment.BottomStart)
@@ -327,6 +343,55 @@ private fun DraftThumbnail(session: Session) {
                 style = LatentTypography.mono.copy(fontSize = 10.sp),
                 color = LatentColors.Paper,
             )
+        }
+    }
+}
+
+/**
+ * Record's bottom-left drafts button when at least one draft exists: a small
+ * rounded-square preview of the newest draft in place of the plain drafts icon.
+ * Keeps the same 48dp circular touch target and turns upright sideways.
+ */
+@Composable
+internal fun DraftsThumbnailButton(
+    session: Session,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    uprightRotation: State<Float>? = null,
+) {
+    Box(
+        modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "Session library" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(34.dp)
+                .then(
+                    if (uprightRotation != null) {
+                        Modifier.uprightCounterRotation(uprightRotation)
+                    } else Modifier
+                )
+                .clip(RoundedCornerShape(9.dp))
+                .background(LatentColors.Control)
+                .border(
+                    1.dp,
+                    LatentColors.Paper.copy(alpha = if (enabled) 0.24f else 0.12f),
+                    RoundedCornerShape(9.dp),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                NativeIcons.Drafts,
+                contentDescription = null,
+                tint = LatentColors.Paper.copy(alpha = 0.55f),
+                modifier = Modifier.size(16.dp),
+            )
+            DraftPoster(session, Modifier.fillMaxSize())
         }
     }
 }

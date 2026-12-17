@@ -534,8 +534,9 @@ internal fun zoomLabel(ratio: Float): String = when (ratio) {
 }
 
 /**
- * The zoom stops as plain labels — 1.0×  2  5 — with the current stop in butter.
- * Choices the lens cannot reach snap to the nearest ratio it supports.
+ * The zoom stops — 1.0×  2  5 — in one rounded translucent capsule over the
+ * bottom of the camera preview, with the current stop in a darker pill in
+ * butter. Choices the lens cannot reach snap to the nearest ratio it supports.
  */
 @Composable
 internal fun ZoomPill(
@@ -556,7 +557,11 @@ internal fun ZoomPill(
         } ?: 1f
     }
     Row(
-        modifier,
+        modifier
+            .clip(CircleShape)
+            .background(LatentColors.Ink.copy(alpha = 0.48f))
+            .border(1.dp, LatentColors.Paper.copy(alpha = 0.16f), CircleShape)
+            .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -565,12 +570,18 @@ internal fun ZoomPill(
             Box(
                 Modifier
                     .clip(CircleShape)
+                    .then(
+                        if (isSelected) {
+                            Modifier.background(LatentColors.Ink.copy(alpha = 0.85f))
+                        } else Modifier
+                    )
                     .clickable(role = Role.Button) { onPick(choice) }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                // The selector keeps its portrait position and shape in device
-                // space; only each label turns in place to stay readable.
+                // The capsule keeps its portrait position and shape in device
+                // space; only each label turns in place to stay readable, with
+                // enough padding that the turned glyphs stay inside the pill.
                 Text(
                     zoomLabel(choice),
                     color = if (isSelected) LatentColors.Accent else LatentColors.Paper,

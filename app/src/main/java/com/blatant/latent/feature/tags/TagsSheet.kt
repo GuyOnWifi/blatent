@@ -38,6 +38,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -57,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -64,6 +67,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -482,6 +487,7 @@ private fun TagEditorPane(
         )
     }
     var isPrivate by remember(keyLabel) { mutableStateOf(original?.isPrivate ?: false) }
+    var pickerSeed by remember(keyLabel) { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
 
     val clean = TagSync.cleanLabel(name)
@@ -611,28 +617,93 @@ private fun TagEditorPane(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            TagSync.PALETTE.forEach { swatch ->
+            val swatchNames = listOf(
+                "muted gold", "terracotta", "mauve", "slate blue", "sage green",
+            )
+            TagSync.PALETTE.forEachIndexed { index, swatch ->
                 val selectedSwatch = TagSync.wireColor(swatch) == TagSync.wireColor(color)
+                val swatchName = swatchNames.getOrElse(index) { swatch }
                 val c = Color(TagStyles.colorArgb(swatch) ?: 0xFF6E8CA8.toInt())
                 Box(
                     Modifier
                         .size(42.dp)
                         .clip(CircleShape)
-                        .background(c)
                         .border(
                             width = if (selectedSwatch) 2.dp else 1.dp,
                             color = if (selectedSwatch) LatentColors.Paper else LatentColors.Border,
                             shape = CircleShape,
                         )
-                        .clickable(role = Role.RadioButton) { color = swatch },
+                        .padding(3.dp)
+                        .clip(CircleShape)
+                        .background(c)
+                        .clickable(role = Role.RadioButton, onClickLabel = swatchName) { color = swatch },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (selectedSwatch) {
                         Icon(
                             NativeIcons.Check,
-                            "$swatch selected",
+                            "$swatchName selected",
                             tint = readableOn(c),
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+            }
+
+            val customSelected = TagSync.PALETTE.none {
+                TagSync.wireColor(it) == TagSync.wireColor(color)
+            }
+            val customColor = Color(
+                TagStyles.colorArgb(color) ?: LatentTagPalette.forTag(clean).value.toInt()
+            )
+            Box(
+                Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = if (customSelected) 2.dp else 1.dp,
+                        color = if (customSelected) LatentColors.Paper else LatentColors.Border,
+                        shape = CircleShape,
+                    )
+                    .padding(3.dp)
+                    .clip(CircleShape)
+                    .semantics { contentDescription = "Custom colour" }
+                    .clickable(role = Role.Button) { pickerSeed = color },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(
+                    Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                ) {
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            listOf(
+                                Color(0xFFF2555A),
+                                Color(0xFFE8C95F),
+                                Color(0xFF8FAE72),
+                                Color(0xFF4F9D9D),
+                                Color(0xFF6E8CA8),
+                                Color(0xFF8A6FB8),
+                                Color(0xFFC4677E),
+                                Color(0xFFF2555A),
+                            )
+                        )
+                    )
+                }
+                if (customSelected) {
+                    Box(
+                        Modifier
+                            .size(19.dp)
+                            .clip(CircleShape)
+                            .background(customColor),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            NativeIcons.Check,
+                            "Custom colour selected",
+                            tint = readableOn(customColor),
+                            modifier = Modifier.size(13.dp),
                         )
                     }
                 }
@@ -707,7 +778,118 @@ private fun TagEditorPane(
         }
         Spacer(Modifier.height(20.dp))
     }
+
+    val seed = pickerSeed
+    if (seed != null) {
+        CustomColorDialog(
+            initialColor = seed,
+            onPreview = { color = it },
+            onDismiss = {
+                color = seed
+                pickerSeed = null
+            },
+            onConfirm = { picked ->
+                color = picked
+                pickerSeed = null
+            },
+        )
+    }
 }
+
+@Composable
+private fun CustomColorDialog(
+    initialColor: String,
+    onPreview: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    val initialHsv = remember(initialColor) { TagSync.wireColorToHsv(initialColor) }
+    var hue by remember(initialColor) { mutableFloatStateOf(initialHsv.hue) }
+    var saturation by remember(initialColor) { mutableFloatStateOf(initialHsv.saturation) }
+    var value by remember(initialColor) { mutableFloatStateOf(initialHsv.value) }
+
+    val currentHex = TagSync.hsvToWireColor(TagSync.Hsv(hue, saturation, value))
+    val currentColor = Color(TagStyles.colorArgb(currentHex) ?: 0xFF6E8CA8.toInt())
+
+    fun update(nextHue: Float = hue, nextSaturation: Float = saturation, nextValue: Float = value) {
+        hue = nextHue
+        saturation = nextSaturation
+        value = nextValue
+        onPreview(TagSync.hsvToWireColor(TagSync.Hsv(nextHue, nextSaturation, nextValue)))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LatentColors.Surface,
+        title = {
+            Text(
+                "Custom colour",
+                style = LatentTypography.serif.copy(fontSize = 24.sp),
+                color = LatentColors.Paper,
+            )
+        },
+        text = {
+            Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(currentColor)
+                            .border(1.dp, LatentColors.Border, CircleShape),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "#${currentHex.uppercase()}",
+                        style = LatentTypography.mono,
+                        color = LatentColors.Text2,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("Hue", style = LatentTypography.sansSemibold.copy(fontSize = 13.sp), color = LatentColors.Text2)
+                Slider(
+                    value = hue,
+                    onValueChange = { update(nextHue = it) },
+                    valueRange = 0f..360f,
+                    colors = pickerSliderColors(),
+                )
+                Text("Saturation", style = LatentTypography.sansSemibold.copy(fontSize = 13.sp), color = LatentColors.Text2)
+                Slider(
+                    value = saturation,
+                    onValueChange = { update(nextSaturation = it) },
+                    valueRange = 0f..1f,
+                    colors = pickerSliderColors(),
+                )
+                Text("Brightness", style = LatentTypography.sansSemibold.copy(fontSize = 13.sp), color = LatentColors.Text2)
+                Slider(
+                    value = value,
+                    onValueChange = { update(nextValue = it) },
+                    valueRange = 0f..1f,
+                    colors = pickerSliderColors(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(currentHex) }) {
+                Text("Use", color = LatentColors.Accent)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = LatentColors.Text2)
+            }
+        },
+    )
+}
+
+@Composable
+private fun pickerSliderColors() = SliderDefaults.colors(
+    thumbColor = LatentColors.Accent,
+    activeTrackColor = LatentColors.Accent,
+    inactiveTrackColor = LatentColors.Control,
+)
 
 @Composable
 private fun DeleteTagDialog(

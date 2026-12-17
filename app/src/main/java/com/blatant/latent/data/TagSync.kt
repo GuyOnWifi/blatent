@@ -12,6 +12,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** One row of the user's server `work_types` table, as the native app stores a tag. */
 data class TagType(
@@ -37,11 +39,60 @@ object TagSync {
     const val CATCH_ALL_LABEL = "Other"
     const val SYMBOL = "tag.fill"
 
-    /** The six native swatches, as wire hex (no '#'). */
+    /**
+     * The five native preset swatches, as wire hex (no '#'):
+     * muted gold, terracotta, mauve, slate blue, sage green.
+     */
     val PALETTE: List<String> = listOf(
-        "c9704a", "8a6fb8", "8fae72", "e8c95f", "6e8ca8", "c4677e",
+        "e8c95f", "c9704a", "c4677e", "6e8ca8", "8fae72",
     )
     const val DEFAULT_COLOR = "6e8ca8"
+
+    /** Hue in degrees [0, 360), saturation and value in [0, 1]. */
+    data class Hsv(val hue: Float, val saturation: Float, val value: Float)
+
+    /** Converts HSV to the opaque six-digit lowercase wire colour (no '#'). */
+    fun hsvToWireColor(hsv: Hsv): String {
+        val h = (((hsv.hue % 360f) + 360f) % 360f).toDouble()
+        val s = hsv.saturation.coerceIn(0f, 1f).toDouble()
+        val v = hsv.value.coerceIn(0f, 1f).toDouble()
+        val chroma = v * s
+        val sector = h / 60.0
+        val x = chroma * (1.0 - abs(sector % 2.0 - 1.0))
+        val (r1, g1, b1) = when (sector.toInt()) {
+            0 -> Triple(chroma, x, 0.0)
+            1 -> Triple(x, chroma, 0.0)
+            2 -> Triple(0.0, chroma, x)
+            3 -> Triple(0.0, x, chroma)
+            4 -> Triple(x, 0.0, chroma)
+            else -> Triple(chroma, 0.0, x)
+        }
+        val m = v - chroma
+        val r = ((r1 + m) * 255.0).roundToInt().coerceIn(0, 255)
+        val g = ((g1 + m) * 255.0).roundToInt().coerceIn(0, 255)
+        val b = ((b1 + m) * 255.0).roundToInt().coerceIn(0, 255)
+        return String.format(Locale.ROOT, "%02x%02x%02x", r, g, b)
+    }
+
+    /** Reads any [TagStyles.colorArgb]-compatible colour as HSV, falling back to [DEFAULT_COLOR]. */
+    fun wireColorToHsv(raw: String?): Hsv {
+        val argb = TagStyles.colorArgb(raw) ?: TagStyles.colorArgb(DEFAULT_COLOR) ?: 0xFF6E8CA8.toInt()
+        val r = ((argb shr 16) and 0xFF) / 255.0
+        val g = ((argb shr 8) and 0xFF) / 255.0
+        val b = (argb and 0xFF) / 255.0
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val delta = max - min
+        val hue = when {
+            delta == 0.0 -> 0.0
+            max == r -> 60.0 * (((g - b) / delta) % 6.0)
+            max == g -> 60.0 * (((b - r) / delta) + 2.0)
+            else -> 60.0 * (((r - g) / delta) + 4.0)
+        }
+        val normalizedHue = ((hue % 360.0) + 360.0) % 360.0
+        val saturation = if (max == 0.0) 0.0 else delta / max
+        return Hsv(normalizedHue.toFloat(), saturation.toFloat(), max.toFloat())
+    }
 
     fun isCatchAll(label: String?): Boolean =
         label?.trim()?.equals(CATCH_ALL_LABEL, ignoreCase = true) == true

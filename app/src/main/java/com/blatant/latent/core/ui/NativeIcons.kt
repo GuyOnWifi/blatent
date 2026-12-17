@@ -59,6 +59,17 @@ object NativeIcons {
         }
     }
 
+    /** Price/label tag: tilted rounded tag outline with a punched hole. */
+    val Tag by lazy {
+        lineIcon("Tag") {
+            stroke(
+                "M11.2 4.5H5.8A1.3 1.3 0 0 0 4.5 5.8V11.2C4.5 11.8 4.7 12.4 5.2 12.9L11.6 19.3" +
+                    "A1.8 1.8 0 0 0 14.2 19.3L19.3 14.2A1.8 1.8 0 0 0 19.3 11.6L12.9 5.2C12.4 4.7 11.8 4.5 11.2 4.5Z"
+            )
+            stroke(circle(8.6f, 8.6f, 1.4f))
+        }
+    }
+
     val Close by lazy {
         lineIcon("Close") { stroke("M6.5 6.5L17.5 17.5 M17.5 6.5L6.5 17.5") }
     }

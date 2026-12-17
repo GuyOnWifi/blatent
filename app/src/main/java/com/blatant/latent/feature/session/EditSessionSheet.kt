@@ -5,11 +5,10 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -34,8 +33,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -63,8 +61,6 @@ import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
-import com.blatant.latent.core.formatDuration
-import com.blatant.latent.core.readableOn
 import com.blatant.latent.core.tagColor
 import com.blatant.latent.core.ui.NativeIcons
 import com.blatant.latent.data.Prefs
@@ -75,6 +71,7 @@ import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.feature.edit.SongPickerSheet
 import com.blatant.latent.feature.home.timeRange
+import com.blatant.latent.feature.tags.TagsSheet
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -90,10 +87,30 @@ private fun visibilityCaption(p: Privacy): String = when (p) {
     Privacy.Group -> "Your study groups can see this."
 }
 
+/** Whole hours stay short ("1h"), keeping the rest of the app's friendly units. */
+private fun sessionDurationLabel(totalSeconds: Long): String {
+    val s = totalSeconds.coerceAtLeast(0)
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val sec = s % 60
+    return when {
+        h > 0L && m == 0L && sec == 0L -> "${h}h"
+        h > 0L -> "${h}h ${m}m"
+        m > 0L && sec == 0L -> "${m}m"
+        m > 0L -> "${m}m ${sec}s"
+        else -> "${sec}s"
+    }
+}
+
 /**
  * "Edit session": the post's preview and its metadata in one sheet. Nothing is
  * written until Save changes, which updates this session's existing row (same
  * id) and queues the push — it never inserts a second post.
+ *
+ * The video itself is never deleted or rewritten here. "Edit" hands off to the
+ * existing story editor, which exports to its own file. "Cover" stays disabled:
+ * the upload path is a one-shot create (existing media rows are skipped), so
+ * there is no safe way to replace a posted thumbnail from this build.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,6 +118,7 @@ fun EditSessionSheet(
     session: Session,
     onDismiss: () -> Unit,
     onSaved: (Session) -> Unit,
+    onEditVideo: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -117,6 +135,17 @@ fun EditSessionSheet(
 
     val tags by Prefs.tags.collectAsStateWithLifecycle(initialValue = emptyList())
     val emoji by Prefs.tagEmoji.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val chipTags = remember(tags, tag) {
+        val selected = tag
+        if (selected != null && tags.none { it.equals(selected, ignoreCase = true) }) listOf(selected) + tags
+        else tags
+    }
+    val canEditVideo = onEditVideo != null
+    val availabilityNote = if (canEditVideo) {
+        "Cover can't be changed for posted sessions yet."
+    } else {
+        "Video editing and cover changes aren't available here."
+    }
 
     ModalBottomSheet(
         onDismissRequest = { if (!saving) onDismiss() },
@@ -133,35 +162,38 @@ fun EditSessionSheet(
                 .padding(horizontal = 20.dp)
                 .padding(top = 12.dp, bottom = 20.dp),
         ) {
-            Box(Modifier.fillMaxWidth().height(44.dp)) {
-                Text(
-                    "Edit session",
-                    style = LatentTypography.serif.copy(fontSize = 26.sp, lineHeight = 32.sp),
-                    color = LatentColors.Paper,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-                Box(
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(LatentColors.Control)
-                        .border(1.dp, LatentColors.Border, CircleShape)
-                        .clickable(enabled = !saving, onClick = onDismiss)
-                        .semantics { contentDescription = "Close" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(NativeIcons.Close, contentDescription = null, tint = LatentColors.Paper, modifier = Modifier.size(18.dp))
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-
             SessionPreviewCard(
                 session = session,
+                editEnabled = canEditVideo && !saving,
+                closeEnabled = !saving,
+                onEdit = { if (!saving) onEditVideo?.invoke() },
+                onClose = { if (!saving) onDismiss() },
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             )
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
+
+            Text(
+                sessionDurationLabel(session.durationSec),
+                style = LatentTypography.serif.copy(fontSize = 32.sp, lineHeight = 36.sp),
+                color = LatentColors.Paper,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                timeRange(session.startedAtSec, session.durationSec),
+                style = LatentTypography.sans.copy(fontSize = 13.sp),
+                color = LatentColors.Text2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                availabilityNote,
+                style = LatentTypography.sans.copy(fontSize = 12.sp),
+                color = LatentColors.Text3,
+            )
+
+            Spacer(Modifier.height(14.dp))
 
             Column(
                 Modifier
@@ -170,32 +202,61 @@ fun EditSessionSheet(
                     .background(LatentColors.Control)
                     .border(1.dp, LatentColors.Border, RoundedCornerShape(20.dp)),
             ) {
-                // Tag chips row: current tag (or prompt) with chevron through to the picker.
+                // Tag row: icon, horizontally scrolling chips, chevron to the Tags sheet.
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable(role = Role.Button) { pickingTag = true }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                        val selected = tag
-                        if (selected != null) {
-                            TagChip(
-                                label = emoji[selected]?.let { "$it  $selected" } ?: selected,
-                                tag = selected,
-                                selected = true,
-                            )
-                        } else {
+                    Icon(
+                        NativeIcons.Tag,
+                        contentDescription = null,
+                        tint = LatentColors.Text3,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (chipTags.isEmpty()) {
                             Text(
                                 "Add a tag",
                                 style = LatentTypography.sans.copy(fontSize = 14.sp),
                                 color = LatentColors.Text2,
                             )
+                        } else {
+                            chipTags.forEach { t ->
+                                val selected = tag?.equals(t, ignoreCase = true) == true
+                                TagChip(
+                                    label = emoji[t]?.let { "$it  $t" } ?: t,
+                                    tag = t,
+                                    selected = selected,
+                                    onClick = { tag = if (selected) null else t },
+                                )
+                            }
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Icon(NativeIcons.ChevronRight, contentDescription = null, tint = LatentColors.Text3, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { pickingTag = true }
+                            .semantics { contentDescription = "Choose tag" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            NativeIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = LatentColors.Text3,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
                 Hairline()
 
@@ -272,8 +333,8 @@ fun EditSessionSheet(
                 }
                 Hairline()
 
-                // People row: shows the people already tagged (read-only: the shared
-                // backend exposes no tagging write from this build).
+                // People row: dimmed because the shared backend exposes no tagging
+                // write from this build. Existing tagged people can still be viewed.
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -288,12 +349,17 @@ fun EditSessionSheet(
                         "Tag people",
                         Modifier.weight(1f),
                         style = LatentTypography.sans.copy(fontSize = 14.sp),
-                        color = if (session.taggedPeople.isEmpty()) LatentColors.Text2 else LatentColors.Paper,
+                        color = LatentColors.Text3,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.width(8.dp))
-                    Icon(NativeIcons.ChevronRight, contentDescription = null, tint = LatentColors.Text3, modifier = Modifier.size(18.dp))
+                    Icon(
+                        NativeIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = LatentColors.Text3.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
 
@@ -371,14 +437,9 @@ fun EditSessionSheet(
     }
 
     if (pickingTag) {
-        TagPickerSheet(
-            current = tag,
-            tags = tags,
-            emoji = emoji,
-            onPick = {
-                tag = it
-                pickingTag = false
-            },
+        TagsSheet(
+            selectedTag = tag,
+            onSelect = { tag = it },
             onDismiss = { pickingTag = false },
         )
     }
@@ -415,95 +476,34 @@ private fun Hairline() {
     Box(Modifier.fillMaxWidth().height(1.dp).background(LatentColors.Border))
 }
 
-/** A tag chip in the editor's visual language: the subject's colour, readable text. */
+/** A tag chip with its colour dot; the selected one is outlined in its own colour. */
 @Composable
-private fun TagChip(label: String, tag: String, selected: Boolean) {
+private fun TagChip(
+    label: String,
+    tag: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
     val tint = tagColor(tag)
     Row(
         Modifier
             .clip(RoundedCornerShape(50))
-            .background(if (selected) tint else LatentColors.Surface)
-            .border(1.dp, if (selected) Color.Transparent else LatentColors.Border, RoundedCornerShape(50))
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (!selected) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
-            Spacer(Modifier.width(6.dp))
-        }
-        Text(
-            label,
-            style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
-            color = if (selected) readableOn(tint) else LatentColors.Paper,
-            maxLines = 1,
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
-@Composable
-private fun TagPickerSheet(
-    current: String?,
-    tags: List<String>,
-    emoji: Map<String, String>,
-    onPick: (String?) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = LatentColors.Surface,
-        contentColor = LatentColors.Paper,
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 20.dp),
-        ) {
-            Text("Tag", style = LatentTypography.serif.copy(fontSize = 26.sp), color = LatentColors.Paper)
-            Spacer(Modifier.height(12.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TagChoiceChip("No tag", current == null, onClick = { onPick(null) })
-                tags.forEach { t ->
-                    val label = emoji[t]?.let { "$it  $t" } ?: t
-                    TagChoiceChip(label, current == t, tint = tagColor(t), onClick = { onPick(t) })
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-    }
-}
-
-@Composable
-private fun TagChoiceChip(
-    label: String,
-    selected: Boolean,
-    tint: Color = LatentColors.Accent,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) tint else LatentColors.Control)
-            .border(1.dp, LatentColors.Border, RoundedCornerShape(50))
+            .background(if (selected) tint.copy(alpha = 0.16f) else LatentColors.Surface)
+            .border(
+                if (selected) 1.5.dp else 1.dp,
+                if (selected) tint else LatentColors.Border,
+                RoundedCornerShape(50),
+            )
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 8.dp),
+            .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (label != "No tag") {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(if (selected) readableOn(tint) else tint))
-            Spacer(Modifier.width(6.dp))
-        }
+        Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
+        Spacer(Modifier.width(6.dp))
         Text(
             label,
             style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
-            color = if (selected) readableOn(tint) else LatentColors.Paper,
+            color = if (selected) LatentColors.Paper else LatentColors.Text2,
             maxLines = 1,
         )
     }
@@ -579,7 +579,14 @@ private fun VisibilityPickerSheet(
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun SessionPreviewCard(session: Session, modifier: Modifier = Modifier) {
+private fun SessionPreviewCard(
+    session: Session,
+    editEnabled: Boolean,
+    closeEnabled: Boolean,
+    onEdit: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val uri = remember(session.videoLocalPath, session.videoRemoteUrl) {
         session.videoLocalPath?.let(::File)?.takeIf { it.exists() }?.let(Uri::fromFile)
             ?: session.videoRemoteUrl?.let(Uri::parse)
@@ -617,31 +624,78 @@ private fun SessionPreviewCard(session: Session, modifier: Modifier = Modifier) 
         if (uri != null) {
             FitVideoSurface(uri, Modifier.fillMaxSize())
         }
+
+        // Soft top/bottom scrims keep the floating controls legible.
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(76.dp)
+                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent))),
+        )
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(110.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)))),
+                .height(76.dp)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f)))),
         )
-        Column(
+
+        // Pencil "Edit" pill, top-left: hands off to the existing story editor.
+        Row(
             Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(12.dp),
+                .align(Alignment.TopStart)
+                .padding(10.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.Black.copy(alpha = 0.52f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                .clickable(enabled = editEnabled, role = Role.Button, onClick = onEdit)
+                .semantics { contentDescription = if (editEnabled) "Edit" else "Edit, unavailable" }
+                .alpha(if (editEnabled) 1f else 0.5f)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            Icon(NativeIcons.PencilLine, contentDescription = null, tint = LatentColors.Paper, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(5.dp))
             Text(
-                formatDuration(session.durationSec),
-                style = LatentTypography.serif.copy(fontSize = 28.sp, lineHeight = 32.sp),
+                "Edit",
+                style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
                 color = LatentColors.Paper,
             )
-            Spacer(Modifier.height(2.dp))
+        }
+
+        // Round close button, top-right.
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp)
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.52f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                .clickable(enabled = closeEnabled, role = Role.Button, onClick = onClose)
+                .semantics { contentDescription = "Close" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(NativeIcons.Close, contentDescription = null, tint = LatentColors.Paper, modifier = Modifier.size(16.dp))
+        }
+
+        // "Cover" pill, bottom-centre. Disabled: there is no safe upload path to
+        // replace a posted thumbnail (the media upload is create-only/idempotent).
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.Black.copy(alpha = 0.52f))
+                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
+                .semantics { contentDescription = "Cover, unavailable" }
+                .padding(horizontal = 13.dp, vertical = 6.dp),
+        ) {
             Text(
-                timeRange(session.startedAtSec, session.durationSec),
-                style = LatentTypography.sans.copy(fontSize = 12.sp),
-                color = LatentColors.Paper.copy(alpha = 0.9f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                "Cover",
+                style = LatentTypography.sansSemibold.copy(fontSize = 12.sp),
+                color = LatentColors.Paper.copy(alpha = 0.5f),
             )
         }
     }

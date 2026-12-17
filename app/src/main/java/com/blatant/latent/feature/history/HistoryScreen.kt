@@ -147,6 +147,10 @@ fun HistoryScreen(nav: NavHostController, sessionId: String) {
             session = editing,
             onDismiss = { editingId = null },
             onSaved = { editingId = null },
+            onEditVideo = {
+                editingId = null
+                nav.navigate(Routes.edit(editing.id))
+            },
         )
     }
 }

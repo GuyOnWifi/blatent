@@ -1,7 +1,6 @@
 package com.blatant.latent.feature.session
 
 import android.net.Uri
-import android.view.TextureView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,7 +55,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -379,15 +377,21 @@ private fun DetailCard(
 }
 
 /**
- * Player for the clip. A raw TextureView stretched a 9:16 clip into the 4:5 card.
- * A portrait clip fills the card (RESIZE_MODE_ZOOM, cropping, never distorting);
- * a sideways clip is shown whole (RESIZE_MODE_FIT) on black with bars above and
- * below, the way the iPhone shows it. The choice follows the decoded frame size,
- * rotation and pixel aspect included, so it is right even with no size metadata.
+ * Player for the clip. The shared surface keeps a portrait clip cropped to fill
+ * its card (RESIZE_MODE_ZOOM) and a sideways clip whole on black bars
+ * (RESIZE_MODE_FIT), following the decoded frame size, rotation and pixel aspect
+ * even with no size metadata. [cover] is drawn above the surface until ExoPlayer
+ * reports the first frame rendered, so the poster never drops to black.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun VideoSurface(uri: Uri, muted: Boolean, modifier: Modifier) {
+internal fun VideoSurface(
+    uri: Uri,
+    muted: Boolean,
+    modifier: Modifier,
+    fitHint: Boolean = false,
+    cover: (@Composable (Boolean) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val player = remember(uri) {
         // Start sooner: wait for a quarter second of buffer instead of the
@@ -400,45 +404,20 @@ internal fun VideoSurface(uri: Uri, muted: Boolean, modifier: Modifier) {
             setMediaItem(MediaItem.fromUri(uri))
             repeatMode = Player.REPEAT_MODE_ALL
             playWhenReady = true
-            prepare()
         }
     }
-    var landscape by remember(player) { mutableStateOf(false) }
+    LaunchedEffect(player, muted) { player.volume = if (muted) 0f else 1f }
     DisposableEffect(player) {
-        val listener = object : Player.Listener {
-            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                landscape = isLandscapeFrame(
-                    videoSize.width,
-                    videoSize.height,
-                    videoSize.unappliedRotationDegrees,
-                    videoSize.pixelWidthHeightRatio,
-                )
-            }
-        }
-        player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
-        }
+        onDispose { player.release() }
     }
-    AndroidView(
-        factory = { ctx ->
-            androidx.media3.ui.PlayerView(ctx).apply {
-                useController = false
-                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                // Until the first frame the poster underneath stays visible.
-                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                this.player = player
-            }
-        },
-        update = {
-            it.player = player
-            player.volume = if (muted) 0f else 1f
-            it.resizeMode = if (landscape) androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-            else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            it.setBackgroundColor(if (landscape) android.graphics.Color.BLACK else android.graphics.Color.TRANSPARENT)
-        },
+    CoveredVideo(
+        player = player,
+        mediaKey = uri,
         modifier = modifier,
+        fitHint = fitHint,
+        autoFit = true,
+        prepare = true,
+        cover = cover,
     )
 }
 

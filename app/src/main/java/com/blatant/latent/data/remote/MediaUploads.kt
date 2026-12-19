@@ -7,7 +7,12 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -18,12 +23,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -40,9 +47,22 @@ import java.util.concurrent.TimeUnit
  */
 object MediaUploads {
 
+    // Short timeouts for the small JSON/API calls (default 10s read/write).
     private val client = OkHttpClient.Builder()
         .callTimeout(90, TimeUnit.SECONDS)
         .build()
+
+    // File PUTs share the connection pool but get much longer timeouts so a slow
+    // LTE uplink does not trip the default 10s write/read timeout or a short call cap.
+    private val uploadClient = client.newBuilder()
+        .callTimeout(15, TimeUnit.MINUTES)
+        .writeTimeout(2, TimeUnit.MINUTES)
+        .readTimeout(2, TimeUnit.MINUTES)
+        .build()
+
+    // Object-owned scope: uploads outlive the caller's (Compose) lifecycle. Callers
+    // still await the Boolean result, but cancelling the caller does not cancel the work.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val json = "application/json".toMediaType()
 
@@ -84,7 +104,7 @@ object MediaUploads {
         durationSec: Long,
         skipAlreadyCheck: Boolean = false,
     ): Boolean =
-        withContext(Dispatchers.IO) {
+        scope.async {
           uploadLocks.getOrPut(sessionId) { kotlinx.coroutines.sync.Mutex() }.withLock {
             runCatching {
                 // Defense in depth: an unposted local draft must never reach
@@ -92,11 +112,11 @@ object MediaUploads {
                 val localDraft = runCatching {
                     AppDatabase.instance.sessionDao().byId(sessionId)?.draft
                 }.getOrNull()
-                if (!DraftRules.uploadAllowed(localDraft)) return@withContext false
-                val session = Supabase.client.auth.currentSessionOrNull() ?: return@withContext false
-                val owner = Supabase.client.auth.currentUserOrNull()?.id ?: return@withContext false
+                if (!DraftRules.uploadAllowed(localDraft)) return@async false
+                val session = Supabase.client.auth.currentSessionOrNull() ?: return@async false
+                val owner = Supabase.client.auth.currentUserOrNull()?.id ?: return@async false
                 val video = videoPath?.let(::File)?.takeIf { it.exists() && it.length() > 0 }
-                    ?: return@withContext false
+                    ?: return@async false
                 val thumb = thumbPath?.let(::File)?.takeIf { it.exists() && it.length() > 0 }
 
                 // Idempotent: if the backend already has a media row for this
@@ -110,7 +130,7 @@ object MediaUploads {
                             }
                             .decodeList<JsonObject>()
                     }.getOrDefault(emptyList())
-                    if (already.isNotEmpty()) return@withContext true
+                    if (already.isNotEmpty()) return@async true
                 }
 
                 val base = BuildConfig.SUPABASE_URL.trimEnd('/')
@@ -121,25 +141,26 @@ object MediaUploads {
                     .post(buildJsonObject { put("session_id", sessionId) }.toString().toRequestBody(json))
                     .build()
                 val grant = client.newCall(ask).execute().use { r ->
-                    if (!r.isSuccessful) return@withContext false
+                    if (!r.isSuccessful) return@async false
                     Json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
                 }
                 // JSON null is a JsonPrimitive whose .content is the string "null" —
                 // treat it as absent, and never hand "null" to Request.Builder.url().
-                val uploadUrl = optString(grant, "upload_url")?.takeIf { it.startsWith("https://") } ?: return@withContext false
+                val uploadUrl = optString(grant, "upload_url")?.takeIf { it.startsWith("https://") } ?: return@async false
                 val thumbUrl = optString(grant, "thumbnail_upload_url")?.takeIf { it.startsWith("https://") }
-                val storageKey = optString(grant, "storage_key") ?: return@withContext false
+                val storageKey = optString(grant, "storage_key") ?: return@async false
                 val thumbKey = optString(grant, "thumbnail_key")
 
-                val putVideo = Request.Builder().url(uploadUrl)
-                    .put(video.asRequestBody("video/mp4".toMediaType())).build()
-                client.newCall(putVideo).execute().use { r ->
-                    if (!r.isSuccessful) return@withContext false
-                }
+                if (!putFileWithRetry(uploadUrl, video, "video/mp4".toMediaType())) return@async false
                 if (thumb != null && thumbUrl != null) {
-                    val putThumb = Request.Builder().url(thumbUrl)
-                        .put(thumb.asRequestBody("image/jpeg".toMediaType())).build()
-                    client.newCall(putThumb).execute().use { /* best-effort poster */ }
+                    try {
+                        // best-effort poster
+                        putFileWithRetry(thumbUrl, thumb, "image/jpeg".toMediaType())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IOException) {
+                        android.util.Log.w("MediaUploads", "poster upload failed for $sessionId", e)
+                    }
                 }
 
                 // 3) Register the row. Only if we don't already have one for this clip.
@@ -196,9 +217,37 @@ object MediaUploads {
                 }
                 android.util.Log.i("MediaUploads", "uploaded clip for session $sessionId")
                 true
-            }.onFailure { android.util.Log.w("MediaUploads", "upload failed for $sessionId", it) }.getOrDefault(false)
+            }.onFailure {
+                if (it is CancellationException) throw it
+                android.util.Log.w("MediaUploads", "upload failed for $sessionId", it)
+            }.getOrDefault(false)
           }
+        }.await()
+
+    /** PUTs a file with a couple of retries (1s, 2s backoff) on transient IO failures. */
+    private suspend fun putFileWithRetry(url: String, file: File, mediaType: MediaType): Boolean {
+        var lastError: IOException? = null
+        for (attempt in 0 until 3) {
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .put(file.asRequestBody(mediaType))
+                    .build()
+                uploadClient.newCall(request).execute().use { r ->
+                    if (r.isSuccessful) return true
+                    android.util.Log.w("MediaUploads", "media PUT failed: HTTP ${r.code}")
+                    return false
+                }
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < 2) {
+                    android.util.Log.w("MediaUploads", "media PUT IO error, retrying (${attempt + 1}/2)", e)
+                    delay(1_000L * (attempt + 1))
+                }
+            }
         }
+        throw lastError ?: IOException("media PUT failed")
+    }
 
     private fun videoSize(f: File): Pair<Int, Int> = runCatching {
         val r = android.media.MediaMetadataRetriever()

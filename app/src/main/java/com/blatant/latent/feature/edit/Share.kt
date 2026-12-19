@@ -3,6 +3,7 @@ package com.blatant.latent.feature.edit
 import android.content.ContentValues
 import android.content.Context
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -127,6 +128,19 @@ object Sharing {
         }
         context.startActivity(Intent.createChooser(send, "Share your session").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
+
+    /**
+     * Puts the exported mp4 on the system clipboard as a content URI (the
+     * Android equivalent of iOS's video pasteboard item). Returns false when
+     * the clipboard service is unavailable.
+     */
+    fun copyToClipboard(context: Context, file: File): Boolean = runCatching {
+        val uri = uriFor(context, file)
+        val clip = ClipData("Latent video", arrayOf("video/mp4"), ClipData.Item(uri))
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(clip)
+        true
+    }.getOrDefault(false)
 
     /** Copies the export into the shared Movies/Latent collection. */
     suspend fun saveToPhotos(context: Context, file: File): Uri? = withContext(Dispatchers.IO) {

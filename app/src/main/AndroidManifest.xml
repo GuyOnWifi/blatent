@@ -31,6 +31,10 @@
             <action android:name="android.intent.action.SEND" />
             <data android:mimeType="video/*" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="smsto" />
+        </intent>
     </queries>
 
     <uses-feature

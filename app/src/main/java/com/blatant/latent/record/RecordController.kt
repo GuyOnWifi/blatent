@@ -455,7 +455,6 @@ object RecordController {
             _saving.value = true
             try {
                 restoreNotifications(app)
-                val tag = runCatching { Prefs.tags.first().firstOrNull() }.getOrNull()
                 val privacy = runCatching { Prefs.defaultPrivacy.first() }.getOrNull()
                 val base = Session(
                     id = id,
@@ -466,7 +465,9 @@ object RecordController {
                     thumbnailLocalPath = thumb,
                     isDraft = true,
                 )
-                val full = base.copy(tag = tag, privacy = privacy ?: base.privacy)
+                // Tag stays null until the Save session screen picks the default
+                // (most recent other session's tag, else the first tag).
+                val full = base.copy(privacy = privacy ?: base.privacy)
                 val repo = SessionRepository(AppDatabase.instance)
                 withContext(Dispatchers.IO) { repo.save(full) }
                 // Stays a phone-local draft: no push and no media upload until
@@ -508,10 +509,11 @@ object RecordController {
                 return@withContext null
             }
 
-            val tag = runCatching { Prefs.tags.first().firstOrNull() }.getOrNull()
             val privacy = runCatching { Prefs.defaultPrivacy.first() }.getOrNull()
+            // Tag is resolved on the Save session screen, never pre-chosen here:
+            // it defaults to the most recently saved other session's tag (else
+            // the first tag) and must never override a tag already on this row.
             val full = session.copy(
-                tag = tag,
                 privacy = privacy ?: session.privacy,
                 videoLocalPath = media.videoPath,
                 thumbnailLocalPath = media.thumbnailPath,

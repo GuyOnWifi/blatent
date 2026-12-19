@@ -243,23 +243,28 @@ private fun HistoryPage(
             ?: session.videoRemoteUrl?.let(Uri::parse)
     }
     val sideways = rememberSideways(session)
+    val hasThumb = remember(session.thumbnailLocalPath, session.thumbnailRemoteUrl) {
+        (session.thumbnailLocalPath?.let(::File)?.exists() == true) ||
+            !session.thumbnailRemoteUrl.isNullOrBlank()
+    }
     var menu by remember(session.id) { mutableStateOf(false) }
     var confirmDelete by remember(session.id) { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Box(Modifier.fillMaxSize().background(posterBrush(session))) {
-            if (session.thumbnailLocalPath != null || session.thumbnailRemoteUrl != null) {
-                HistoryThumbnail(session, fit = sideways, modifier = Modifier.fillMaxSize())
-            } else if (uri == null) {
-                HistoryPosterFrame(session, fit = sideways, modifier = Modifier.fillMaxSize())
+            if (uri != null && active) {
+                VideoSurface(
+                    uri = uri,
+                    muted = false,
+                    modifier = Modifier.fillMaxSize(),
+                    fitHint = sideways,
+                    cover = { fit ->
+                        HistoryCover(session, hasThumb, fit, Modifier.fillMaxSize())
+                    },
+                )
+            } else {
+                HistoryCover(session, hasThumb, sideways, Modifier.fillMaxSize())
             }
-        }
-        if (uri != null && active) {
-            VideoSurface(
-                uri = uri,
-                muted = false,
-                modifier = Modifier.fillMaxSize(),
-            )
         }
 
         // Soft floor so the stamp and duration stay legible.
@@ -406,6 +411,17 @@ private fun VisibilityGlyph(privacy: Privacy) {
             tint = LatentColors.Paper,
             modifier = Modifier.size(20.dp),
         )
+    }
+}
+
+@Composable
+private fun HistoryCover(session: Session, hasThumb: Boolean, fit: Boolean, modifier: Modifier) {
+    Box(modifier.background(posterBrush(session))) {
+        if (hasThumb) {
+            HistoryThumbnail(session, fit, Modifier.fillMaxSize())
+        } else {
+            HistoryPosterFrame(session, fit, Modifier.fillMaxSize())
+        }
     }
 }
 

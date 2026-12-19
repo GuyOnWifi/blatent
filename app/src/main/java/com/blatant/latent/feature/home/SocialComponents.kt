@@ -8,6 +8,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -97,6 +98,7 @@ import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.feature.session.InThisPostSheet
+import com.blatant.latent.feature.session.rememberLocalVideoFrame
 import com.blatant.latent.ui.Copy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -629,10 +631,11 @@ fun SessionCard(
                         slide = slides[page],
                         play = autoPlay && page == firstVideo && pager.currentPage == page,
                         muted = muted,
+                        placeholder = posterBrush,
                     )
                 }
             } else if (slides.isNotEmpty()) {
-                SlideMedia(slides[0], play = autoPlay && firstVideo == 0, muted = muted)
+                SlideMedia(slides[0], play = autoPlay && firstVideo == 0, muted = muted, placeholder = posterBrush)
             }
             // a soft floor so the serif duration always reads
             Box(
@@ -1049,46 +1052,70 @@ internal fun cardSlides(s: Session, localThumb: File?): List<CardSlide> {
  * re-checks it from the stream itself.
  */
 @Composable
-private fun SlideMedia(slide: CardSlide, play: Boolean, muted: Boolean) {
+private fun SlideMedia(slide: CardSlide, play: Boolean, muted: Boolean, placeholder: Brush) {
     var posterSize by remember(slide.key) { mutableStateOf<Pair<Int, Int>?>(null) }
+    // Stable cache key: the signed URL's query changes every 10 minutes, so
+    // keying on the URL made Coil re-download every poster on every refresh.
+    // Same slide → same key → disk cache hit, instant poster.
+    val ctx = coil3.compose.LocalPlatformContext.current
+    val posterReq = slide.poster?.let { poster ->
+        remember(poster, slide.key) {
+            ImageRequest.Builder(ctx)
+                .data(poster)
+                .memoryCacheKey(slide.key)
+                .diskCacheKey(slide.key)
+                .crossfade(true)
+                .build()
+        }
+    }
+    val fallbackFrame = rememberLocalVideoFrame(
+        source = if (slide.poster == null) slide.video else null,
+        cacheKey = "slide-cover-" + slide.key,
+    )
     val fit = PostMedia.fits(
         slide.kind,
         slide.width ?: posterSize?.first,
         slide.height ?: posterSize?.second,
     )
+    LaunchedEffect(fallbackFrame) {
+        val f = fallbackFrame ?: return@LaunchedEffect
+        if (posterSize == null) posterSize = f.width to f.height
+    }
     Box(Modifier.fillMaxSize().then(if (fit) Modifier.background(Color.Black) else Modifier)) {
-        if (slide.poster != null) {
-            // Stable cache key: the signed URL's query changes every 10 minutes,
-            // so keying on the URL made Coil re-download every poster on every
-            // refresh. Same slide → same key → disk cache hit, instant poster.
-            val ctx = coil3.compose.LocalPlatformContext.current
-            val req = remember(slide.poster, slide.key) {
-                ImageRequest.Builder(ctx)
-                    .data(slide.poster)
-                    .memoryCacheKey(slide.key)
-                    .diskCacheKey(slide.key)
-                    .crossfade(true)
-                    .build()
+        val cover: @Composable (Boolean) -> Unit = { isFit ->
+            when {
+                posterReq != null -> AsyncImage(
+                    model = posterReq,
+                    contentDescription = null,
+                    contentScale = if (isFit) ContentScale.Fit else ContentScale.Crop,
+                    onSuccess = { st ->
+                        val size = st.painter.intrinsicSize
+                        if (size.width > 0f && size.height > 0f) {
+                            posterSize = size.width.toInt() to size.height.toInt()
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                fallbackFrame != null -> Image(
+                    bitmap = fallbackFrame,
+                    contentDescription = null,
+                    contentScale = if (isFit) ContentScale.Fit else ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                // Keep the card's own wash above the player while a local frame decodes.
+                else -> Box(Modifier.fillMaxSize().background(placeholder))
             }
-            AsyncImage(
-                model = req,
-                contentDescription = null,
-                contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
-                onSuccess = { st ->
-                    val size = st.painter.intrinsicSize
-                    if (size.width > 0f && size.height > 0f) {
-                        posterSize = size.width.toInt() to size.height.toInt()
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
         }
         if (play && slide.video != null) {
             com.blatant.latent.feature.session.VideoSurface(
                 uri = android.net.Uri.parse(slide.video),
                 muted = muted,
                 modifier = Modifier.fillMaxSize(),
+                fitHint = fit,
+                cover = cover,
             )
+        } else {
+            cover(fit)
         }
     }
 }

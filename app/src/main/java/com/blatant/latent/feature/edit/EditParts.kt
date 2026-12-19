@@ -1,8 +1,6 @@
 package com.blatant.latent.feature.edit
 
-import android.graphics.Matrix
 import android.net.Uri
-import android.view.TextureView
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -67,11 +65,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -79,6 +75,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.formatClock
+import com.blatant.latent.feature.session.CoveredVideo
+import com.blatant.latent.feature.session.LocalVideoFrameCover
+import com.blatant.latent.feature.session.rememberLocalVideoFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -113,24 +112,25 @@ internal fun StoryPreview(
     val context = LocalContext.current
     val latestSpec by rememberUpdatedState(spec)
 
-    // Build + prepare off the composition frame: the card shows its gradient
-    // until the first frame, instead of paying player setup inside composition.
-    val playerState = remember { mutableStateOf<ExoPlayer?>(null) }
-    LaunchedEffect(videoPath) {
-        playerState.value?.release()
-        playerState.value = null
-        val path = videoPath ?: return@LaunchedEffect
-        playerState.value = ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
-            repeatMode = Player.REPEAT_MODE_OFF
-            volume = 0f
-            playWhenReady = true
-            prepare()
+    // The player is created for this local path; the shared surface prepares it
+    // only after attaching its first-frame listener. The decoded clip frame (or
+    // the card gradient) stays on top until that first frame actually renders.
+    val player = remember(videoPath) {
+        videoPath?.let { path ->
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+                repeatMode = Player.REPEAT_MODE_OFF
+                volume = 0f
+                playWhenReady = true
+            }
         }
     }
-    DisposableEffect(Unit) { onDispose { playerState.value?.release() } }
+    DisposableEffect(player) { onDispose { player?.release() } }
+    val coverFrame = rememberLocalVideoFrame(
+        source = videoPath,
+        cacheKey = "story-cover-" + videoPath.orEmpty(),
+    )
 
-    val player = playerState.value
     if (player != null) {
         LaunchedEffect(player, spec.speed) { player.setPlaybackSpeed(spec.speed) }
         LaunchedEffect(player, spec.trimIn, spec.trimOut) {
@@ -181,17 +181,29 @@ internal fun StoryPreview(
             ),
     ) {
         if (player != null) {
-            AndroidView(
-                factory = { ctx ->
-                    TextureView(ctx).also { tv ->
-                        player.setVideoTextureView(tv)
-                        player.addListener(object : Player.Listener {
-                            override fun onVideoSizeChanged(videoSize: VideoSize) = tv.cropTo(videoSize)
-                        })
-                        tv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> tv.cropTo(player.videoSize) }
+            CoveredVideo(
+                player = player,
+                mediaKey = videoPath,
+                modifier = Modifier.fillMaxSize(),
+                fitHint = false,
+                autoFit = false,
+                useTextureView = true,
+                prepare = true,
+                cover = { fit ->
+                    val frame = coverFrame
+                    if (frame != null) {
+                        LocalVideoFrameCover(frame, fit, Modifier.fillMaxSize())
+                    } else {
+                        // Same card wash until the clip's first decoded cover frame lands.
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Brush.verticalGradient(
+                                    listOf(Color(0xFF2A2724), LatentColors.Surface, LatentColors.Ink)
+                                )
+                            )
+                        )
                     }
                 },
-                modifier = Modifier.fillMaxSize(),
             )
         }
         // Darken the edges a touch so paper text reads on bright footage.
@@ -224,20 +236,6 @@ internal fun StoryPreview(
             }
         }
     }
-}
-
-/** Center-crop a TextureView: it stretches video to its bounds unless told otherwise. */
-private fun TextureView.cropTo(v: VideoSize) {
-    if (v.width == 0 || v.height == 0 || width == 0 || height == 0) return
-    val videoAspect = v.width * v.pixelWidthHeightRatio / v.height
-    val viewAspect = width.toFloat() / height
-    val m = Matrix()
-    if (videoAspect > viewAspect) {
-        m.setScale(videoAspect / viewAspect, 1f, width / 2f, height / 2f)
-    } else {
-        m.setScale(1f, viewAspect / videoAspect, width / 2f, height / 2f)
-    }
-    setTransform(m)
 }
 
 /** The story chrome: progress bar, avatar, @handle, relative time, X. Preview-only, never exported. */

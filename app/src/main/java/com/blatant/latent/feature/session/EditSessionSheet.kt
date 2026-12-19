@@ -2,6 +2,7 @@ package com.blatant.latent.feature.session
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -57,7 +59,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
@@ -601,28 +602,23 @@ private fun SessionPreviewCard(
         val thumb: Any? = remember(session.thumbnailLocalPath) {
             session.thumbnailLocalPath?.let(::File)?.takeIf { it.exists() }
         } ?: session.thumbnailRemoteUrl
-        if (thumb != null) {
-            AsyncImage(
-                model = thumb,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
+        val localClip = remember(session.videoLocalPath) {
+            session.videoLocalPath?.takeIf { File(it).exists() }
+        }
+        val fallbackFrame = rememberLocalVideoFrame(
+            source = if (thumb == null) localClip else null,
+            cacheKey = "session-cover-" + session.id,
+        )
+        if (uri != null) {
+            FitVideoSurface(
+                uri,
                 modifier = Modifier.fillMaxSize(),
+                cover = { fit ->
+                    SessionPreviewCover(thumb, fallbackFrame, session, fit, Modifier.fillMaxSize())
+                },
             )
         } else {
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        listOf(
-                            tagColor(session.tag, session.tagColor).copy(alpha = 0.3f),
-                            Color(0xFF2A2320),
-                            LatentColors.Ink,
-                        )
-                    )
-                )
-            )
-        }
-        if (uri != null) {
-            FitVideoSurface(uri, Modifier.fillMaxSize())
+            SessionPreviewCover(thumb, fallbackFrame, session, fit = true, modifier = Modifier.fillMaxSize())
         }
 
         // Soft top/bottom scrims keep the floating controls legible.
@@ -701,13 +697,53 @@ private fun SessionPreviewCard(
     }
 }
 
+@Composable
+private fun SessionPreviewCover(
+    thumb: Any?,
+    frame: ImageBitmap?,
+    session: Session,
+    fit: Boolean,
+    modifier: Modifier,
+) {
+    val scale = if (fit) ContentScale.Fit else ContentScale.Crop
+    when {
+        thumb != null -> AsyncImage(
+            model = thumb,
+            contentDescription = null,
+            contentScale = scale,
+            modifier = modifier,
+        )
+        frame != null -> Image(
+            bitmap = frame,
+            contentDescription = null,
+            contentScale = scale,
+            modifier = modifier,
+        )
+        else -> Box(
+            modifier.background(
+                Brush.verticalGradient(
+                    listOf(
+                        tagColor(session.tag, session.tagColor).copy(alpha = 0.3f),
+                        Color(0xFF2A2320),
+                        LatentColors.Ink,
+                    )
+                )
+            )
+        )
+    }
+}
+
 /**
  * Muted looping preview of the whole clip, letterboxed inside the 9:16 card
- * rather than cropped, so a sideways recording is visible end to end.
+ * rather than cropped, so a sideways recording is visible end to end. The
+ * poster/frame [cover] sits above it until the first frame is actually rendered.
  */
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun FitVideoSurface(uri: Uri, modifier: Modifier = Modifier) {
+private fun FitVideoSurface(
+    uri: Uri,
+    modifier: Modifier = Modifier,
+    cover: (@Composable (Boolean) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val player = remember(uri) {
         ExoPlayer.Builder(context).build().apply {
@@ -715,26 +751,18 @@ private fun FitVideoSurface(uri: Uri, modifier: Modifier = Modifier) {
             repeatMode = Player.REPEAT_MODE_ALL
             volume = 0f
             playWhenReady = true
-            prepare()
         }
     }
     DisposableEffect(player) {
         onDispose { player.release() }
     }
-    androidx.compose.ui.viewinterop.AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                this.player = player
-            }
-        },
-        update = { view ->
-            view.player = player
-            view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            view.setBackgroundColor(android.graphics.Color.BLACK)
-        },
+    CoveredVideo(
+        player = player,
+        mediaKey = uri,
         modifier = modifier,
+        fitHint = true,
+        autoFit = false,
+        prepare = true,
+        cover = cover,
     )
 }

@@ -76,18 +76,17 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.formatClock
 import com.blatant.latent.data.LiveNowUser
-import com.blatant.latent.feature.session.isLandscapeFrame
+import com.blatant.latent.feature.session.CoveredVideo
+import com.blatant.latent.feature.session.LocalVideoFrameCover
+import com.blatant.latent.feature.session.rememberLocalVideoFrame
 import kotlinx.coroutines.delay
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -113,71 +112,68 @@ internal fun ClipPlayer(
     onPlayer: ((ExoPlayer) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val player = remember { ExoPlayer.Builder(context).build() }
-    var ended by remember { mutableStateOf(false) }
-    var landscape by remember { mutableStateOf(false) }
+    var ended by remember(path, version) { mutableStateOf(false) }
+    // A new player per clip/version: the surface re-arms its cover until this
+    // player reports its own rendered first frame, and the old one is released
+    // only after the shared listener detaches.
+    val player = remember(path, version) {
+        path?.let { filePath ->
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(Uri.fromFile(java.io.File(filePath))))
+                repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                playWhenReady = playing
+            }
+        }
+    }
     DisposableEffect(player) {
+        val p = player
+        if (p == null) return@DisposableEffect onDispose {}
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 ended = playbackState == Player.STATE_ENDED
             }
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                landscape = isLandscapeFrame(
-                    videoSize.width,
-                    videoSize.height,
-                    videoSize.unappliedRotationDegrees,
-                    videoSize.pixelWidthHeightRatio,
-                )
-            }
         }
-        player.addListener(listener)
+        p.addListener(listener)
         onDispose {
-            player.removeListener(listener)
-            runCatching { player.release() }
+            p.removeListener(listener)
+            runCatching { p.release() }
         }
     }
-    LaunchedEffect(path, version) {
-        if (path != null) {
-            ended = false
-            landscape = false
-            player.setMediaItem(MediaItem.fromUri(Uri.fromFile(java.io.File(path))))
-            player.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-            player.prepare()
-            player.playWhenReady = playing
-            onPlayer?.invoke(player)
-        }
+    LaunchedEffect(player) { if (player != null) onPlayer?.invoke(player) }
+    LaunchedEffect(player, looping) {
+        player?.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
-    LaunchedEffect(playing) { player.playWhenReady = playing }
-    LaunchedEffect(speed) { runCatching { player.setPlaybackSpeed(speed) } }
+    LaunchedEffect(player, playing) { player?.playWhenReady = playing }
+    LaunchedEffect(player, speed) { player?.let { runCatching { it.setPlaybackSpeed(speed) } } }
     if (onProgress != null) {
         LaunchedEffect(player) {
+            val p = player ?: return@LaunchedEffect
             while (true) {
-                onProgress(player.currentPosition.coerceAtLeast(0L), player.duration.coerceAtLeast(0L))
+                onProgress(p.currentPosition.coerceAtLeast(0L), p.duration.coerceAtLeast(0L))
                 delay(100)
             }
         }
     }
+    val coverFrame = rememberLocalVideoFrame(
+        source = path,
+        version = version,
+        cacheKey = "clip-cover-" + path.orEmpty(),
+    )
     Box(modifier) {
-        AndroidView(
+        CoveredVideo(
+            player = player,
+            mediaKey = path to version,
             modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    this.player = player
+            fitHint = false,
+            autoFit = true,
+            prepare = player != null,
+            cover = { fit ->
+                val frame = coverFrame
+                if (frame != null) {
+                    LocalVideoFrameCover(frame, fit, Modifier.fillMaxSize())
+                } else if (path != null) {
+                    Box(Modifier.fillMaxSize().background(Color(0xFF2A2724)))
                 }
-            },
-            update = {
-                it.player = player
-                it.resizeMode = if (landscape) {
-                    androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-                } else {
-                    androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                }
-                it.setBackgroundColor(
-                    if (landscape) android.graphics.Color.BLACK else android.graphics.Color.TRANSPARENT
-                )
             },
         )
         if (replayButton) {
@@ -194,9 +190,11 @@ internal fun ClipPlayer(
                         .background(Color.Black.copy(alpha = 0.45f))
                         .clickable(role = Role.Button, onClickLabel = "Play again") {
                             ended = false
-                            player.seekTo(0L)
-                            player.playWhenReady = true
-                            player.play()
+                            player?.let { p ->
+                                p.seekTo(0L)
+                                p.playWhenReady = true
+                                p.play()
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {

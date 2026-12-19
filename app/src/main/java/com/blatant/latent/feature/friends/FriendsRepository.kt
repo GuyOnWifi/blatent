@@ -93,13 +93,33 @@ object FriendsRepository {
      */
     private val friendsOfCache = java.util.concurrent.ConcurrentHashMap<String, List<Person>>()
 
+    /**
+     * People we've already received from a sanctioned people RPC (`search_people`,
+     * `list_friends_of`, etc.), keyed by normalized handle. Search can return
+     * strangers whose rows the `profiles` table's RLS hides from direct selects,
+     * so a tapped search result needs this identity when its profile opens.
+     */
+    private val knownPeople = java.util.concurrent.ConcurrentHashMap<String, Person>()
+
     fun cachedFriendsOf(handle: String): List<Person>? = friendsOfCache[handle]
+
+    internal fun rememberPeople(people: Iterable<Person>) {
+        for (p in people) {
+            val key = personKey(p.handle)
+            if (key.isNotEmpty()) knownPeople[key] = p
+        }
+    }
+
+    fun knownPerson(handle: String): Person? = knownPeople[personKey(handle)]
+
+    private fun personKey(handle: String): String = handle.trim().removePrefix("@").lowercase()
 
     /** Drops everything on sign-out so the next account never sees the last one's friends. */
     fun clear() {
         _state.value = FriendsSnapshot()
         owner = null
         friendsOfCache.clear()
+        knownPeople.clear()
         FriendsExtras.clear()
     }
 
@@ -117,7 +137,7 @@ object FriendsRepository {
         // post-write refresh. Without a lock two overlapping pulls can finish out of
         // order and the older answer wins, resurrecting a request you just cancelled.
         refreshLock.withLock {
-            if (owner != me) { _state.value = FriendsSnapshot(); owner = me }
+            if (owner != me) { _state.value = FriendsSnapshot(); knownPeople.clear(); owner = me }
             val old = _state.value
             val friends = runCatchingCancellable { rpcList("list_friends") }.getOrNull()
             val incoming = runCatchingCancellable { rpcList("list_friend_requests") }.getOrNull()
@@ -215,7 +235,9 @@ object FriendsRepository {
      */
     suspend fun friendsOf(handle: String): Result<List<Person>> {
         if (!Supabase.enabled) return Result.success(emptyList())
-        val id = (try {
+        // The table select only sees friends; for someone we already know from
+        // search/list RPCs use their id directly instead of treating RLS as "no id".
+        val id = knownPerson(handle)?.id ?: (try {
             Supabase.client.from("profiles").select(Columns.raw("id")) {
                 filter { eq("username", handle) }
             }.decodeList<JsonObject>().firstOrNull()?.str("id")
@@ -298,7 +320,9 @@ object FriendsRepository {
         // Ceiling every call: a hanging socket used to leave the friends page on
         // "Loading…" for the OS timeout (~35s) with no way to say what went wrong.
         withNetworkTimeout {
-            Supabase.client.postgrest.rpc(name, args).decodeList<JsonObject>().mapNotNull { it.toPerson() }
+            Supabase.client.postgrest.rpc(name, args).decodeList<JsonObject>()
+                .mapNotNull { it.toPerson() }
+                .also { people -> rememberPeople(people) }
         }
 
     private fun JsonObject.toPerson(): Person? {

@@ -43,10 +43,17 @@ internal object ProfileRemote {
     fun currentUserId(): String? =
         runCatching { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull()
 
+    /**
+     * Direct `profiles` table lookup. RLS hides rows for people who aren't your
+     * friend, so null means "not visible through this table", not necessarily
+     * "does not exist". Callers with a known search/list result must fall back
+     * to that identity rather than reporting the person missing.
+     */
     suspend fun profileByHandle(handle: String): FriendProfile? = withNetworkTimeout {
+        val clean = handle.trim().removePrefix("@")
         Supabase.client.from("profiles")
             .select {
-                filter { eq("username", handle) }
+                filter { eq("username", clean) }
                 limit(1)
             }
             .decodeList<JsonObject>()
@@ -55,6 +62,7 @@ internal object ProfileRemote {
             ?.withFriendCount()
     }
 
+    /** Same RLS caveat as [profileByHandle]: hidden rows decode as null, not an error. */
     suspend fun profileById(id: String): FriendProfile? = withNetworkTimeout {
         Supabase.client.from("profiles")
             .select {

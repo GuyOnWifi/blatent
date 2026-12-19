@@ -11,6 +11,8 @@ import com.blatant.latent.data.TagStyles
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.local.ProfileRow
 import com.blatant.latent.data.remote.Supabase
+import com.blatant.latent.feature.friends.FriendsRepository
+import com.blatant.latent.feature.friends.Person
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -135,22 +137,31 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
     }
 
     private fun friend(h: String) = flow {
-        val cached = db.profileDao().byHandle(h)?.toProfile()
+        val handle = h.trim().removePrefix("@")
+        val cached = db.profileDao().byHandle(handle)?.toProfile()
+        // search_people may return a stranger whose profiles-table row RLS hides
+        // from a direct select. Keep the identity that search already gave us so
+        // opening a known result does not turn an empty table read into "not found".
+        val known = if (cached == null) FriendsRepository.knownPerson(handle)?.toFriendProfile() else null
         if (cached != null) emit(
             friendUi(cached, emptyList(), loading = Supabase.enabled,
                 tagStyles = com.blatant.latent.data.TagColors.forOwner(cached.id))
+        ) else if (known != null) emit(
+            friendUi(known, emptyList(), loading = Supabase.enabled)
         )
 
         if (!Supabase.enabled) {
+            val local = cached ?: known
             emit(
-                cached?.let { friendUi(it, emptyList(), loading = false).copy(emptyReason = OFFLINE_SESSIONS) }
-                    ?: ProfileUi(isMe = false, handle = h, loading = false, emptyReason = OFFLINE_PROFILE)
+                local?.let { friendUi(it, emptyList(), loading = false).copy(emptyReason = OFFLINE_SESSIONS) }
+                    ?: ProfileUi(isMe = false, handle = handle, loading = false, emptyReason = OFFLINE_PROFILE)
             )
             return@flow
         }
 
         val result = runCatching {
-            val profile = ProfileRemote.profileByHandle(h)
+            val remote = ProfileRemote.profileByHandle(handle)
+            val profile = remote ?: known
             val sessions = profile?.let { ProfileRemote.sharedSessions(it.id) } ?: emptyList()
             val streak = profile?.let { ProfileRemote.streakWeeks(it.id) }
             val styles = profile?.let {
@@ -158,32 +169,48 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
                 // friend_session_stats_v3's work_type_color fills subjects tag_styles_v3 missed.
                 ProfileRemote.friendStatsColors(it.id)
             } ?: TagStyles.Empty
-            Triple(profile, sessions, streak to styles)
+            LoadedProfile(remote, profile, sessions, streak, styles)
         }
         val loaded = result.getOrNull()
-        val profile = loaded?.first?.let { p ->
+        val profile = loaded?.profile?.let { p ->
             if (p.createdAtSec == null && cached?.createdAtSec != null) p.copy(createdAtSec = cached.createdAtSec) else p
         }
-        val sessions = loaded?.second.orEmpty()
-        val streak = loaded?.third?.first
-        val styles = loaded?.third?.second ?: TagStyles.Empty
+        val sessions = loaded?.sessions.orEmpty()
+        val streak = loaded?.streak
+        val styles = loaded?.styles ?: TagStyles.Empty
         when {
             profile != null -> {
-                db.profileDao().upsert(profile.toRow())
+                // Only persist a full profiles-table row; a search-result fallback
+                // stays in memory so it isn't mistaken for a cached friend later.
+                if (loaded?.remote != null) db.profileDao().upsert(profile.toRow())
                 emit(friendUi(profile, sessions, loading = false, streakWeeks = streak, tagStyles = styles))
             }
             cached != null -> emit(
                 friendUi(cached, emptyList(), loading = false)
                     .copy(emptyReason = if (result.isFailure) UNREACHABLE else null)
             )
+            known != null -> emit(
+                friendUi(known, emptyList(), loading = false)
+                    .copy(emptyReason = if (result.isFailure) UNREACHABLE else null)
+            )
             else -> emit(
                 ProfileUi(
-                    isMe = false, handle = h, loading = false, hasProfile = false,
-                    emptyReason = if (result.isFailure) UNREACHABLE else "No one goes by @$h.",
+                    isMe = false, handle = handle, loading = false, hasProfile = false,
+                    // An empty profiles-table read can mean RLS hid a non-friend,
+                    // not that the handle doesn't exist; don't assert "no one".
+                    emptyReason = if (result.isFailure) UNREACHABLE else NOT_AVAILABLE,
                 )
             )
         }
     }
+
+    private data class LoadedProfile(
+        val remote: FriendProfile?,
+        val profile: FriendProfile?,
+        val sessions: List<Session>,
+        val streak: Int?,
+        val styles: TagStyles,
+    )
 
     /** Profile-level numbers win when the server has them; otherwise count what we can see. */
     private fun friendUi(
@@ -246,6 +273,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         const val OFFLINE_PROFILE = "Friends' profiles load from the cloud, and this build isn't connected."
         const val OFFLINE_SESSIONS = "Their sessions load from the cloud, and this build isn't connected."
         const val UNREACHABLE = "Couldn't reach Latent. Pull this page up again in a bit."
+        const val NOT_AVAILABLE = "This profile isn't available to view."
     }
 }
 
@@ -304,6 +332,10 @@ private fun ProfileRow.toProfile() = FriendProfile(
     id = id, handle = handle, displayName = displayName, avatarUrl = avatarUrl, bio = bio,
     kudos = kudos, friendsCount = friendsCount, allTimeSec = allTimeSec, longestSec = longestSec,
     createdAtSec = createdAtSec,
+)
+
+private fun Person.toFriendProfile() = FriendProfile(
+    id = id, handle = handle, displayName = displayName.ifBlank { handle }, avatarUrl = avatarUrl,
 )
 
 private fun FriendProfile.toRow() = ProfileRow(

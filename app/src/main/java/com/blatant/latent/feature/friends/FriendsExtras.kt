@@ -130,6 +130,7 @@ object FriendsExtras {
             picks = FriendsLogic.friendsOfFriends(lists, exclude)
         }
         picks = picks.take(limit)
+        FriendsRepository.rememberPeople(picks.map { it.person })
 
         // Fill in "N mutual friends" for the cards that don't have it yet.
         val filled = coroutineScope {

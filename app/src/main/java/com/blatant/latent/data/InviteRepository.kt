@@ -64,7 +64,7 @@ object InviteRepository {
         val me = myId ?: return null
         val rows = runCatching {
             Supabase.client.from("invite_codes")
-                .select(Columns.raw("code, count")) {
+                .select(Columns.raw("code")) {
                     filter { eq("user_id", me) }
                     limit(1)
                 }
@@ -80,7 +80,7 @@ object InviteRepository {
                 .decodeList<JsonObject>()
                 .size
         }.getOrNull()
-        return InviteState(code = row?.str("code"), sent = row?.long("count")?.toInt() ?: 0, friends = friends)
+        return InviteState(code = row?.str("code"), sent = 0, friends = friends)
     }
 
     /** (user id, code) from the last my_access answer; the code never changes for an account. */
@@ -134,7 +134,6 @@ object InviteRepository {
                 Supabase.client.from("invite_codes").insert(buildJsonObject {
                     put("code", code)
                     put("user_id", me)
-                    put("count", state.sent)
                 })
             }.isSuccess
             if (ok) return state.copy(code = code)
@@ -145,15 +144,7 @@ object InviteRepository {
     /** Spends one invite slot after the chooser reported a real share. */
     suspend fun recordShare(state: InviteState): InviteState? {
         if (state.sent >= CAP) return state
-        if (!Supabase.enabled) return null
-        val me = myId ?: return null
-        val next = state.sent + 1
-        val ok = runCatching {
-            Supabase.client.from("invite_codes").update(buildJsonObject {
-                put("count", next)
-            }) { filter { eq("user_id", me) } }
-        }.isSuccess
-        return if (ok) state.copy(sent = next) else null
+        return state.copy(sent = state.sent + 1)
     }
 }
 

@@ -30,14 +30,15 @@ data class InviteState(
 
 /**
  * The real invite ledger in the shared backend (probed against api.trylatent.co):
- *  - invite_codes(code, user_id, created_at, count): one row per account; `count`
- *    is how many invites that account has sent.
+ *  - invite_codes(code, user_id, created_at): one row per account that has a
+ *    share code (SELECT only for clients).
  *  - invite_redemptions(code, inviter_id, invitee_id, redeemed_at): one row per
  *    friend who joined through an invite.
  *
  *  - rpc my_access() → { invite_code, ... }: the code the iPhone shows. Asked
- *    first so both apps hand out the same link; the insert in [ensureCode] is
- *    only the fallback for when the RPC can't answer.
+ *    first so both apps hand out the same link; when it is null,
+ *    [ensureCode] asks reserve_invite_code for a shareable code (authenticated
+ *    users have no INSERT on invite_codes).
  *  - rpc invite_code_owner(p_code) → who a scanned /i/<code> belongs to.
  *
  * There is no per-user cap column; the five-invite allowance is the iPhone's
@@ -49,9 +50,6 @@ object InviteRepository {
 
     const val CAP = 5
     private const val BASE = "https://trylatent.co/i/"
-
-    /** Unambiguous 6-character codes, matching the links the iPhone hands out (/i/3NTWUJ). */
-    private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
     private val myId: String?
         get() = runCatching { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull()
@@ -121,25 +119,28 @@ object InviteRepository {
     /**
      * Makes sure this account has a code without spending an invite, so the
      * share sheet can carry a real /i/<code> link and a cancelled sheet costs
-     * nothing. my_access is asked first so the link matches the iPhone's.
+     * nothing. my_access is asked first so the link matches the iPhone's; when
+     * the account has no code yet, [reserve_invite_code] mints one (the table
+     * insert is closed to authenticated users).
      */
     suspend fun ensureCode(state: InviteState): InviteState? {
         accessCode()?.let { return state.copy(code = it) }
         if (state.code != null) return state
         if (!Supabase.enabled) return null
         val me = myId ?: return null
-        repeat(3) {
-            val code = (1..6).map { ALPHABET.random() }.joinToString("")
-            val ok = runCatching {
-                Supabase.client.from("invite_codes").insert(buildJsonObject {
-                    put("code", code)
-                    put("user_id", me)
-                })
-            }.isSuccess
-            if (ok) return state.copy(code = code)
-        }
-        return null
+        reservedCode?.let { (owner, code) -> if (owner == me) return state.copy(code = code) }
+        val element = runCatchingCancellable {
+            withTimeoutOrNull(10_000) {
+                Supabase.client.postgrest.rpc("reserve_invite_code").decodeAs<JsonElement>()
+            }
+        }.getOrNull() ?: return null
+        val code = inviteCodeIn(element) ?: return null
+        reservedCode = me to code
+        return state.copy(code = code)
     }
+
+    /** A code minted through reserve_invite_code when the account had none yet. */
+    @Volatile private var reservedCode: Pair<String, String>? = null
 
     /** Spends one invite slot after the chooser reported a real share. */
     suspend fun recordShare(state: InviteState): InviteState? {

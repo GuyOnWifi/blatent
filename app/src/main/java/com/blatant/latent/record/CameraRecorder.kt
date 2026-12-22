@@ -22,6 +22,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.SystemClock
+import android.util.Range
 import android.view.Surface
 import android.util.Log
 import android.util.Size
@@ -144,6 +145,14 @@ object CameraRecorder {
     private const val OUT_LONG = 1920
     private const val FOCUS_STEP_MS = 130L
     private const val FOCUS_SAMPLE_MS = 80L
+    private const val EXPOSURE_SAMPLE_MS = 120L
+    /**
+     * Steady capture rate used only while the preview is inactive. At 15 fps a
+     * full [MAX_BURST_FRAMES] sharpness burst still fits in 800 ms, so slower
+     * adaptive intervals keep the same frame choice with half the sensor/ISP
+     * and analyzer work.
+     */
+    private const val LOW_POWER_CAPTURE_FPS = 15
 
     private lateinit var appContext: Context
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -160,8 +169,16 @@ object CameraRecorder {
     private var boundFront: Boolean? = null
     @Volatile private var analyzerSet = false
     private var previewSurface: Preview.SurfaceProvider? = null
+    /** True while a preview surface is actually being fed (false when dimmed/suspended). */
+    @Volatile private var previewActive = false
     @Volatile private var camera: Camera? = null
     private var zoomObserved: Camera? = null
+
+    // ---- capture cadence state, main thread ----
+    private var preferredFpsRange: Range<Int>? = null
+    private var lowPowerFpsRange: Range<Int>? = null
+    private var appliedFpsRange: Range<Int>? = null
+    @Volatile private var fpsRequestSeq = 0
 
     /**
      * Bumped whenever the camera is bound or unbound, so a face-detection
@@ -181,8 +198,14 @@ object CameraRecorder {
     @Volatile private var manualExposureAvailable = false
     @Volatile private var manualExposureActive = false
     @Volatile private var manualExposureNs = 0L
+    @Volatile private var lastAutoExposure: Triple<Int, Long, Int>? = null
+    @Volatile private var awaitingAutoExposureSeed = false
+    @Volatile private var manualModePending = false
     @Volatile private var manualExposureIsoMin = 50
     @Volatile private var manualExposureIsoMax = 3200
+    /** Only one manual ISO request is in flight per feedback round; newer seqs win. */
+    @Volatile private var manualIsoRequestSeq = 0
+    @Volatile private var manualIsoPending = false
     @Volatile private var focusGlide: FocusGlide? = null
     private var focusSearch: FocusSearch? = null
     private var searchNextAtMs = 0L
@@ -289,9 +312,12 @@ object CameraRecorder {
     private var rawBest: ByteArray? = null
     // Reusable output buffer for the transformed 1080p NV21 frame.
     private var outFrame: ByteArray? = null
+    // Scratch rows for bulk chroma-plane reads in [copyProxyToNv21].
+    private var chromaScratchU: ByteArray? = null
+    private var chromaScratchV: ByteArray? = null
     @Volatile private var speed = 1f
     /** Adaptive pacing for the tracked session (#213); persisted in a sidecar. */
-    private var pace = TimelapsePacing.State()
+    @Volatile private var pace = TimelapsePacing.State()
     /** Frames in this session's finished stretches; the open encoder adds its own. */
     private var committedFrames = 0
     @Volatile private var mirrorFrames = true
@@ -305,8 +331,7 @@ object CameraRecorder {
     private var rawBestWidth = 0
     private var rawBestHeight = 0
     private var rawBestRotation = 0
-    private var burstFirstSig: ByteArray? = null
-    @Volatile private var samplingSignature: ByteArray? = null
+    private var lastExposureSampleMs = 0L
 
     private var initialized = false
 
@@ -319,7 +344,10 @@ object CameraRecorder {
 
         main.launch {
             // higher speed = fewer frames per real second = a faster timelapse
-            Prefs.speed.collect { s -> speed = s }
+            Prefs.speed.collect { s ->
+                speed = s
+                requestCaptureFps()
+            }
         }
         main.launch {
             SessionManager.state
@@ -345,6 +373,7 @@ object CameraRecorder {
     fun attachPreview(surface: Preview.SurfaceProvider) {
         previewSurface = surface
         preview.surfaceProvider = surface
+        previewActive = true
         refresh()
     }
 
@@ -353,6 +382,7 @@ object CameraRecorder {
         if (previewSurface !== surface) return
         previewSurface = null
         preview.surfaceProvider = null
+        previewActive = false
         refresh()
     }
 
@@ -364,6 +394,8 @@ object CameraRecorder {
     fun suspendPreview(surface: Preview.SurfaceProvider) {
         if (previewSurface !== surface) return
         preview.surfaceProvider = null
+        previewActive = false
+        refresh()
     }
 
     /** Front to back and back again. Main thread. */
@@ -443,6 +475,14 @@ object CameraRecorder {
                 sessionStartOrientation = SessionManager.state.value?.startOrientationDegrees ?: 0
                 sessionLandscape = sessionStartOrientation == 90 || sessionStartOrientation == 270
                 toneEasing.reset()
+                // Fresh session starts exposing from the ISO floor again; a
+                // pause/resume of the same session keeps the adapted ISO.
+                exposureController?.reset()
+                lastAutoExposure?.takeIf { it.third == cameraGeneration }?.let {
+                    exposureController?.seedFromAuto(it.first, it.second, manualExposureNs)
+                }
+                manualIsoRequestSeq++
+                manualIsoPending = false
             }
             // The first stretch owns the final path; later ones (and anything a
             // previous process left on disk) record into parts merged on end.
@@ -470,6 +510,7 @@ object CameraRecorder {
             lastFrameAtMs = 0L // first frame right away, so even short sessions get a picture
             resetBurst()
             clearLastFrame()
+            main.launch { requestCaptureFps() }
         }
         main.launch {
             if (resetZoom) this@CameraRecorder.resetZoom()
@@ -559,6 +600,7 @@ object CameraRecorder {
         runCatching { TimelapsePacing.save(sessionsDir(), id, pace) }
             .onFailure { Log.w(TAG, "pacing save failed", it) }
         Log.i(TAG, "timelapse thinned $total -> $committedFrames frames, level ${pace.level}")
+        main.launch { requestCaptureFps() }
         val target = segments.nextTarget(id)
         encoder = TimelapseEncoder(target, width = enc.width, height = enc.height)
         encoderFile = target
@@ -667,8 +709,8 @@ object CameraRecorder {
         // ~8 MB allocated for the life of the process.
         rawBest = null
         outFrame = null
-        burstFirstSig = null
-        samplingSignature = null
+        chromaScratchU = null
+        chromaScratchV = null
     }
 
     private fun sessionFile(id: String, ext: String) =
@@ -861,7 +903,7 @@ object CameraRecorder {
     private fun refresh() {
         val p = provider ?: return
         val capturing = SessionManager.state.value?.capturing == true
-        val wanted = (previewSurface != null || capturing) && hasPermission(appContext)
+        val wanted = (previewActive || capturing) && hasPermission(appContext)
 
         if (!wanted) {
             if (bound) {
@@ -870,6 +912,8 @@ object CameraRecorder {
                 focusFallbackMode = FocusFallback.FIXED_FOCUS
                 manualExposureAvailable = false
                 manualExposureActive = false
+                manualIsoRequestSeq++
+                manualIsoPending = false
                 exposureController = null
                 tunedGeneration = -1
                 zoomObserved?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
@@ -879,6 +923,10 @@ object CameraRecorder {
                 bound = false
                 boundFront = null
                 analyzerSet = false
+                preferredFpsRange = null
+                lowPowerFpsRange = null
+                appliedFpsRange = null
+                fpsRequestSeq++
             }
             owner.registry.currentState = Lifecycle.State.CREATED
             return
@@ -891,6 +939,8 @@ object CameraRecorder {
             focusFallbackMode = FocusFallback.FIXED_FOCUS
             manualExposureAvailable = false
             manualExposureActive = false
+            manualIsoRequestSeq++
+            manualIsoPending = false
             exposureController = null
             tunedGeneration = -1
             zoomObserved?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
@@ -898,6 +948,10 @@ object CameraRecorder {
             camera = null
             p.unbindAll()
             analyzerSet = false
+            preferredFpsRange = null
+            lowPowerFpsRange = null
+            appliedFpsRange = null
+            fpsRequestSeq++
             val selector = if (wantFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
             owner.registry.currentState = Lifecycle.State.RESUMED
             val newCamera = runCatching {
@@ -939,6 +993,7 @@ object CameraRecorder {
                 latestFace = null
                 latestSharpness = 0f
                 lastFocusSampleMs = 0L
+                lastExposureSampleMs = 0L
                 lastGlideAtMs = 0L
             }
             analysis.setAnalyzer(executor, ::onFrame)
@@ -951,6 +1006,51 @@ object CameraRecorder {
             analysis.clearAnalyzer()
             analyzerSet = false
             if (manualExposureAvailable) applyManualExposureModeAsync(false)
+        }
+        if (bound) requestCaptureFps()
+    }
+
+    /**
+     * Main thread. Picks the current steady camera cadence: normal tuning while
+     * the live preview is visible (30 fps smoothness), and the advertised
+     * 15 fps range only when the preview is hidden and the adaptive timelapse
+     * interval is long enough that a full sharpness burst still fits in one
+     * save window. Without a [15,15] range the normal cadence is kept.
+     */
+    private fun desiredFpsRange(): Range<Int>? {
+        val normal = preferredFpsRange ?: return null
+        val low = lowPowerFpsRange ?: return normal
+        if (previewActive) return normal
+        if (SessionManager.state.value?.capturing != true) return normal
+        val intervalMs = TimelapsePacing.intervalMs(pace.level, speed)
+        val burstFillMs = MAX_BURST_FRAMES * 1000L / LOW_POWER_CAPTURE_FPS
+        return if (intervalMs >= burstFillMs) low else normal
+    }
+
+    /** Main thread. Applies the desired capture cadence through Camera2 interop. */
+    private fun requestCaptureFps() {
+        val target = camera ?: return
+        val gen = cameraGeneration
+        if (!bound || tunedGeneration != gen) return
+        val wanted = desiredFpsRange() ?: return
+        if (wanted == appliedFpsRange) return
+        appliedFpsRange = wanted
+        val seq = ++fpsRequestSeq
+        runCatching {
+            val future = target.cameraControl.applyCamera2InteropAsync {
+                if (seq == fpsRequestSeq) {
+                    setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, wanted)
+                }
+            }
+            future.addListener({
+                runCatching { future.get() }.onFailure {
+                    Log.w(TAG, "capture fps update failed", it)
+                    if (seq == fpsRequestSeq) appliedFpsRange = null
+                }
+            }, ContextCompat.getMainExecutor(appContext))
+        }.onFailure {
+            Log.w(TAG, "capture fps update unavailable", it)
+            if (seq == fpsRequestSeq) appliedFpsRange = null
         }
     }
 
@@ -1007,6 +1107,12 @@ object CameraRecorder {
             ch.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
         }.getOrDefault(0)
         tunedGeneration = -1
+        manualIsoRequestSeq++
+        manualIsoPending = false
+        preferredFpsRange = null
+        lowPowerFpsRange = null
+        appliedFpsRange = null
+        fpsRequestSeq++
 
         val minFocusDistance = runCatching {
             ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
@@ -1040,17 +1146,25 @@ object CameraRecorder {
             focusSearch = null
             latestFace = null
             latestSharpness = 0f
+            lastFocusSampleMs = 0L
+            lastExposureSampleMs = 0L
         }
 
+        val fpsRanges = runCatching {
+            ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
+        }.getOrDefault(emptyArray())
         val fpsRange = runCatching {
-            val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
             // Prefer a steady 30 fps for the live preview and analysis cadence.
-            ranges.firstOrNull { it.lower == 30 && it.upper == 30 }
-                ?: ranges.firstOrNull { it.lower == 15 && it.upper == 30 }
-                ?: ranges.firstOrNull { it.lower == 15 && it.upper == 15 }
-                ?: ranges.filter { it.upper <= 30 && it.lower <= 15 }
+            fpsRanges.firstOrNull { it.lower == 30 && it.upper == 30 }
+                ?: fpsRanges.firstOrNull { it.lower == 15 && it.upper == 30 }
+                ?: fpsRanges.firstOrNull { it.lower == 15 && it.upper == 15 }
+                ?: fpsRanges.filter { it.upper <= 30 && it.lower <= 15 }
                     .maxByOrNull { it.upper * 100 + it.lower }
         }.getOrNull()
+        preferredFpsRange = fpsRange
+        lowPowerFpsRange = fpsRanges
+            .firstOrNull { it.lower == LOW_POWER_CAPTURE_FPS && it.upper == LOW_POWER_CAPTURE_FPS }
+            ?.takeIf { fpsRange != null && it != fpsRange }
 
         val antibandModes = runCatching {
             ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES) ?: intArrayOf()
@@ -1086,7 +1200,10 @@ object CameraRecorder {
         // Only use manual short exposure where the lens can also return to AUTO.
         manualExposureAvailable = exposureNs != null && controller != null &&
             aeModes.contains(CaptureRequest.CONTROL_AE_MODE_ON)
-        manualExposureActive = manualExposureAvailable && capturingNow
+        // Start in AE until a real exposure result is available for this lens.
+        manualExposureActive = false
+        manualModePending = false
+        awaitingAutoExposureSeed = manualExposureAvailable && capturingNow
         manualExposureNs = exposureNs ?: 0L
         if (isoRange != null) {
             manualExposureIsoMin = isoRange.lower
@@ -1106,8 +1223,7 @@ object CameraRecorder {
                 else -> null
             }
         }.getOrNull() else null
-        val faceCallback: CameraCaptureSession.CaptureCallback? = if (faceDetectMode != null && activeArray != null) {
-            val active = activeArray
+        val faceCallback: CameraCaptureSession.CaptureCallback = run {
             object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(
                     session: CameraCaptureSession,
@@ -1115,6 +1231,20 @@ object CameraRecorder {
                     result: TotalCaptureResult,
                 ) {
                     if (generation != cameraGeneration || camera !== target) return
+                    if (request.get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF) {
+                        val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
+                        val shutter = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                        val ae = result.get(CaptureResult.CONTROL_AE_STATE)
+                        if ((ae == CaptureResult.CONTROL_AE_STATE_CONVERGED || ae == CaptureResult.CONTROL_AE_STATE_LOCKED) && iso != null && shutter != null && iso > 0 && shutter > 0L) {
+                            lastAutoExposure = Triple(iso, shutter, generation)
+                            if (awaitingAutoExposureSeed && SessionManager.state.value?.capturing == true)
+                                applyManualExposureModeAsync(true)
+                        } else {
+                            lastAutoExposure = null
+                        }
+                    }
+                    val active = activeArray ?: return
+                    if (faceDetectMode == null) return
                     val faces = runCatching { result.get(CaptureResult.STATISTICS_FACES) }.getOrNull()
                     val face = faces
                         ?.mapNotNull { f -> runCatching { f.bounds }.getOrNull() }
@@ -1133,8 +1263,10 @@ object CameraRecorder {
                     onFaceObserved(box, SystemClock.elapsedRealtime(), generation, target)
                 }
             }
-        } else null
+        }
 
+        val initialFpsRange = desiredFpsRange()
+        appliedFpsRange = initialFpsRange
         runCatching {
             val future = target.cameraControl.applyCamera2InteropAsync {
                 // Recording-quality processing on the frame stream: sharpening, noise
@@ -1193,7 +1325,7 @@ object CameraRecorder {
                         CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON,
                     )
                 }
-                fpsRange?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                initialFpsRange?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
 
                 // Keep scene overrides off: FACE_PRIORITY and Low Light Boost both
                 // change the AE/AWB response mid-recording and cause pumping.
@@ -1241,15 +1373,16 @@ object CameraRecorder {
                         FocusFallback.FIXED_FOCUS -> Unit
                     }
                 }
-                if (faceDetectMode != null && faceCallback != null) {
+                if (faceDetectMode != null) {
                     setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, faceDetectMode)
-                    setRepeatingCaptureCallback(executor, faceCallback)
                 }
+                setRepeatingCaptureCallback(executor, faceCallback)
             }
             future.addListener({
                 runCatching { future.get() }.onFailure { Log.w(TAG, "camera2 tuning failed", it) }
                 if (generation == cameraGeneration && camera === target) {
                     tunedGeneration = generation
+                    requestCaptureFps()
                     if (manualExposureAvailable && SessionManager.state.value?.capturing == true) {
                         applyManualExposureModeAsync(true)
                     }
@@ -1262,6 +1395,7 @@ object CameraRecorder {
             Log.w(TAG, "camera2 tuning unavailable", it)
             if (generation == cameraGeneration && camera === target) {
                 tunedGeneration = generation
+                requestCaptureFps()
                 if (manualExposureAvailable && SessionManager.state.value?.capturing == true) {
                     applyManualExposureModeAsync(true)
                 }
@@ -1434,8 +1568,37 @@ object CameraRecorder {
             val controller = exposureController ?: return@launch
             val exposureNs = manualExposureNs
             if (exposureNs <= 0L) return@launch
-            manualExposureActive = enable
-            if (enable) controller.reset()
+            if (enable && SessionManager.state.value?.capturing != true) return@launch
+            val wasActive = manualExposureActive
+            if (enable && (wasActive || manualModePending)) return@launch
+            if (enable && lastAutoExposure?.third != gen) {
+                awaitingAutoExposureSeed = true
+                return@launch
+            }
+            awaitingAutoExposureSeed = false
+            if (enable) {
+                val auto = lastAutoExposure ?: return@launch
+                val neededIso = auto.first.toDouble() * auto.second / exposureNs
+                if (neededIso < manualExposureIsoMin || neededIso > manualExposureIsoMax) {
+                    // Fixed shutter cannot match the auto frame. Keep auto exposure.
+                    return@launch
+                }
+            }
+            manualExposureActive = false
+            // Keep the adapted ISO through pause/resume; resetting to the
+            // sensor floor here restarted every stretch with dark frames.
+            if (enable) {
+                if (!wasActive) {
+                    lastAutoExposure?.takeIf { it.third == gen }?.let {
+                        controller.seedFromAuto(it.first, it.second, exposureNs)
+                    }
+                }
+                controller.onCaptureResumed()
+            }
+            manualIsoRequestSeq++
+            val modeSeq = manualIsoRequestSeq
+            manualIsoPending = false
+            manualModePending = enable
             runCatching {
                 val future = target.cameraControl.applyCamera2InteropAsync {
                     if (enable) {
@@ -1449,29 +1612,53 @@ object CameraRecorder {
                     }
                 }
                 future.addListener({
-                    runCatching { future.get() }.onFailure { Log.w(TAG, "exposure mode update failed", it) }
+                    val result = runCatching { future.get() }
+                    if (gen == cameraGeneration && modeSeq == manualIsoRequestSeq) {
+                        manualModePending = false
+                        manualExposureActive = enable && result.isSuccess && SessionManager.state.value?.capturing == true
+                        if (result.isFailure && enable) applyManualExposureModeAsync(false)
+                    }
+                    result.onFailure { Log.w(TAG, "exposure mode update failed", it) }
                 }, ContextCompat.getMainExecutor(appContext))
-            }.onFailure { Log.w(TAG, "exposure mode unavailable", it) }
+            }.onFailure {
+                manualModePending = false
+                manualExposureActive = false
+                Log.w(TAG, "exposure mode unavailable", it)
+                if (enable) applyManualExposureModeAsync(false)
+            }
         }
     }
 
-    private fun applyManualIsoAsync(iso: Int) {
+    private fun applyManualIsoAsync(iso: Int, seq: Int) {
         val gen = cameraGeneration
         main.launch {
-            val target = camera ?: return@launch
-            if (gen != cameraGeneration || !manualExposureActive) return@launch
+            if (gen != cameraGeneration || !manualExposureActive) {
+                if (seq == manualIsoRequestSeq) manualIsoPending = false
+                return@launch
+            }
+            val target = camera
+            if (target == null) {
+                if (seq == manualIsoRequestSeq) manualIsoPending = false
+                return@launch
+            }
             runCatching {
                 val future = target.cameraControl.applyCamera2InteropAsync {
-                    setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
-                    setCaptureRequestOption(
-                        CaptureRequest.SENSOR_EXPOSURE_TIME,
-                        manualExposureNs,
-                    )
+                    if (seq == manualIsoRequestSeq && manualExposureActive) {
+                        setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
+                        setCaptureRequestOption(
+                            CaptureRequest.SENSOR_EXPOSURE_TIME,
+                            manualExposureNs,
+                        )
+                    }
                 }
                 future.addListener({
                     runCatching { future.get() }.onFailure { Log.w(TAG, "manual iso update failed", it) }
+                    if (seq == manualIsoRequestSeq) manualIsoPending = false
                 }, ContextCompat.getMainExecutor(appContext))
-            }.onFailure { Log.w(TAG, "manual iso unavailable", it) }
+            }.onFailure {
+                Log.w(TAG, "manual iso unavailable", it)
+                if (seq == manualIsoRequestSeq) manualIsoPending = false
+            }
         }
     }
 
@@ -1479,8 +1666,8 @@ object CameraRecorder {
 
     /**
      * Cheap sampled luma statistics straight from the proxy Y plane: sharpness
-     * (Laplacian), mean luma for short-exposure ISO control, and a small luma
-     * signature for burst motion checks. Does not copy or transform the frame.
+     * (Laplacian) and mean luma for short-exposure ISO control. Does not copy
+     * or transform the frame.
      */
     private fun sampleProxy(proxy: ImageProxy): ProxyStats {
         if (proxy.format != ImageFormat.YUV_420_888) return ProxyStats(0f, 128f)
@@ -1526,20 +1713,6 @@ object CameraRecorder {
         }
         val luma = if (count > 0) lumaSum.toFloat() / count else 128f
         val sharpness = if (count > 0) (lapSum.toFloat() / count) / max(luma, 8f) else 0f
-
-        val sigSize = SIG_W * SIG_H
-        val sig = samplingSignature?.takeIf { it.size == sigSize }
-            ?: ByteArray(sigSize).also { samplingSignature = it }
-        var si = 0
-        for (sy in 0 until SIG_H) {
-            val y = ((sy + 0.5f) * h / SIG_H).toInt().coerceIn(0, h - 1)
-            val rowOff = y * row
-            for (sx in 0 until SIG_W) {
-                val x = ((sx + 0.5f) * w / SIG_W).toInt().coerceIn(0, w - 1)
-                val idx = rowOff + x * pix
-                sig[si++] = if (idx < limit) buf.get(idx) else 0
-            }
-        }
         return ProxyStats(sharpness, luma)
     }
 
@@ -1567,10 +1740,28 @@ object CameraRecorder {
         val w = enc.width
         val h = enc.height
         val now = SystemClock.elapsedRealtime()
-        val stats = sampleProxy(proxy)
+
+        val firstWindow = lastFrameAtMs == 0L
+        val intervalMs = TimelapsePacing.intervalMs(pace.level, speed)
+        val boundary = !firstWindow && now - lastFrameAtMs >= intervalMs
+        // A boundary frame starts the next burst unless the window was sparse
+        // and it is rendered directly; both paths return before accumulation.
+        val directRender = firstWindow || (boundary && burstCount == 0)
+        val wantsCandidateStats = !directRender &&
+            (boundary || burstCount < MAX_BURST_FRAMES)
+        val focusDue = tunedGeneration == cameraGeneration && analyzerSet &&
+            now - lastFocusSampleMs >= FOCUS_SAMPLE_MS
+        val exposureDue = manualExposureActive && !manualIsoPending &&
+            now - lastExposureSampleMs >= EXPOSURE_SAMPLE_MS
+        // Burst candidates are scored on every frame; once the burst is full,
+        // only refresh proxy stats at the focus/exposure cadence instead of
+        // scanning every 30 fps frame that will be closed unread.
+        val stats = if (wantsCandidateStats || focusDue || exposureDue) {
+            sampleProxy(proxy)
+        } else null
 
         if (tunedGeneration == cameraGeneration && analyzerSet) {
-            if (now - lastFocusSampleMs >= FOCUS_SAMPLE_MS) {
+            if (focusDue && stats != null) {
                 lastFocusSampleMs = now
                 latestSharpness = stats.sharpness
                 if (stats.sharpness > 0f) {
@@ -1580,24 +1771,29 @@ object CameraRecorder {
             }
             tickFocus(now)
         }
-        if (manualExposureActive) {
+        if (manualExposureActive && stats != null && exposureDue) {
+            lastExposureSampleMs = now
             val ctrl = exposureController
             if (ctrl != null) {
-                val iso = ctrl.update(stats.luma, now, 120L)
+                val iso = ctrl.update(stats.luma, now, EXPOSURE_SAMPLE_MS)
                 if (ctrl.wantsAutoFallback) {
-                    // Fixed shutter + ISO bounds cannot expose this scene: hand
-                    // both preview and recording back to auto exposure.
+                    // Fixed shutter + ISO bounds cannot expose this scene even
+                    // after a sustained saturation period: hand both preview
+                    // and recording back to auto exposure.
                     manualExposureActive = false
+                    manualIsoRequestSeq++
+                    manualIsoPending = false
+                    Log.i(TAG, "manual exposure saturated; switching to auto")
                     applyManualExposureModeAsync(false)
                 } else if (iso != null) {
-                    applyManualIsoAsync(iso)
+                    val seq = manualIsoRequestSeq + 1
+                    manualIsoRequestSeq = seq
+                    manualIsoPending = true
+                    applyManualIsoAsync(iso, seq)
                 }
             }
         }
 
-        val firstWindow = lastFrameAtMs == 0L
-        val intervalMs = TimelapsePacing.intervalMs(pace.level, speed)
-        val boundary = !firstWindow && now - lastFrameAtMs >= intervalMs
         if (boundary) {
             val hadFrames = burstCount > 0
             if (hadFrames) flushBurstToEncoder(enc, w, h)
@@ -1624,7 +1820,7 @@ object CameraRecorder {
             proxy.close()
             return
         }
-        accumulateBurstProxy(proxy, w, h, stats)
+        accumulateBurstProxy(proxy, w, h, stats ?: sampleProxy(proxy))
     }
 
     /** Copies [proxy]'s Y/U/V planes into compact NV21; always closes [proxy] in caller. */
@@ -1666,15 +1862,28 @@ object CameraRecorder {
         val ySize = w * h
         val cw = w / 2
         val ch = h / 2
-        for (cy in 0 until ch) {
-            val srcRowU = cy * uRow
-            val srcRowV = cy * vRow
-            val dstRow = ySize + cy * w
-            for (cx in 0 until cw) {
-                val u = uBuf.get(srcRowU + cx * uPix).toInt() and 0xFF
-                val v = vBuf.get(srcRowV + cx * vPix).toInt() and 0xFF
-                out[dstRow + cx * 2] = v.toByte()
-                out[dstRow + cx * 2 + 1] = u.toByte()
+        if (cw > 0 && ch > 0 && uPix > 0 && vPix > 0) {
+            // Bulk-copy each U/V row into reusable scratch, then interleave
+            // into NV21. Preserves the same V-U byte order as the pixel loop
+            // but avoids ~1M per-pixel ByteBuffer.get calls per full frame.
+            val uSpan = (cw - 1) * uPix + 1
+            val vSpan = (cw - 1) * vPix + 1
+            val uRowBuf = chromaScratchU?.takeIf { it.size >= uSpan }
+                ?: ByteArray(uSpan).also { chromaScratchU = it }
+            val vRowBuf = chromaScratchV?.takeIf { it.size >= vSpan }
+                ?: ByteArray(vSpan).also { chromaScratchV = it }
+            val uDup = uBuf.duplicate()
+            val vDup = vBuf.duplicate()
+            for (cy in 0 until ch) {
+                uDup.position(cy * uRow)
+                vDup.position(cy * vRow)
+                uDup.get(uRowBuf, 0, uSpan)
+                vDup.get(vRowBuf, 0, vSpan)
+                val dstRow = ySize + cy * w
+                for (cx in 0 until cw) {
+                    out[dstRow + cx * 2] = vRowBuf[cx * vPix]
+                    out[dstRow + cx * 2 + 1] = uRowBuf[cx * uPix]
+                }
             }
         }
         return true
@@ -1683,14 +1892,6 @@ object CameraRecorder {
     /** Runs on [executor]. Copies the frame only when it is the new sharpest. */
     private fun accumulateBurstProxy(proxy: ImageProxy, w: Int, h: Int, stats: ProxyStats) {
         try {
-            val sig = samplingSignature
-            if (sig != null) {
-                if (burstCount == 0) {
-                    val first = burstFirstSig?.takeIf { it.size == sig.size }
-                        ?: ByteArray(sig.size).also { burstFirstSig = it }
-                    System.arraycopy(sig, 0, first, 0, sig.size)
-                }
-            }
             if (burstCount == 0 || stats.sharpness > burstBestSharpness) {
                 val srcW = proxy.width
                 val srcH = proxy.height
@@ -1770,7 +1971,6 @@ object CameraRecorder {
         burstBestSharpness = -1f
         rawBestWidth = 0
         rawBestHeight = 0
-        burstFirstSig = null
     }
 
     /**
@@ -1791,6 +1991,3 @@ object CameraRecorder {
         lastFrameHeight = h
     }
 }
-
-private const val SIG_W = 48
-private const val SIG_H = 27

@@ -199,6 +199,9 @@ data class Session(
      * Every slide of the post (timelapse, then added photos), ordered by position.
      * Empty until the media pass fills it; [videoRemoteUrl]/[thumbnailRemoteUrl]
      * still carry the first clip and cover for callers that only want one.
+     * Draft/device-local rows include their added photos here as local `file://`
+     * image slides (see [SessionPhotos]), so the editor and carousel can render
+     * them before the cloud media rows land.
      */
     val media: List<PostMedia> = emptyList(),
     /** Real wall-clock end, epoch seconds; null on older rows (fall back to start + duration). */

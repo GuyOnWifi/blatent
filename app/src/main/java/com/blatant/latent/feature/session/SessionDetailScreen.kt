@@ -5,9 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,7 +44,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -76,9 +72,7 @@ import com.blatant.latent.data.remote.Supabase
 import io.github.jan.supabase.auth.auth
 import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
-import com.blatant.latent.feature.home.Avatar
 import com.blatant.latent.feature.home.SessionCard
-import com.blatant.latent.feature.home.relativeShortTime
 import com.blatant.latent.ui.Copy
 import com.blatant.latent.ui.Routes
 import io.github.jan.supabase.auth.auth
@@ -106,6 +100,7 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val signedIn = rememberSignedIn() == true
+    val signedInUserId = rememberSignedInUserId()
     var showComments by remember(sessionId) { mutableStateOf(false) }
     var replyTo by remember(sessionId) { mutableStateOf<FeedComment?>(null) }
     // Sharing goes through the editor, which builds a story for the session's
@@ -151,6 +146,8 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                 onShare = share,
                 onDelete = delete,
             )
+        val loaded = comments?.items
+        val rows = remember(loaded) { commentThreadRows(loaded.orEmpty()) }
         LazyColumn(Modifier.weight(1f), state = listState) {
             item(key = "card") {
                 val box = found
@@ -184,7 +181,6 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                     }
                     else -> DetailCard(
                         item = box.item,
-                        comments = comments?.items.orEmpty(),
                         onComments = { showComments = true },
                         onProfile = { h -> nav.navigate(Routes.friend(h)) },
                     )
@@ -198,7 +194,6 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                     modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 8.dp),
                 )
             }
-            val loaded = comments?.items
             when {
                 comments == null -> item(key = "comments-loading") {
                     Text(
@@ -229,9 +224,12 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                     )
                 }
             }
-            items(loaded.orEmpty(), key = { it.id }) { c ->
+            items(rows, key = { it.comment.id }) { row ->
+                val c = row.comment
                 CommentListItem(
                     c = c,
+                    depth = row.depth,
+                    isAuthor = isPostAuthor(c, item?.author?.id, item?.author?.handle),
                     onToggleLike = {
                         when {
                             !Supabase.enabled -> Unit
@@ -241,6 +239,7 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                     },
                     onReply = { replyTo = c },
                     onProfile = { h -> nav.navigate(Routes.friend(h)) },
+                    signedInUserId = signedInUserId,
                 )
             }
             item { Spacer(Modifier.height(16.dp)) }
@@ -264,6 +263,8 @@ fun SessionDetailScreen(nav: NavHostController, sessionId: String) {
                     showComments = false
                     nav.navigate(Routes.friend(h))
                 },
+                ownerId = item?.author?.id,
+                ownerHandle = item?.author?.handle,
             )
         }
     }
@@ -330,7 +331,6 @@ private fun CircleButton(onClick: () -> Unit, modifier: Modifier = Modifier, con
 @Composable
 private fun DetailCard(
     item: FeedItem,
-    comments: List<FeedComment>,
     onComments: () -> Unit,
     onProfile: (String) -> Unit,
 ) {
@@ -347,11 +347,15 @@ private fun DetailCard(
     LaunchedEffect(s.id, source != null) {
         if (source != null && !stoppedByUser) playing = true
     }
+    // Tap toggles: start the clip, tap again to stop back to the poster.
+    val togglePlayback: (() -> Unit)? = if (source != null) ({
+        playing = !playing
+        stoppedByUser = !playing
+    }) else null
 
     SessionCard(
         item = item,
-        // Tap toggles: start the clip, tap again to stop back to the poster.
-        onOpen = if (source != null) ({ playing = !playing; stoppedByUser = !playing }) else null,
+        onOpen = togglePlayback,
         onComments = onComments,
         onProfile = onProfile,
         fullBleed = true,
@@ -362,14 +366,6 @@ private fun DetailCard(
         autoPlay = playing && source != null,
         // Single overflow lives in the History header, not duplicated on the card.
         showMenu = false,
-        posterOverlay = {
-            // iOS floats the newest comments over the clip as speech bubbles, so the
-            // video reads as something people are reacting to. We show the two most
-            // recent; the full thread is below.
-            if (!playing && comments.isNotEmpty()) {
-                CommentBubbles(comments.take(2), onProfile)
-            }
-        },
     )
     // The poster's chosen window, looping while this screen is resumed, whether or
     // not the clip is playing (and for posts with no clip at all).
@@ -390,7 +386,9 @@ internal fun VideoSurface(
     muted: Boolean,
     modifier: Modifier,
     fitHint: Boolean = false,
+    autoFit: Boolean = true,
     cover: (@Composable (Boolean) -> Unit)? = null,
+    onVideoAspect: ((Float) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val player = remember(uri) {
@@ -415,8 +413,9 @@ internal fun VideoSurface(
         mediaKey = uri,
         modifier = modifier,
         fitHint = fitHint,
-        autoFit = true,
+        autoFit = autoFit,
         prepare = true,
+        onVideoAspect = onVideoAspect,
         cover = cover,
     )
 }
@@ -431,73 +430,4 @@ internal fun isLandscapeFrame(width: Int, height: Int, rotationDegrees: Int = 0,
     val w = width * (if (pixelRatio > 0f) pixelRatio else 1f)
     val h = height.toFloat()
     return if (rotated) h > w else w > h
-}
-
-/**
- * The newest comments, floating over the clip the way the iPhone shows them:
- * a dark rounded card, the display name above, the words in body size. The first
- * sits higher and the second lower so they don't stack into a wall.
- */
-@Composable
-private fun BoxScope.CommentBubbles(comments: List<FeedComment>, onProfile: (String) -> Unit) {
-    Column(
-        Modifier
-            .align(Alignment.TopStart)
-            // clear of the author overlay that now rides on the footage
-            .padding(top = 76.dp)
-            .fillMaxWidth(0.94f),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        comments.forEachIndexed { i, c ->
-            Row(
-                Modifier
-                    .padding(start = if (i == 0) 12.dp else 28.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(LatentColors.Surface.copy(alpha = 0.94f))
-                    .border(1.dp, LatentColors.Border, RoundedCornerShape(22.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val commenter = c.authorHandle
-                Box(
-                    Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .then(
-                            if (commenter.isNotBlank()) Modifier.clickable(role = Role.Button, onClickLabel = "View profile") {
-                                onProfile(commenter)
-                            } else Modifier
-                        )
-                        .border(1.5.dp, LatentColors.Accent.copy(alpha = 0.85f), CircleShape)
-                        .padding(3.dp),
-                ) {
-                    Avatar(c.authorAvatarUrl, commentAuthorName(c), 40.dp)
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            commentAuthorName(c),
-                            style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
-                            color = LatentColors.Paper,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            relativeShortTime(c.createdAtSec),
-                            style = LatentTypography.sans.copy(fontSize = 11.sp),
-                            color = LatentColors.Text3,
-                        )
-                    }
-                    Text(
-                        c.body.ifBlank { if (c.gifUrl != null) "GIF" else "" },
-                        style = LatentTypography.sansSemibold.copy(fontSize = 16.sp, lineHeight = 21.sp),
-                        color = LatentColors.Paper,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
 }

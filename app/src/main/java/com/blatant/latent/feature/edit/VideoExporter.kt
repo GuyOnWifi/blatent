@@ -12,6 +12,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.util.Log
 import android.view.Surface
@@ -113,7 +114,11 @@ class VideoExporter(private val context: Context) {
         val mime = fmt.getString(MediaFormat.KEY_MIME)!!
         val durUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
         require(durUs > 0) { "unknown duration" }
-        val rotation = if (fmt.containsKey(MediaFormat.KEY_ROTATION)) fmt.getInteger(MediaFormat.KEY_ROTATION) else 0
+        val rotation = if (fmt.containsKey(MediaFormat.KEY_ROTATION)) {
+            fmt.getInteger(MediaFormat.KEY_ROTATION)
+        } else {
+            sourceRotation(src)
+        }
 
         val inUs = (durUs * spec.trimIn).toLong()
         val outUs = (durUs * spec.trimOut).toLong().coerceAtLeast(inUs + 100_000)
@@ -176,6 +181,19 @@ class VideoExporter(private val context: Context) {
         } finally {
             dec.stop(); dec.release(); ex.release()
             srcBitmap?.recycle()
+        }
+    }
+
+    /** Some extractors omit KEY_ROTATION from the track format; ask the retriever as a fallback. */
+    private fun sourceRotation(src: File): Int {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(src.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        } catch (_: Throwable) {
+            0
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 

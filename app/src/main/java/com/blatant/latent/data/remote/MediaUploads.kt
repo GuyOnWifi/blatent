@@ -2,6 +2,8 @@ package com.blatant.latent.data.remote
 
 import com.blatant.latent.BuildConfig
 import com.blatant.latent.data.DraftRules
+import com.blatant.latent.data.PostMedia
+import com.blatant.latent.data.SessionPhotos
 import com.blatant.latent.data.local.AppDatabase
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
@@ -34,16 +36,24 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * Sends a finished session's clip and poster to storage so friends can play it.
+ * Sends a finished session's clip, poster and added photos to storage so friends
+ * can see them.
  *
- * The pipeline (the same three steps the iPhone app takes):
+ * The clip pipeline (the same three steps the iPhone app takes):
  *  1. `POST functions/v1/media-upload-url {session_id}` → presigned R2 PUTs plus
  *     the `storage_key` / `thumbnail_key` the row must carry.
  *  2. PUT the mp4 and the jpg to those URLs (upload bucket `latent-media`).
  *  3. Insert the `media` row so `media-playback-url` can sign it for viewers.
  *
  * The session row itself must already be on the server (the function checks
- * ownership), so this runs after [SessionRepository.pushDirty].
+ * ownership), so this runs after [com.blatant.latent.data.SessionRepository.pushDirty].
+ *
+ * Added photos reuse the same drop-in representation (`media` row with
+ * `kind = 'image'` and a stable `position`). We only use the existing
+ * `media-upload-url` request shape — no invented photo fields — and refuse to
+ * overwrite a storage key already owned by another row. If the backend rejects
+ * an image grant or media row, the upload returns false and the local photo
+ * stays on the phone for a later launch's backfill; success is never assumed.
  */
 object MediaUploads {
 
@@ -66,11 +76,34 @@ object MediaUploads {
 
     private val json = "application/json".toMediaType()
 
+    private data class MediaRow(
+        val kind: String?,
+        val storageKey: String?,
+        val position: Int?,
+    )
+
+    private data class UploadGrant(
+        val uploadUrl: String,
+        val thumbUrl: String?,
+        val storageKey: String,
+        val thumbKey: String?,
+    )
+
+    private fun isImageKind(kind: String?): Boolean = when (kind?.lowercase()) {
+        "image", "photo" -> true
+        else -> false
+    }
+
+    /** Unknown/null kinds stay clip rows, preserving the pre-photo meaning of "any row". */
+    private fun isClipKind(kind: String?): Boolean = !isImageKind(kind)
+
     /**
-     * Session ids that already have a media row, in one query per chunk of 100
-     * instead of one round trip per local session. The launch backfill uses this
-     * to skip everything already uploaded without firing N PostgREST queries at
-     * startup.
+     * Session ids whose local media is all registered on the server, in one query
+     * per chunk of 100 instead of one round trip per local session. The launch
+     * backfill uses this to skip everything already uploaded without firing N
+     * PostgREST queries at startup. A session with an uploaded clip but still
+     * unuploaded added photos is deliberately not reported as done so the
+     * backfill calls [upload], which skips the clip and retries only the photos.
      */
     suspend fun uploadedSessionIds(sessionIds: Collection<String>): Set<String> =
         withContext(Dispatchers.IO) {
@@ -78,22 +111,55 @@ object MediaUploads {
             val ids = sessionIds.filter { it.isNotBlank() }.distinct()
             if (ids.isEmpty()) return@withContext emptySet()
             runCatching {
-                ids.chunked(100).flatMap { chunk ->
-                    Supabase.client.from("media")
-                        .select(Columns.raw("session_id")) {
+                val localRows = runCatching {
+                    ids.chunked(500).flatMap { batch ->
+                        AppDatabase.instance.sessionDao().byIds(batch)
+                    }
+                }.getOrDefault(emptyList()).associateBy { it.id }
+                val remoteBySession = HashMap<String, MutableList<Pair<String?, Int?>>>()
+                ids.chunked(100).forEach { chunk ->
+                    val rows = Supabase.client.from("media")
+                        .select(Columns.raw("session_id, kind, position")) {
                             filter { isIn("session_id", chunk) }
                             limit(1000)
                         }
                         .decodeList<JsonObject>()
-                        .mapNotNull { it["session_id"]?.jsonPrimitive?.contentOrNullSafe() }
+                    for (row in rows) {
+                        val sessionId = optString(row, "session_id") ?: continue
+                        remoteBySession.getOrPut(sessionId) { mutableListOf() }
+                            .add(optString(row, "kind") to optString(row, "position")?.toIntOrNull())
+                    }
+                }
+                ids.filter { id ->
+                    val rows = remoteBySession[id].orEmpty()
+                    if (rows.isEmpty()) return@filter false
+                    val localRow = localRows[id]
+                    val localPhotos = SessionPhotos.decodeLocalPhotos(localRow?.photosJson).filter { photo ->
+                        val file = SessionPhotos.localFile(photo)
+                        file != null && file.exists() && file.length() > 0
+                    }
+                    // No extra local photos: any media row keeps the old fast-path behaviour.
+                    if (localPhotos.isEmpty()) return@filter true
+                    val clipNeeded = !localRow?.videoLocalPath.isNullOrBlank()
+                    val clipPresent = !clipNeeded || rows.any { isClipKind(it.first) }
+                    val imagePositions = rows.filter { isImageKind(it.first) }.mapNotNull { it.second }.toSet()
+                    // Some older/iOS image rows may have no position; count those
+                    // against local photos without a matching explicit position so
+                    // an already-uploaded photo doesn't retry forever.
+                    val missingPhotos = localPhotos.count { photo ->
+                        photo.position == null || photo.position !in imagePositions
+                    }
+                    val unpositionedImages = rows.count { isImageKind(it.first) && it.second == null }
+                    clipPresent && missingPhotos <= unpositionedImages
                 }.toSet()
             }.getOrDefault(emptySet())
         }
 
     /**
-     * Returns true when the clip is up and registered. Best-effort; never throws.
-     * [skipAlreadyCheck] is for the launch backfill, which already batch-checked
-     * [uploadedSessionIds] for every session it is about to hand over.
+     * Returns true when the clip (if present) and all locally attached photos are
+     * up and registered. Best-effort; never throws. [skipAlreadyCheck] is for the
+     * launch backfill, which already batch-checked [uploadedSessionIds] for every
+     * session it is about to hand over.
      */
     private val uploadLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
 
@@ -109,113 +175,102 @@ object MediaUploads {
             runCatching {
                 // Defense in depth: an unposted local draft must never reach
                 // storage even if a caller forgets to filter it out.
-                val localDraft = runCatching {
-                    AppDatabase.instance.sessionDao().byId(sessionId)?.draft
+                val localRow = runCatching {
+                    AppDatabase.instance.sessionDao().byId(sessionId)
                 }.getOrNull()
-                if (!DraftRules.uploadAllowed(localDraft)) return@async false
+                if (!DraftRules.uploadAllowed(localRow?.draft)) return@async false
                 val session = Supabase.client.auth.currentSessionOrNull() ?: return@async false
                 val owner = Supabase.client.auth.currentUserOrNull()?.id ?: return@async false
                 val video = videoPath?.let(::File)?.takeIf { it.exists() && it.length() > 0 }
-                    ?: return@async false
                 val thumb = thumbPath?.let(::File)?.takeIf { it.exists() && it.length() > 0 }
-
-                // Idempotent: if the backend already has a media row for this
-                // session, the clip is up — don't mint another upload URL or PUT again.
-                // This is what makes the launch backfill safe to run every time.
-                if (!skipAlreadyCheck) {
-                    val already = runCatching {
-                        Supabase.client.from("media")
-                            .select(Columns.raw("id")) {
-                                filter { eq("session_id", sessionId) }
-                            }
-                            .decodeList<JsonObject>()
-                    }.getOrDefault(emptyList())
-                    if (already.isNotEmpty()) return@async true
-                }
+                val photos: List<Pair<PostMedia, File>> =
+                    SessionPhotos.decodeLocalPhotos(localRow?.photosJson).mapNotNull { photo ->
+                        val file = SessionPhotos.localFile(photo)?.takeIf { it.exists() && it.length() > 0 }
+                        if (file == null) {
+                            android.util.Log.w("MediaUploads", "local photo ${photo.id} missing for $sessionId")
+                            null
+                        } else {
+                            photo to file
+                        }
+                    }
+                if (video == null && photos.isEmpty()) return@async false
+                if (videoPath != null && video == null) return@async false
 
                 val base = BuildConfig.SUPABASE_URL.trimEnd('/')
-                val ask = Request.Builder()
-                    .url("$base/functions/v1/media-upload-url")
-                    .header("apikey", BuildConfig.SUPABASE_ANON_KEY)
-                    .header("Authorization", "Bearer " + session.accessToken)
-                    .post(buildJsonObject { put("session_id", sessionId) }.toString().toRequestBody(json))
-                    .build()
-                val grant = client.newCall(ask).execute().use { r ->
-                    if (!r.isSuccessful) return@async false
-                    Json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                val accessToken = session.accessToken
+                // The batch-checked backfill can omit this query for clip-only
+                // sessions, matching the old fast path. Photos always need the
+                // existing rows so retries never mint a duplicate image row.
+                val existingRows = if (!skipAlreadyCheck || photos.isNotEmpty()) {
+                    fetchMediaRows(sessionId)
+                } else {
+                    emptyList()
                 }
-                // JSON null is a JsonPrimitive whose .content is the string "null" —
-                // treat it as absent, and never hand "null" to Request.Builder.url().
-                val uploadUrl = optString(grant, "upload_url")?.takeIf { it.startsWith("https://") } ?: return@async false
-                val thumbUrl = optString(grant, "thumbnail_upload_url")?.takeIf { it.startsWith("https://") }
-                val storageKey = optString(grant, "storage_key") ?: return@async false
-                val thumbKey = optString(grant, "thumbnail_key")
+                val usedKeys = existingRows.mapNotNull { it.storageKey }.toMutableSet()
+                val clipAlready = existingRows.any { isClipKind(it.kind) }
 
-                if (!putFileWithRetry(uploadUrl, video, "video/mp4".toMediaType())) return@async false
-                if (thumb != null && thumbUrl != null) {
-                    try {
-                        // best-effort poster
-                        putFileWithRetry(thumbUrl, thumb, "image/jpeg".toMediaType())
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: IOException) {
-                        android.util.Log.w("MediaUploads", "poster upload failed for $sessionId", e)
+                if (video != null && !clipAlready) {
+                    val clipUploaded = uploadClip(
+                        sessionId = sessionId,
+                        owner = owner,
+                        accessToken = accessToken,
+                        base = base,
+                        video = video,
+                        thumb = thumb,
+                        durationSec = durationSec,
+                        usedKeys = usedKeys,
+                    )
+                    if (!clipUploaded) {
+                        android.util.Log.w("MediaUploads", "upload failed for $sessionId")
+                        return@async false
                     }
                 }
 
-                // 3) Register the row. Only if we don't already have one for this clip.
-                val existing = runCatching {
-                    Supabase.client.from("media")
-                        .select(Columns.raw("id, storage_key")) {
-                            filter { eq("session_id", sessionId) }
+                var ok = true
+                if (photos.isNotEmpty()) {
+                    val uploadedPositions = existingRows
+                        .filter { isImageKind(it.kind) }
+                        .mapNotNull { it.position }
+                        .toMutableSet()
+                    var unpositionedRemaining = existingRows.count {
+                        isImageKind(it.kind) && it.position == null
+                    }
+                    for ((photo, file) in photos) {
+                        val position = photo.position
+                        if (position != null && position in uploadedPositions) continue
+                        if (unpositionedRemaining > 0) {
+                            unpositionedRemaining--
+                            continue
                         }
-                        .decodeList<JsonObject>()
-                }.getOrDefault(emptyList()).mapNotNull { it["storage_key"]?.jsonPrimitive?.contentOrNullSafe() }
-                if (storageKey !in existing) {
-                    val (w, h) = videoSize(video)
-                    val dur = videoDurationSec(video) ?: durationSec.toDouble()
-                    val nativeId = runCatching {
-                        Supabase.client.postgrest.rpc("create_media", buildJsonObject {
-                            put("p_session_id", sessionId)
-                            put("p_kind", "timelapse")
-                            put("p_storage_key", storageKey)
-                            put("p_thumbnail_key", thumbKey)
-                            put("p_bytes", video.length())
-                            put("p_width", w)
-                            put("p_height", h)
-                            put("p_duration_secs", dur)
-                            put("p_position", null as Int?)
-                            put("p_focus_x", null as Double?)
-                            put("p_focus_y", null as Double?)
-                            put("p_focus_zoom", null as Double?)
-                        }).data.trim().trim('"').takeIf { it.length > 8 }
-                    }.onFailure { android.util.Log.w("MediaUploads", "create_media failed, inserting directly", it) }
-                        .getOrNull()
-                    if (nativeId == null) {
-                        Supabase.client.from("media").insert(buildJsonObject {
-                            put("session_id", sessionId)
-                            put("owner_id", owner)
-                            put("kind", "timelapse")
-                            put("storage_key", storageKey)
-                            put("thumbnail_key", thumbKey)
-                            put("duration_secs", durationSec)
-                            put("bytes", video.length())
-                            put("width", w)
-                            put("height", h)
-                            put("position", 0)
-                        })
-                    } else if (thumb != null && thumbKey != null) {
-                        // iOS then stores a 19-byte colour preview (header + 6 RGB) for blur-up.
-                        palettePreview(thumb)?.let { preview ->
-                            runCatching {
-                                Supabase.client.from("media").update(buildJsonObject { put("preview", preview) }) {
-                                    filter { eq("id", nativeId); eq("thumbnail_key", thumbKey) }
-                                }
-                            }
+                        val uploaded = runCatching {
+                            uploadPhoto(
+                                sessionId = sessionId,
+                                owner = owner,
+                                accessToken = accessToken,
+                                base = base,
+                                photo = photo,
+                                file = file,
+                                usedKeys = usedKeys,
+                            )
+                        }.onFailure { error ->
+                            if (error is CancellationException) throw error
+                            android.util.Log.w("MediaUploads", "photo ${photo.id} upload failed for $sessionId", error)
+                        }.getOrDefault(false)
+                        if (uploaded) {
+                            if (position != null) uploadedPositions += position
+                        } else {
+                            ok = false
                         }
                     }
                 }
-                android.util.Log.i("MediaUploads", "uploaded clip for session $sessionId")
+                if (!ok) {
+                    android.util.Log.w("MediaUploads", "media upload incomplete for session $sessionId")
+                    return@async false
+                }
+                if (video != null) android.util.Log.i("MediaUploads", "uploaded clip for session $sessionId")
+                if (photos.isNotEmpty()) {
+                    android.util.Log.i("MediaUploads", "uploaded ${photos.size} photo(s) for session $sessionId")
+                }
                 true
             }.onFailure {
                 if (it is CancellationException) throw it
@@ -224,7 +279,242 @@ object MediaUploads {
           }
         }.await()
 
-    /** PUTs a file with a couple of retries (1s, 2s backoff) on transient IO failures. */
+    private suspend fun fetchMediaRows(sessionId: String): List<MediaRow> =
+        runCatching {
+            Supabase.client.from("media")
+                .select(Columns.raw("kind, storage_key, position")) {
+                    filter { eq("session_id", sessionId) }
+                }
+                .decodeList<JsonObject>()
+                .map { row ->
+                    MediaRow(
+                        kind = optString(row, "kind"),
+                        storageKey = optString(row, "storage_key"),
+                        position = optString(row, "position")?.toIntOrNull(),
+                    )
+                }
+        }.onFailure {
+            android.util.Log.w("MediaUploads", "media rows query failed for $sessionId", it)
+        }.getOrDefault(emptyList())
+
+    private suspend fun requestGrant(
+        sessionId: String,
+        accessToken: String,
+        base: String,
+    ): UploadGrant? {
+        var lastError: IOException? = null
+        for (attempt in 0 until 3) {
+            try {
+                val ask = Request.Builder()
+                    .url("$base/functions/v1/media-upload-url")
+                    .header("apikey", BuildConfig.SUPABASE_ANON_KEY)
+                    .header("Authorization", "Bearer " + accessToken)
+                    .post(buildJsonObject { put("session_id", sessionId) }.toString().toRequestBody(json))
+                    .build()
+                var code = 0
+                var response: JsonObject? = null
+                client.newCall(ask).execute().use { r ->
+                    code = r.code
+                    if (r.isSuccessful) {
+                        response = runCatching {
+                            Json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                        }.getOrNull()
+                    }
+                }
+                val grant = response
+                if (grant == null) {
+                    val transient = code == 408 || code == 429 || code >= 500
+                    if (transient && attempt < 2) {
+                        android.util.Log.w("MediaUploads", "media-upload-url HTTP $code, retrying (${attempt + 1}/2)")
+                        delay(1_000L * (attempt + 1))
+                        continue
+                    }
+                    android.util.Log.w("MediaUploads", "media-upload-url failed: HTTP $code")
+                    return null
+                }
+                // JSON null is a JsonPrimitive whose .content is the string "null" —
+                // treat it as absent, and never hand "null" to Request.Builder.url().
+                val uploadUrl = optString(grant, "upload_url")?.takeIf { it.startsWith("https://") } ?: return null
+                val thumbUrl = optString(grant, "thumbnail_upload_url")?.takeIf { it.startsWith("https://") }
+                val storageKey = optString(grant, "storage_key") ?: return null
+                val thumbKey = optString(grant, "thumbnail_key")
+                return UploadGrant(uploadUrl, thumbUrl, storageKey, thumbKey)
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < 2) {
+                    android.util.Log.w("MediaUploads", "media-upload-url IO error, retrying (${attempt + 1}/2)", e)
+                    delay(1_000L * (attempt + 1))
+                }
+            }
+        }
+        val error = lastError
+        if (error != null) throw error
+        return null
+    }
+
+    private suspend fun uploadClip(
+        sessionId: String,
+        owner: String,
+        accessToken: String,
+        base: String,
+        video: File,
+        thumb: File?,
+        durationSec: Long,
+        usedKeys: MutableSet<String>,
+    ): Boolean {
+        val grant = requestGrant(sessionId, accessToken, base) ?: return false
+        if (grant.storageKey in usedKeys) {
+            android.util.Log.w("MediaUploads", "media-upload-url reused an existing storage key for clip $sessionId")
+            return false
+        }
+        usedKeys += grant.storageKey
+
+        if (!putFileWithRetry(grant.uploadUrl, video, "video/mp4".toMediaType())) return false
+        if (thumb != null && grant.thumbUrl != null) {
+            try {
+                // best-effort poster
+                putFileWithRetry(grant.thumbUrl, thumb, "image/jpeg".toMediaType())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                android.util.Log.w("MediaUploads", "poster upload failed for $sessionId", e)
+            }
+        }
+
+        // Register the row. Only if we don't already have one for this clip.
+        val existing = fetchMediaRows(sessionId)
+            .mapNotNull { it.storageKey }
+        if (grant.storageKey !in existing) {
+            val (w, h) = videoSize(video)
+            val dur = videoDurationSec(video) ?: durationSec.toDouble()
+            val nativeId = runCatching {
+                Supabase.client.postgrest.rpc("create_media", buildJsonObject {
+                    put("p_session_id", sessionId)
+                    put("p_kind", "timelapse")
+                    put("p_storage_key", grant.storageKey)
+                    put("p_thumbnail_key", grant.thumbKey)
+                    put("p_bytes", video.length())
+                    put("p_width", w)
+                    put("p_height", h)
+                    put("p_duration_secs", dur)
+                    put("p_position", null as Int?)
+                    put("p_focus_x", null as Double?)
+                    put("p_focus_y", null as Double?)
+                    put("p_focus_zoom", null as Double?)
+                }).data.trim().trim('"').takeIf { it.length > 8 }
+            }.onFailure { android.util.Log.w("MediaUploads", "create_media failed, inserting directly", it) }
+                .getOrNull()
+            if (nativeId == null) {
+                Supabase.client.from("media").insert(buildJsonObject {
+                    put("session_id", sessionId)
+                    put("owner_id", owner)
+                    put("kind", "timelapse")
+                    put("storage_key", grant.storageKey)
+                    put("thumbnail_key", grant.thumbKey)
+                    put("duration_secs", durationSec)
+                    put("bytes", video.length())
+                    put("width", w)
+                    put("height", h)
+                    put("position", 0)
+                })
+            } else if (thumb != null && grant.thumbKey != null) {
+                // iOS then stores a 19-byte colour preview (header + 6 RGB) for blur-up.
+                palettePreview(thumb)?.let { preview ->
+                    runCatching {
+                        Supabase.client.from("media").update(buildJsonObject { put("preview", preview) }) {
+                            filter { eq("id", nativeId); eq("thumbnail_key", grant.thumbKey) }
+                        }
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Uploads one locally attached photo as a `media` row with kind `image`.
+     *
+     * The existing upload function is asked only with `{session_id}`; if it hands
+     * back a key already used by this session's clip/another photo we refuse to
+     * PUT (which would overwrite that object) and return false. Every registration
+     * is preceded/followed by an idempotency check at the photo's stable position.
+     */
+    private suspend fun uploadPhoto(
+        sessionId: String,
+        owner: String,
+        accessToken: String,
+        base: String,
+        photo: PostMedia,
+        file: File,
+        usedKeys: MutableSet<String>,
+    ): Boolean {
+        val grant = requestGrant(sessionId, accessToken, base) ?: return false
+        if (grant.storageKey in usedKeys) {
+            android.util.Log.w(
+                "MediaUploads",
+                "media-upload-url returned an existing storage key for photo ${photo.id} on $sessionId; refusing to overwrite",
+            )
+            return false
+        }
+        usedKeys += grant.storageKey
+
+        if (!putFileWithRetry(grant.uploadUrl, file, imageMediaType(file))) return false
+        val (w, h) = imageSize(file, photo.width, photo.height)
+        val position = photo.position
+        val nativeId = runCatching {
+            Supabase.client.postgrest.rpc("create_media", buildJsonObject {
+                put("p_session_id", sessionId)
+                put("p_kind", "image")
+                put("p_storage_key", grant.storageKey)
+                put("p_thumbnail_key", null as String?)
+                put("p_bytes", file.length())
+                put("p_width", w)
+                put("p_height", h)
+                put("p_duration_secs", null as Double?)
+                put("p_position", position)
+                put("p_focus_x", null as Double?)
+                put("p_focus_y", null as Double?)
+                put("p_focus_zoom", null as Double?)
+            }).data.trim().trim('"').takeIf { it.length > 8 }
+        }.onFailure {
+            android.util.Log.w("MediaUploads", "create_media (image) failed, inserting directly", it)
+        }.getOrNull()
+        if (nativeId == null) {
+            // A lost RPC response may still have created the row. Check before the
+            // direct-insert fallback so a retry never adds the same photo twice.
+            val already = if (position == null) {
+                false
+            } else {
+                runCatching {
+                    Supabase.client.from("media")
+                        .select(Columns.raw("id, position")) {
+                            filter { eq("session_id", sessionId); eq("kind", "image") }
+                        }
+                        .decodeList<JsonObject>()
+                        .any { optString(it, "position")?.toIntOrNull() == position }
+                }.getOrDefault(false)
+            }
+            if (already) {
+                android.util.Log.i("MediaUploads", "photo ${photo.id} already registered for $sessionId")
+                return true
+            }
+            Supabase.client.from("media").insert(buildJsonObject {
+                put("session_id", sessionId)
+                put("owner_id", owner)
+                put("kind", "image")
+                put("storage_key", grant.storageKey)
+                put("thumbnail_key", null as String?)
+                put("bytes", file.length())
+                put("width", w)
+                put("height", h)
+                put("position", position)
+            })
+        }
+        android.util.Log.i("MediaUploads", "uploaded photo ${photo.id} for session $sessionId")
+        return true
+    }
+
+    /** PUTs a file with a couple of retries (1s, 2s backoff) on transient failures. */
     private suspend fun putFileWithRetry(url: String, file: File, mediaType: MediaType): Boolean {
         var lastError: IOException? = null
         for (attempt in 0 until 3) {
@@ -233,10 +523,16 @@ object MediaUploads {
                     .url(url)
                     .put(file.asRequestBody(mediaType))
                     .build()
+                var retryableStatus = false
                 uploadClient.newCall(request).execute().use { r ->
                     if (r.isSuccessful) return true
                     android.util.Log.w("MediaUploads", "media PUT failed: HTTP ${r.code}")
-                    return false
+                    retryableStatus = r.code == 408 || r.code == 429 || r.code >= 500
+                }
+                if (!retryableStatus) return false
+                if (attempt < 2) {
+                    android.util.Log.w("MediaUploads", "media PUT transient HTTP error, retrying (${attempt + 1}/2)")
+                    delay(1_000L * (attempt + 1))
                 }
             } catch (e: IOException) {
                 lastError = e
@@ -246,7 +542,33 @@ object MediaUploads {
                 }
             }
         }
-        throw lastError ?: IOException("media PUT failed")
+        val error = lastError
+        if (error != null) throw error
+        return false
+    }
+
+    private fun imageMediaType(file: File): MediaType = when (file.extension.lowercase()) {
+        "png" -> "image/png".toMediaType()
+        "webp" -> "image/webp".toMediaType()
+        "gif" -> "image/gif".toMediaType()
+        "heic" -> "image/heic".toMediaType()
+        "heif" -> "image/heif".toMediaType()
+        else -> "image/jpeg".toMediaType()
+    }
+
+    private fun imageSize(file: File, fallbackWidth: Int?, fallbackHeight: Int?): Pair<Int, Int> {
+        if (fallbackWidth != null && fallbackHeight != null && fallbackWidth > 0 && fallbackHeight > 0) {
+            return fallbackWidth to fallbackHeight
+        }
+        return runCatching {
+            val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath, options)
+            if (options.outWidth > 0 && options.outHeight > 0) {
+                options.outWidth to options.outHeight
+            } else {
+                1080 to 1080
+            }
+        }.getOrDefault(1080 to 1080)
     }
 
     private fun videoSize(f: File): Pair<Int, Int> = runCatching {

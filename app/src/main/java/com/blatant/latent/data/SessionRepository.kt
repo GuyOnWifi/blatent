@@ -3,7 +3,11 @@ package com.blatant.latent.data
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.local.SessionRow
 import com.blatant.latent.data.remote.Supabase
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
+import androidx.room.withTransaction
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
@@ -95,11 +99,104 @@ class SessionRepository(private val db: AppDatabase) {
      */
     suspend fun save(session: Session) {
         // Drafts stay off the push queue until posting flips isDraft to false.
-        dao.upsert(session.toRow(ownerId = Supabase.currentOwnerId(), dirty = !session.isDraft))
+        // Added photos are mutated only through addPhoto/removePhoto; an ordinary
+        // detail save preserves the row's latest photo list even if the caller's
+        // Session snapshot is slightly stale (debounced caption edits, posting).
+        localMediaWriteMutex.withLock {
+            db.withTransaction {
+                val existing = dao.byId(session.id)
+                val row = session.toRow(ownerId = Supabase.currentOwnerId(), dirty = !session.isDraft)
+                dao.upsert(
+                    if (existing != null) row.copy(photosJson = existing.photosJson) else row,
+                )
+            }
+        }
         // The daily reminder measures its gap from here; a new session also
         // un-stops the "we'll stop these for now" reminders.
         Prefs.bumpLastSessionSec(session.startedAtSec)
     }
+
+    private suspend fun editableRow(sessionId: String): SessionRow? {
+        val owner = Supabase.currentOwnerId()
+        return dao.byIdFor(sessionId, owner)
+            ?: dao.byId(sessionId)?.takeIf { it.ownerId == null && it.draft }
+    }
+
+    /**
+     * Copies [source] into app-private storage and attaches it to the session's
+     * local photo list. Persists immediately so drafts survive process death,
+     * and returns the refreshed [Session] (its [Session.media] carries the new
+     * local slide for the editor/preview carousel).
+     */
+    suspend fun addPhoto(context: Context, sessionId: String, source: Uri): Result<Session> =
+        runCatching {
+            editableRow(sessionId) ?: error("This session isn't on this phone.")
+            val imported = SessionPhotos.importFromUri(context, sessionId, source).getOrThrow()
+            addImportedPhoto(sessionId, imported)
+        }
+
+    /** File-URI convenience for a camera capture staged with SessionPhotos.cameraCaptureFile. */
+    suspend fun addPhoto(context: Context, sessionId: String, source: java.io.File): Result<Session> =
+        addPhoto(context, sessionId, Uri.fromFile(source))
+
+    /** Bitmap convenience for preview-style camera launchers. */
+    suspend fun addPhotoBitmap(context: Context, sessionId: String, bitmap: Bitmap): Result<Session> =
+        runCatching {
+            editableRow(sessionId) ?: error("This session isn't on this phone.")
+            val imported = SessionPhotos.importBitmap(context, sessionId, bitmap).getOrThrow()
+            addImportedPhoto(sessionId, imported)
+        }
+
+    private suspend fun addImportedPhoto(sessionId: String, imported: PostMedia): Session {
+        val updatedRow = try {
+            localMediaWriteMutex.withLock {
+                db.withTransaction {
+                    val row = dao.byId(sessionId) ?: error("This session isn't on this phone.")
+                    val current = SessionPhotos.decodeLocalPhotos(row.photosJson)
+                    val positioned = imported.copy(position = SessionPhotos.nextPosition(current))
+                    val json = SessionPhotos.encodeLocalPhotos(current + positioned)
+                    dao.updatePhotosJson(sessionId, json)
+                    row.copy(photosJson = json)
+                }
+            }
+        } catch (t: Throwable) {
+            SessionPhotos.deleteLocalFile(imported)
+            throw t
+        }
+        return updatedRow.toDomain()
+    }
+
+    /**
+     * Removes one added photo from the session and deletes its private file.
+     * Idempotent: an unknown/already-removed id returns the current session.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun removePhoto(context: Context, sessionId: String, photoId: String): Result<Session> =
+        removePhoto(sessionId, photoId)
+
+    suspend fun removePhoto(sessionId: String, photoId: String): Result<Session> =
+        runCatching {
+            editableRow(sessionId) ?: error("This session isn't on this phone.")
+            var removed: PostMedia? = null
+            val updatedRow = localMediaWriteMutex.withLock {
+                db.withTransaction {
+                    val row = dao.byId(sessionId) ?: error("This session isn't on this phone.")
+                    val current = SessionPhotos.decodeLocalPhotos(row.photosJson)
+                    val target = current.firstOrNull { it.id == photoId }
+                    if (target == null) {
+                        row
+                    } else {
+                        removed = target
+                        val remaining = current.filterNot { it.id == photoId }
+                        val json = SessionPhotos.encodeLocalPhotos(remaining)
+                        dao.updatePhotosJson(sessionId, json)
+                        row.copy(photosJson = json)
+                    }
+                }
+            }
+            removed?.let(SessionPhotos::deleteLocalFile)
+            updatedRow.toDomain()
+        }
 
     /** Only this account's sessions open; another account's id reads as missing. */
     suspend fun get(id: String): Session? =
@@ -366,6 +463,7 @@ class SessionRepository(private val db: AppDatabase) {
         listOfNotNull(row.videoLocalPath, row.thumbnailLocalPath).forEach { path ->
             runCatching { File(path).delete() }
         }
+        SessionPhotos.decodeLocalPhotos(row.photosJson).forEach(SessionPhotos::deleteLocalFile)
     }
 
     private fun SessionRow.toDomain() = Session(
@@ -385,6 +483,13 @@ class SessionRepository(private val db: AppDatabase) {
         sharedAtSec = sharedAtSec,
         isDraft = draft,
         song = Song.parse(songJson),
+        media = SessionPhotos.localMediaSlides(
+            sessionId = id,
+            videoLocalPath = videoLocalPath,
+            videoRemoteUrl = videoRemoteUrl,
+            thumbnailRemoteUrl = thumbnailRemoteUrl,
+            photos = SessionPhotos.decodeLocalPhotos(photosJson),
+        ),
     )
 
     private fun Session.toRow(ownerId: String?, dirty: Boolean) = SessionRow(
@@ -405,11 +510,14 @@ class SessionRepository(private val db: AppDatabase) {
         sharedAtSec = sharedAtSec,
         draft = isDraft,
         songJson = song?.toJson()?.toString(),
+        photosJson = SessionPhotos.encodeLocalPhotos(media),
         dirty = dirty,
     )
 
     companion object {
         const val DELETED_KEEP_DAYS = 30L
+        /** Serialises local photo row writes with ordinary saves inside this process. */
+        private val localMediaWriteMutex = kotlinx.coroutines.sync.Mutex()
         private const val HISTORY_PAGE = 500L
         private const val HISTORY_COLUMNS =
             "id, owner_id, started_at, ended_at, duration_secs, visibility, feed_published_at, note, " +

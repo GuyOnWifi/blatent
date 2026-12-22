@@ -2,4 +2,6 @@
 <!-- Shared via FileProvider: finished story exports (filesDir/exports). -->
 <paths>
     <files-path name="exports" path="exports/" />
+    <!-- Save session camera captures are staged here before import. -->
+    <cache-path name="session_photo_camera" path="session-photo-camera/" />
 </paths>

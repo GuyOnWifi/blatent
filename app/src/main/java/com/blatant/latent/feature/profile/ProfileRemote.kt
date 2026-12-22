@@ -40,6 +40,8 @@ import java.time.OffsetDateTime
  */
 internal object ProfileRemote {
 
+    private const val TAGGED_SESSION_COLUMNS = "session:sessions!session_with_session_id_fkey!inner(id,owner_id,started_at,ended_at,duration_secs,aim,note,visibility,audience_group_ids,capture_mode,feed_published_at,time_zone,post_card,work_type_id,work_types!sessions_work_type_id_fkey(label))"
+
     fun currentUserId(): String? =
         runCatching { Supabase.client.auth.currentUserOrNull()?.id }.getOrNull()
 
@@ -165,30 +167,122 @@ internal object ProfileRemote {
         return sessions.map { it.copy(taggedPeople = tagged[it.id].orEmpty()) }
     }
 
+    private suspend fun discoverTaggedSessions(userId: String): List<Session> = withNetworkTimeout {
+        Supabase.client.from("session_with")
+            .select(Columns.raw(TAGGED_SESSION_COLUMNS)) {
+                filter {
+                    eq("friend_id", userId)
+                    eq("pending", false)
+                }
+                order("started_at", Order.DESCENDING, false, "session")
+                order("session_id", Order.DESCENDING, false)
+                limit(1000)
+            }
+            .decodeList<JsonObject>()
+            .let { parseTaggedSessions(it) }
+    }
+
     /**
      * Posts [userId] is tagged in, newest first, for the profile's tagged tab.
-     * Returns an empty list when the backend's tagging table isn't reachable.
+     *
+     * The backend exposes tags through `list_session_with_v4`, which only accepts
+     * session ids. We never probe for a tagging table or ask for "all sessions a
+     * user is tagged in": candidates come from data the signed-in account can
+     * already see (the authorized feed, the profile's shared sessions, and for
+     * your own page your local sessions). Private and draft sessions are dropped
+     * before anything is sent, then only known non-private ids go to the RPC.
+     * If the RPC fails, tags already present on those authorized sessions still
+     * count; an empty RPC answer means genuinely nobody is tagged.
      */
-    suspend fun taggedSessions(userId: String): List<Session> {
-        val ids = PostPeople.taggedSessionIds(userId).toList()
-        if (ids.isEmpty()) return emptyList()
-        val sessions = withNetworkTimeout {
-            ids.chunked(100).flatMap { batch ->
-                Supabase.client.from("sessions")
-                    .select(Columns.raw("id, owner_id, started_at, ended_at, duration_secs, visibility, feed_published_at, work_type:work_types(label, color), kudos(count), comments(count)")) {
-                        filter {
-                            isIn("id", batch)
-                            neq("visibility", Privacy.Private.wire)
-                        }
-                        order("started_at", Order.DESCENDING)
-                        limit(500)
-                    }
-                    .decodeList<JsonObject>()
-                    .mapNotNull { it.toSession() }
-            }.let { withMedia(it) }
+    suspend fun taggedSessions(
+        userId: String,
+        handle: String? = null,
+        knownSessions: List<Session> = emptyList(),
+    ): List<Session> {
+        val targetId = userId.trim()
+        if (targetId.isNotEmpty()) {
+            val discovered = try {
+                discoverTaggedSessions(targetId)
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (discovered != null) {
+                if (discovered.isEmpty()) return emptyList()
+                val hydrated = try {
+                    withMedia(discovered)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    discovered
+                }
+                val people = PostPeople.forSessions(hydrated.map { it.id })
+                return hydrated.map { it.copy(taggedPeople = people[it.id].orEmpty()) }
+            }
         }
-        val tagged = PostPeople.forSessions(sessions.map { it.id })
-        return sessions.map { it.copy(taggedPeople = tagged[it.id].orEmpty()) }
+        val candidates = eligibleTaggedCandidates(knownSessions)
+        if (candidates.isEmpty()) return emptyList()
+        val ids = candidates.map { it.id }
+        val people = PostPeople.forSessionsResult(ids).getOrNull()
+            ?: candidates.mapNotNull { s ->
+                s.taggedPeople.takeIf { it.isNotEmpty() }?.let { s.id to it }
+            }.toMap()
+        val tagged = selectTaggedSessions(candidates, people, userId, handle)
+        if (tagged.isEmpty()) return emptyList()
+        // Fill posters/clips from the existing media path; failure keeps the rows.
+        return try {
+            withMedia(tagged)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            tagged
+        }
+    }
+
+    /**
+     * Pure candidate preparation: keep only visible, non-draft sessions with an
+     * id, de-duplicated by id in caller-preferred order (local/feed first wins).
+     */
+    internal fun eligibleTaggedCandidates(knownSessions: List<Session>): List<Session> {
+        val byId = LinkedHashMap<String, Session>()
+        for (s in knownSessions) {
+            if (s.id.isBlank() || s.isDraft || s.privacy == Privacy.Private) continue
+            if (s.id !in byId) byId[s.id] = s
+        }
+        return byId.values.toList()
+    }
+
+    /**
+     * Pure selection: sessions from [knownSessions] whose RPC-resolved tagged
+     * people include the target, newest first, carrying those people.
+     */
+    internal fun selectTaggedSessions(
+        knownSessions: List<Session>,
+        peopleBySession: Map<String, List<FriendProfile>>,
+        userId: String?,
+        handle: String?,
+    ): List<Session> {
+        val candidates = eligibleTaggedCandidates(knownSessions)
+        val taggedIds = PostPeople.sessionIdsTagging(peopleBySession, userId, handle)
+        return candidates
+            .filter { it.id in taggedIds }
+            .sortedWith(compareByDescending<Session> { it.startedAtSec }.thenByDescending { it.id })
+            .map { it.copy(taggedPeople = peopleBySession[it.id].orEmpty()) }
+    }
+
+    internal fun parseTaggedSessions(rows: List<JsonObject>): List<Session> {
+        val byId = LinkedHashMap<String, Session>()
+        for (row in rows) {
+            val embedded = row.embeddedObject("session")
+                ?: row.takeIf { it["session"] == null && it.str("id") != null }
+            val session = embedded?.toSession() ?: continue
+            if (session.id !in byId) byId[session.id] = session
+        }
+        return byId.values
+            .sortedWith(compareByDescending<Session> { it.startedAtSec }.thenByDescending { it.id })
     }
 
     /** Session id → signed poster URL, for small thumbnails (Activity rows). Missing ids are absent. */
@@ -290,14 +384,15 @@ internal object ProfileRemote {
     }
 
     private fun JsonObject.toSession(): Session? {
-        val id = str("id") ?: return null
+        val id = str("id")?.takeIf { it.isNotBlank() } ?: return null
+        val workType = embeddedObject("work_type") ?: embeddedObject("work_types")
         return Session(
             id = id,
             startedAtSec = epochSec("started_at") ?: return null,
             durationSec = long("duration_secs") ?: 0L,
             endedAtSec = epochSec("ended_at"),
-            tag = (get("work_type") as? JsonObject)?.str("label"),
-            tagColor = (get("work_type") as? JsonObject)?.let { wt ->
+            tag = workType?.str("label"),
+            tagColor = workType?.let { wt ->
                 TagStyles.colorArgb(wt["color"]).also { TagColors.observe(str("owner_id"), wt.str("label"), it) }
             },
             note = str("note"),
@@ -306,6 +401,12 @@ internal object ProfileRemote {
             commentCount = count("comments"),
             sharedAtSec = epochSec("feed_published_at"),
         )
+    }
+
+    private fun JsonObject.embeddedObject(key: String): JsonObject? = when (val value = get(key)) {
+        is JsonObject -> value
+        is JsonArray -> value.firstOrNull() as? JsonObject
+        else -> null
     }
 
     /** PostgREST embeds counts as `[{"count": n}]`. */

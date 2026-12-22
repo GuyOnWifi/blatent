@@ -520,6 +520,57 @@ internal fun DimToast(secondsLeft: Int, icon: ImageVector, modifier: Modifier = 
     }
 }
 
+/**
+ * Reusable recording priming countdown (3-2-1) for resume/new recordings: a
+ * soft shade consumes taps on the preview while one big serif numeral counts
+ * each second, matching the session clock's type and palette. Place it under
+ * the controls so an explicit Cancel/Review still reaches them and stops it.
+ */
+@Composable
+internal fun RecordCountdownOverlay(
+    secondsLeft: Int,
+    modifier: Modifier = Modifier,
+    label: String = "Resuming",
+) {
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.38f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {},
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                label.uppercase(),
+                color = LatentColors.Paper.copy(alpha = 0.86f),
+                style = LatentTypography.mono.copy(shadow = ScrimShadow),
+            )
+            Spacer(Modifier.height(4.dp))
+            AnimatedContent(
+                targetState = secondsLeft,
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                label = "recordCountdown",
+            ) { sec ->
+                Text(
+                    sec.toString(),
+                    color = LatentColors.Paper,
+                    style = LatentTypography.serif.copy(
+                        fontSize = 132.sp,
+                        lineHeight = 140.sp,
+                        shadow = ScrimShadow,
+                    ),
+                    modifier = Modifier.semantics {
+                        contentDescription = "$label in $sec"
+                    },
+                )
+            }
+        }
+    }
+}
+
 internal val SpeedChoices = listOf(1f, 2f, 4f)
 
 internal fun speedLabel(speed: Float): String = "%.1f×".format(speed)

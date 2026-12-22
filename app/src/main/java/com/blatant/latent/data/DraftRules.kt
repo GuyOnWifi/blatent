@@ -35,7 +35,16 @@ object DraftRules {
     fun historyInsertIds(localIds: Set<String>, remoteIds: List<String>): List<String> =
         remoteIds.filter { shouldInsertHistoryRow(localIds, it) }
 
-    /** Launch backfill uploads only posted local clips, never drafts. */
+    /**
+     * Launch backfill uploads posted local media, never drafts: a local clip,
+     * attached photos, or both. Photo-only sessions (including ones whose clip
+     * was removed) must still retry their photos after a failed upload/relaunch.
+     */
     fun backfillClips(sessions: List<Session>): List<Session> =
-        sessions.filter { !it.isDraft && !it.videoLocalPath.isNullOrBlank() }
+        sessions.filter { s ->
+            !s.isDraft && (
+                !s.videoLocalPath.isNullOrBlank() ||
+                    s.media.any { SessionPhotos.isLocalPhoto(it) }
+                )
+        }
 }

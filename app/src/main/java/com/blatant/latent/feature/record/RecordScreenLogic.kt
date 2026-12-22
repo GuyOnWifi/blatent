@@ -5,6 +5,8 @@ import androidx.compose.ui.unit.dp
 import com.blatant.latent.record.ActiveSession
 import com.blatant.latent.record.POMODORO_FOCUS_SEC
 import com.blatant.latent.record.SessionMode
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /*
  * Pure decisions behind the Record screen: orientation, dimming, the clock and
@@ -293,6 +295,65 @@ internal fun showReviewScreen(windowActive: Boolean, reviewOpen: Boolean): Boole
 /** Where the Locked In list hangs from: the paused screen's pill while the window is open. */
 internal fun liveListAnchorPx(windowActive: Boolean, pausedPillBottomPx: Float?, pillBottomPx: Float): Float =
     if (windowActive) pausedPillBottomPx ?: pillBottomPx else pillBottomPx
+
+/** Length of the 3-2-1 priming countdown before a recording starts or resumes. */
+internal const val RECORD_COUNTDOWN_SEC = 3
+
+/**
+ * Reusable priming countdown for starting or resuming a recording. Reports each
+ * whole second through [onCountdown] (3, 2, 1), clears it with null when the
+ * countdown ends, and only calls [onFinished] after every second elapsed while
+ * the coroutine is still active. Cancelling the coroutine (Cancel/review/open
+ * pane, leaving the screen, app background) clears the display and never calls
+ * [onFinished], so a paused recording is not resumed after cancellation.
+ *
+ * Clock and sleeping are injected so the rules can be tested without time, like
+ * [runDimCycle].
+ */
+internal suspend fun runRecordCountdown(
+    sleep: suspend (Long) -> Unit,
+    onCountdown: (Int?) -> Unit,
+    onFinished: () -> Unit,
+    countdownSec: Int = RECORD_COUNTDOWN_SEC,
+): Boolean {
+    require(countdownSec > 0) { "countdownSec must be positive" }
+    var completed = false
+    try {
+        for (i in countdownSec downTo 1) {
+            onCountdown(i)
+            sleep(1_000L)
+        }
+        currentCoroutineContext().ensureActive()
+        completed = true
+    } finally {
+        onCountdown(null)
+    }
+    if (completed) onFinished()
+    return completed
+}
+
+/**
+ * Whether the resume countdown may still confirm: the SAME paused session must
+ * still own the open resume window, with time left, not already running/done,
+ * and not being saved. Anything else (window expired, session switched, save
+ * started) cancels the resume instead of touching the recording.
+ */
+internal fun canConfirmResume(
+    sessionId: String?,
+    windowActive: Boolean,
+    windowSessionId: String?,
+    sessionRunning: Boolean,
+    sessionDone: Boolean,
+    saving: Boolean,
+    remainingMs: Long,
+): Boolean =
+    sessionId != null &&
+        windowActive &&
+        windowSessionId == sessionId &&
+        !sessionRunning &&
+        !sessionDone &&
+        !saving &&
+        remainingMs > 0L
 
 /** A ringing timer: a TIMER session that has reached its target. */
 internal fun timerDone(session: ActiveSession?): Boolean =

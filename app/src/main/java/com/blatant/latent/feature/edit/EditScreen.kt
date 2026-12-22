@@ -1,6 +1,5 @@
 package com.blatant.latent.feature.edit
 
-import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -12,10 +11,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -27,44 +26,42 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.navigation.NavHostController
-import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.formatDuration
@@ -84,9 +81,6 @@ import com.blatant.latent.data.Song
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.feature.friends.FriendsRepository
 import com.blatant.latent.feature.home.timeRange
-import com.blatant.latent.feature.session.CoveredVideo
-import com.blatant.latent.feature.session.LocalVideoFrameCover
-import com.blatant.latent.feature.session.rememberLocalVideoFrame
 import com.blatant.latent.feature.tags.TagsSheet
 import com.blatant.latent.ui.Routes
 import kotlinx.coroutines.Dispatchers
@@ -98,7 +92,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.util.Locale
 
 /**
  * Host for the post-recording Save session screen and, once posting completes,
@@ -133,10 +126,12 @@ private fun returnHome(nav: NavHostController) {
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
     val repo = remember { SessionRepository(AppDatabase.instance) }
     val tags by Prefs.tags.collectAsStateWithLifecycle(initialValue = emptyList())
     val emoji by Prefs.tagEmoji.collectAsStateWithLifecycle(initialValue = emptyMap())
@@ -155,10 +150,29 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
     var profileFriendsCount by remember(sessionId) { mutableStateOf<Int?>(null) }
     var pickingSong by remember(sessionId) { mutableStateOf(false) }
     var showTags by remember(sessionId) { mutableStateOf(false) }
+    var showAudience by remember(sessionId) { mutableStateOf(false) }
+    var pickingCover by remember(sessionId) { mutableStateOf(false) }
+    var coverLocalPath by remember(sessionId) { mutableStateOf<String?>(null) }
+    var coverRemoteUrl by remember(sessionId) { mutableStateOf<String?>(null) }
     var pendingRemoveVideo by remember(sessionId) { mutableStateOf(false) }
     var removingVideo by remember(sessionId) { mutableStateOf(false) }
     var leaving by remember(sessionId) { mutableStateOf(false) }
     var submitting by remember(sessionId) { mutableStateOf(false) }
+    var noteEditing by remember(sessionId) { mutableStateOf(false) }
+    var noteHadFocus by remember(sessionId) { mutableStateOf(false) }
+    val noteFocusRequester = remember(sessionId) { FocusRequester() }
+    var pendingDelete by remember(sessionId) { mutableStateOf<Session?>(null) }
+    var deleting by remember(sessionId) { mutableStateOf(false) }
+
+    // The flat "Add a note" row becomes the real caption field once tapped;
+    // focus is requested after the field enters the tree.
+    LaunchedEffect(noteEditing) {
+        if (noteEditing) {
+            withFrameNanos { }
+            runCatching { noteFocusRequester.requestFocus() }
+            keyboard?.show()
+        }
+    }
 
     // Load the row once, resolve the default tag (most recent other session's
     // tag, else the first tag; never over a tag already on this session).
@@ -177,13 +191,22 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
         val chosenTag = s.tag?.takeIf { it.isNotBlank() }
             ?: if (s.isDraft) SessionDefaults.defaultTag(s, allSessions, allTags) else null
         val localDefault = runCatching { Prefs.defaultPrivacy.first() }.getOrDefault(Privacy.Private)
-        val base = if (chosenTag != s.tag) s.copy(tag = chosenTag) else s
-        if (base != s) runCatching { repo.save(base) }
+        val tagged = if (chosenTag != s.tag) s.copy(tag = chosenTag) else s
+        // A rotation committed in review/edit is remuxed to its own path and
+        // recorded in a sidecar; apply it to the row before the editor shows.
+        val rotated = runCatching {
+            withContext(Dispatchers.IO) { VideoEdits.applyPendingToSession(context, tagged) }
+        }.getOrNull()
+        val base = rotated ?: tagged
+        val savedOk = if (base != s) runCatching { repo.save(base) }.isSuccess else true
+        if (rotated != null && savedOk) VideoEdits.clearPendingRotation(context, sessionId)
         session = base
         note = base.note.orEmpty()
         tag = base.tag
         song = base.song
         privacy = base.privacy
+        coverLocalPath = base.thumbnailLocalPath
+        coverRemoteUrl = base.thumbnailRemoteUrl
         localDefaultPrivacy = localDefault
         loaded = true
     }
@@ -223,25 +246,33 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
         }
     }
 
-    suspend fun persistDetails(): Session? = PostingManager.writeMutex.withLock {
+    suspend fun persistDetails(allowWhileLeaving: Boolean = false): Session? = PostingManager.writeMutex.withLock {
+        if (leaving && !allowWhileLeaving) return@withLock null
         val base = repo.get(sessionId) ?: return@withLock null
         val updated = base.copy(
             note = note.trim().ifBlank { null },
             tag = tag?.takeIf { it.isNotBlank() },
             song = song,
             privacy = privacy,
+            thumbnailLocalPath = coverLocalPath,
+            thumbnailRemoteUrl = coverRemoteUrl,
         )
         if (updated != base) {
             repo.save(updated)
             if (!updated.isDraft) runCatching { repo.pushDirty() }
+            // Re-read so a concurrent add/removePhoto is reflected in the UI's
+            // media list instead of being overwritten by this stale snapshot.
+            repo.get(sessionId) ?: updated
+        } else {
+            base
         }
-        updated
     }
 
     // Debounced writes: typing never writes per keystroke, and caption/tag/song
-    // survive backing out.
-    LaunchedEffect(loaded, note, tag, song, privacy) {
-        if (!loaded || session == null) return@LaunchedEffect
+    // survive backing out. Leaving (save, post-completion or delete) cancels any
+    // pending write so it can't land after the explicit action.
+    LaunchedEffect(loaded, note, tag, song, privacy, coverLocalPath, coverRemoteUrl, leaving) {
+        if (!loaded || session == null || leaving) return@LaunchedEffect
         delay(400)
         val updated = runCatching { persistDetails() }.getOrNull() ?: return@LaunchedEffect
         if (updated != session) session = updated
@@ -252,7 +283,7 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
         if (leaving) return
         leaving = true
         scope.launch {
-            runCatching { persistDetails() }
+            runCatching { persistDetails(allowWhileLeaving = true) }
             if (!nav.popBackStack()) {
                 nav.navigate(Routes.HOME) {
                     popUpTo(nav.graph.id) { inclusive = true }
@@ -266,7 +297,7 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
         if (leaving || submitting || postState is PostingManager.State.Posting) return
         leaving = true
         scope.launch {
-            val updated = runCatching { persistDetails() }.getOrNull()
+            val updated = runCatching { persistDetails(allowWhileLeaving = true) }.getOrNull()
             if (updated != null) session = updated
             val wasDraft = updated?.isDraft != false
             Toast.makeText(
@@ -275,6 +306,42 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                 Toast.LENGTH_SHORT,
             ).show()
             if (!nav.popBackStack()) {
+                nav.navigate(Routes.HOME) {
+                    popUpTo(nav.graph.id) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
+
+    // Top-right trash: a draft is removed from this phone for good; a posted
+    // session moves to Recently deleted and off the shared feed, matching the
+    // History and session-detail delete paths. `leaving` cancels the pending
+    // debounce before the delete runs.
+    fun deleteSession(target: Session) {
+        if (deleting || leaving) return
+        pendingDelete = null
+        deleting = true
+        leaving = true
+        scope.launch {
+            val deleted = runCatching {
+                PostingManager.writeMutex.withLock {
+                    if (target.isDraft) {
+                        repo.delete(sessionId)
+                    } else {
+                        repo.moveToRecentlyDeleted(listOf(sessionId))
+                    }
+                }
+                if (!target.isDraft) {
+                    SocialRepository.shared.hideRemote(sessionId)
+                    SocialRepository.shared.poke()
+                }
+            }.isSuccess
+            deleting = false
+            if (!deleted) {
+                leaving = false
+                Toast.makeText(context, "Couldn't delete this session.", Toast.LENGTH_SHORT).show()
+            } else if (!nav.popBackStack()) {
                 nav.navigate(Routes.HOME) {
                     popUpTo(nav.graph.id) { inclusive = true }
                     launchSingleTop = true
@@ -294,6 +361,8 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
             tag = tag?.takeIf { it.isNotBlank() },
             song = song,
             privacy = privacy,
+            thumbnailLocalPath = coverLocalPath,
+            thumbnailRemoteUrl = coverRemoteUrl,
             isDraft = false,
         )
         session = toPost
@@ -308,12 +377,58 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
         scope.launch {
             val current = runCatching { repo.get(sessionId) }.getOrNull()
             if (current != null) {
-                val updated = current.copy(videoLocalPath = null, thumbnailLocalPath = null)
+                val updated = current.copy(
+                    videoLocalPath = null,
+                    videoRemoteUrl = null,
+                    thumbnailLocalPath = null,
+                    thumbnailRemoteUrl = null,
+                    media = current.media.filter { !it.isVideo },
+                )
                 runCatching { repo.save(updated) }
                 if (!updated.isDraft) runCatching { repo.pushDirty() }
-                session = updated
+                coverLocalPath = null
+                coverRemoteUrl = null
+                session = runCatching { repo.get(sessionId) }.getOrNull() ?: updated
+                if (!updated.isDraft) SocialRepository.shared.poke()
             }
             removingVideo = false
+        }
+    }
+
+    fun applyCover(path: String) {
+        coverLocalPath = path
+        coverRemoteUrl = null
+        val current = session
+        if (current != null) {
+            session = current.copy(thumbnailLocalPath = path, thumbnailRemoteUrl = null)
+        }
+        scope.launch {
+            val saved = runCatching {
+                PostingManager.writeMutex.withLock {
+                    val base = repo.get(sessionId) ?: return@withLock null
+                    val updated = base.copy(
+                        note = note.trim().ifBlank { null },
+                        tag = tag?.takeIf { it.isNotBlank() },
+                        song = song,
+                        privacy = privacy,
+                        thumbnailLocalPath = path,
+                        thumbnailRemoteUrl = null,
+                    )
+                    if (updated != base) {
+                        repo.save(updated)
+                        if (!updated.isDraft) runCatching { repo.pushDirty() }
+                        repo.get(sessionId) ?: updated
+                    } else {
+                        base
+                    }
+                }
+            }.getOrNull()
+            if (saved != null) {
+                if (saved != session) session = saved
+                if (!saved.isDraft) SocialRepository.shared.poke()
+            } else {
+                Toast.makeText(context, "Couldn't save cover.", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -347,11 +462,13 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
             .windowInsetsPadding(com.blatant.latent.feature.record.TopSafeInsets)
             .imePadding(),
     ) {
-        // Header: back chevron, serif "Save session." with gold period, X right.
+        // Header: bare back chevron, serif "Save session." with gold period, and
+        // the red bare trash that deletes this session (after confirming).
+        val canDelete = loaded && current != null && !busy && !leaving && !deleting
         Box(
             Modifier
                 .fillMaxWidth()
-                .padding(start = BackChevronEdgeInset, end = 16.dp, top = 8.dp, bottom = 8.dp)
+                .padding(start = BackChevronEdgeInset, end = 8.dp, top = 8.dp, bottom = 8.dp)
                 .height(44.dp),
         ) {
             BackChevron(onClick = { leave() }, modifier = Modifier.align(Alignment.CenterStart))
@@ -364,13 +481,19 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
             Box(
                 Modifier
                     .align(Alignment.CenterEnd)
-                    .size(40.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
-                    .background(LatentColors.Control)
-                    .clickable(role = Role.Button, onClick = { leave() }),
+                    .clickable(enabled = canDelete, role = Role.Button) {
+                        pendingDelete = current
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(NativeIcons.Close, contentDescription = "Close", tint = LatentColors.Paper, modifier = Modifier.size(19.dp))
+                Icon(
+                    NativeIcons.Trash,
+                    contentDescription = "Delete session",
+                    tint = if (canDelete) LatentColors.Recording else LatentColors.Recording.copy(alpha = 0.4f),
+                    modifier = Modifier.size(21.dp),
+                )
             }
         }
 
@@ -384,18 +507,20 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (current != null) {
-                SaveVideoCard(
-                    session = current,
-                    tag = tag,
-                    videoLocalPath = localVideoPath,
-                    videoRemoteUrl = current.videoRemoteUrl,
-                    thumbnailLocalPath = current.thumbnailLocalPath,
-                    thumbnailRemoteUrl = current.thumbnailRemoteUrl,
-                    durationLabel = formatDuration(current.durationSec),
-                    timeRangeLabel = timeRange(current.startedAtSec, current.endedAtOrFallbackSec),
-                    onEdit = { Toast.makeText(context, "Video editing isn't available yet.", Toast.LENGTH_SHORT).show() },
-                    onRemove = { pendingRemoveVideo = true },
-                    onCover = { Toast.makeText(context, "Choosing a cover isn't available yet.", Toast.LENGTH_SHORT).show() },
+                SaveMediaCarousel(
+                    session = current.copy(
+                        thumbnailLocalPath = coverLocalPath,
+                        thumbnailRemoteUrl = coverRemoteUrl,
+                    ),
+                    enabled = !busy && !leaving,
+                    onSessionChanged = { updated ->
+                        val previous = session
+                        session = if (previous != null) previous.copy(media = updated.media) else updated
+                        if (!updated.isDraft) SocialRepository.shared.poke()
+                    },
+                    onEditVideo = { Toast.makeText(context, "Video editing isn't available yet.", Toast.LENGTH_SHORT).show() },
+                    onRemoveVideo = { pendingRemoveVideo = true },
+                    onCover = { pickingCover = true },
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -419,7 +544,9 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
 
             Spacer(Modifier.height(16.dp))
 
-            // One rounded card of divided detail rows.
+            // One rounded panel of four simple rows with thin dividers: tag, note,
+            // song and tag people. Every row leads with the same small unboxed
+            // line icon so the panel scans as one list.
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -432,20 +559,16 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        .heightIn(min = 52.dp)
+                        .padding(start = 16.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        NativeIcons.Tag,
-                        contentDescription = null,
-                        tint = LatentColors.Text3,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
+                    SaveDetailIcon(NativeIcons.Tag)
                     Row(
                         Modifier
                             .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -454,6 +577,7 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                                 "Add a tag",
                                 style = LatentTypography.sans.copy(fontSize = 14.sp),
                                 color = LatentColors.Text2,
+                                maxLines = 1,
                             )
                         } else {
                             chipTags.forEach { t ->
@@ -471,7 +595,7 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                     Spacer(Modifier.width(4.dp))
                     Box(
                         Modifier
-                            .size(38.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
                             .clickable(role = Role.Button, onClick = { showTags = true }),
                         contentAlignment = Alignment.Center,
@@ -486,56 +610,107 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                 }
                 Hairline()
 
-                // Caption.
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { if (it.length <= 120) note = it },
-                    placeholder = {
+                // Note row: flat placeholder until tapped; then the real caption
+                // field takes focus and the keyboard opens. A saved note shows its
+                // text here and reopens the same field.
+                if (!noteEditing) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clickable(role = Role.Button) {
+                                noteHadFocus = false
+                                noteEditing = true
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SaveDetailIcon(NativeIcons.PencilLine)
                         Text(
-                            "What were you working on?",
+                            note.ifBlank { "Add a note" },
+                            modifier = Modifier.weight(1f),
                             style = LatentTypography.sans.copy(fontSize = 14.sp),
-                            color = LatentColors.Text3,
+                            color = if (note.isBlank()) LatentColors.Text2 else LatentColors.Paper,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LatentColors.Accent,
-                        unfocusedBorderColor = LatentColors.Border,
-                        focusedContainerColor = LatentColors.Control,
-                        unfocusedContainerColor = LatentColors.Control,
-                        cursorColor = LatentColors.Accent,
-                        focusedTextColor = LatentColors.Paper,
-                        unfocusedTextColor = LatentColors.Paper,
-                    ),
-                    textStyle = LatentTypography.sans.copy(fontSize = 14.sp),
-                )
+                    }
+                } else {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SaveDetailIcon(NativeIcons.PencilLine)
+                        OutlinedTextField(
+                            value = note,
+                            onValueChange = { if (it.length <= 120) note = it },
+                            placeholder = {
+                                Text(
+                                    "Add a note",
+                                    style = LatentTypography.sans.copy(fontSize = 14.sp),
+                                    color = LatentColors.Text2,
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(noteFocusRequester)
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) {
+                                        noteHadFocus = true
+                                    } else if (noteHadFocus) {
+                                        noteHadFocus = false
+                                        noteEditing = false
+                                    }
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = LatentColors.Accent,
+                                unfocusedBorderColor = LatentColors.Border,
+                                focusedContainerColor = LatentColors.Control,
+                                unfocusedContainerColor = LatentColors.Control,
+                                cursorColor = LatentColors.Accent,
+                                focusedTextColor = LatentColors.Paper,
+                                unfocusedTextColor = LatentColors.Paper,
+                            ),
+                            textStyle = LatentTypography.sans.copy(fontSize = 14.sp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = {
+                                noteEditing = false
+                                keyboard?.hide()
+                            }),
+                        )
+                    }
+                }
                 Hairline()
 
-                // Song row: artwork, title, artist, X remove; opens SongPickerSheet.
+                // Song row: small music-note line icon, title/artist, X remove;
+                // opens SongPickerSheet. No artwork square.
                 val currentSong = song
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 52.dp)
                         .clickable(role = Role.Button, onClick = { pickingSong = true })
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                        .padding(start = 16.dp, end = if (currentSong != null) 4.dp else 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SongArtwork(song = currentSong)
-                    Spacer(Modifier.width(11.dp))
-                    Column(Modifier.weight(1f)) {
+                    SaveDetailIcon(NativeIcons.MusicNote)
+                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                         if (currentSong != null) {
                             Text(
                                 currentSong.title,
-                                style = LatentTypography.sansSemibold.copy(fontSize = 14.sp),
+                                style = LatentTypography.sansSemibold.copy(fontSize = 14.sp, lineHeight = 18.sp),
                                 color = LatentColors.Paper,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 currentSong.artist,
-                                style = LatentTypography.sans.copy(fontSize = 12.sp),
+                                style = LatentTypography.sans.copy(fontSize = 12.sp, lineHeight = 16.sp),
                                 color = LatentColors.Text2,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -552,7 +727,7 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                     if (currentSong != null) {
                         Box(
                             Modifier
-                                .size(36.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button, onClickLabel = "Remove song") { song = null },
                             contentAlignment = Alignment.Center,
@@ -560,8 +735,8 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                             Icon(
                                 NativeIcons.Close,
                                 contentDescription = "Remove song",
-                                tint = LatentColors.Text2,
-                                modifier = Modifier.size(17.dp),
+                                tint = LatentColors.Text3,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     } else {
@@ -575,27 +750,30 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                 }
                 Hairline()
 
-                // Tag people: no write path on this build yet. Tapping explains.
+                // Tag people: outlined person glyph; no write path on this build
+                // yet, so tapping keeps explaining that instead of faking a picker.
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 52.dp)
                         .clickable(role = Role.Button) {
                             Toast.makeText(context, "Tagging people isn't available yet.", Toast.LENGTH_SHORT).show()
                         }
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    SaveDetailIcon(NativeIcons.Person)
                     Text(
                         "Tag people",
                         Modifier.weight(1f),
                         style = LatentTypography.sans.copy(fontSize = 14.sp),
-                        color = LatentColors.Text3,
+                        color = LatentColors.Text2,
                         maxLines = 1,
                     )
                     Icon(
                         NativeIcons.ChevronRight,
                         contentDescription = null,
-                        tint = LatentColors.Text3.copy(alpha = 0.6f),
+                        tint = LatentColors.Text3,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -616,10 +794,7 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                 privacy = privacy,
                 friendCount = friendCount,
                 enabled = !busy && !leaving,
-                onPick = {
-                    privacy = it
-                    audienceTouched = true
-                },
+                onClick = { showAudience = true },
             )
             Spacer(Modifier.height(10.dp))
             Row(
@@ -641,7 +816,7 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        NativeIcons.Drafts,
+                        NativeIcons.Document,
                         contentDescription = "Save as draft",
                         tint = LatentColors.Paper,
                         modifier = Modifier.size(21.dp),
@@ -653,7 +828,10 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                         .height(52.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (busy) LatentColors.Text3 else LatentColors.Paper)
-                        .clickable(enabled = !busy && !leaving && current != null) { post() },
+                        .clickable(
+                            enabled = !busy && !leaving && !deleting && current != null,
+                            role = Role.Button,
+                        ) { post() },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (busy) {
@@ -663,11 +841,23 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
                             strokeWidth = 2.dp,
                         )
                     } else {
-                        Text(
-                            postButtonLabel(privacy),
-                            style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
-                            color = LatentColors.Ink,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                NativeIcons.Check,
+                                contentDescription = null,
+                                tint = LatentColors.Ink,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                postButtonLabel(privacy),
+                                style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
+                                color = LatentColors.Ink,
+                            )
+                        }
                     }
                 }
             }
@@ -689,6 +879,35 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
             selectedTag = tag,
             onSelect = { tag = it },
             onDismiss = { showTags = false },
+        )
+    }
+    if (showAudience) {
+        AudienceSheet(
+            current = privacy,
+            onSelect = { picked ->
+                privacy = picked
+                audienceTouched = true
+                showAudience = false
+                scope.launch {
+                    val updated = runCatching { persistDetails() }.getOrNull()
+                    if (updated != null) {
+                        if (updated != session) session = updated
+                        if (!updated.isDraft) SocialRepository.shared.poke()
+                    }
+                }
+            },
+            onDismiss = { showAudience = false },
+        )
+    }
+    if (pickingCover && current != null) {
+        CoverPicker(
+            sessionId = sessionId,
+            videoPath = localVideoPath,
+            onDismiss = { pickingCover = false },
+            onConfirm = { path ->
+                pickingCover = false
+                applyCover(path)
+            },
         )
     }
     if (pendingRemoveVideo) {
@@ -724,11 +943,55 @@ private fun SaveSessionScreen(nav: NavHostController, sessionId: String) {
             },
         )
     }
+    pendingDelete?.let { target ->
+        val draft = target.isDraft
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = LatentColors.Surface,
+            title = {
+                Text(
+                    if (draft) "Delete draft?" else "Delete post?",
+                    style = LatentTypography.serif.copy(fontSize = 22.sp, lineHeight = 28.sp),
+                    color = LatentColors.Paper,
+                )
+            },
+            text = {
+                Text(
+                    if (draft) "This draft and its video will be deleted from your phone."
+                    else "This post will be moved to Recently deleted for 30 days and removed from friends' feeds.",
+                    style = LatentTypography.sans.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                    color = LatentColors.Text2,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { deleteSession(target) }) {
+                    Text("Delete", style = LatentTypography.sansSemibold, color = LatentColors.Recording)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel", style = LatentTypography.sansSemibold, color = LatentColors.Text2)
+                }
+            },
+        )
+    }
 }
 
 @Composable
 private fun Hairline() {
     Box(Modifier.fillMaxWidth().height(1.dp).background(LatentColors.Border))
+}
+
+/** Leading glyph shared by the Save session detail rows: 18dp, bare stroke. */
+@Composable
+private fun SaveDetailIcon(icon: ImageVector) {
+    Icon(
+        icon,
+        contentDescription = null,
+        tint = LatentColors.Text3,
+        modifier = Modifier.size(18.dp),
+    )
+    Spacer(Modifier.width(12.dp))
 }
 
 @Composable
@@ -765,117 +1028,46 @@ private fun SaveTagChip(
 }
 
 @Composable
-private fun SongArtwork(song: Song?) {
-    Box(
-        Modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(LatentColors.Control),
-        contentAlignment = Alignment.Center,
-    ) {
-        val artwork = song?.artwork
-        if (artwork != null) {
-            AsyncImage(
-                model = artwork,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Icon(
-                Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = LatentColors.Text3,
-                modifier = Modifier.size(21.dp),
-            )
-        }
-    }
-}
-
-@Composable
 private fun AudiencePill(
     privacy: Privacy,
     friendCount: Int,
     enabled: Boolean,
-    onPick: (Privacy) -> Unit,
+    onClick: () -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Row(
-            Modifier
-                .clip(RoundedCornerShape(50))
-                .background(LatentColors.Control)
-                .border(1.dp, LatentColors.Border, RoundedCornerShape(50))
-                .clickable(enabled = enabled, role = Role.Button) { open = true }
-                .padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                privacyIcon(privacy),
-                contentDescription = null,
-                tint = LatentColors.Text2,
-                modifier = Modifier.size(15.dp),
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                audiencePillLabel(privacy, friendCount),
-                style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
-                color = LatentColors.Paper,
-            )
-            Spacer(Modifier.width(4.dp))
-            Icon(
-                NativeIcons.ChevronDown,
-                contentDescription = null,
-                tint = LatentColors.Text3,
-                modifier = Modifier.size(15.dp),
-            )
-        }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            containerColor = LatentColors.Control,
-        ) {
-            Privacy.entries.forEach { p ->
-                val selected = p == privacy
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            audienceMenuLabel(p),
-                            style = LatentTypography.sansSemibold.copy(fontSize = 14.sp),
-                            color = LatentColors.Paper,
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            privacyIcon(p),
-                            contentDescription = null,
-                            tint = if (selected) LatentColors.Accent else LatentColors.Text2,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                    trailingIcon = if (selected) {
-                        {
-                            Icon(
-                                NativeIcons.Check,
-                                contentDescription = "Selected",
-                                tint = LatentColors.Accent,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                    } else null,
-                    onClick = {
-                        open = false
-                        onPick(p)
-                    },
-                )
-            }
-        }
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(LatentColors.Control)
+            .border(1.dp, LatentColors.Border, RoundedCornerShape(50))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            privacyIcon(privacy),
+            contentDescription = null,
+            tint = LatentColors.Text2,
+            modifier = Modifier.size(15.dp),
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            audiencePillLabel(privacy, friendCount),
+            style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
+            color = LatentColors.Paper,
+        )
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            NativeIcons.ChevronDown,
+            contentDescription = null,
+            tint = LatentColors.Text3,
+            modifier = Modifier.size(15.dp),
+        )
     }
 }
 
 private fun privacyIcon(p: Privacy) = when (p) {
     Privacy.Private -> NativeIcons.Lock
-    Privacy.Friends -> NativeIcons.Globe
+    Privacy.Friends -> NativeIcons.Group
     Privacy.Group -> NativeIcons.Group
 }
 
@@ -888,244 +1080,10 @@ private fun audiencePillLabel(p: Privacy, friendsCount: Int): String = when (p) 
     Privacy.Group -> "Group"
 }
 
-private fun audienceMenuLabel(p: Privacy): String = when (p) {
-    Privacy.Private -> "Only me"
-    Privacy.Friends -> "Friends"
-    Privacy.Group -> "Group"
-}
-
 private fun postButtonLabel(p: Privacy): String = when (p) {
     Privacy.Private -> "Post to only me"
     Privacy.Friends -> "Post to friends"
     Privacy.Group -> "Post to group"
-}
-
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-@Composable
-private fun SaveVideoCard(
-    session: Session,
-    tag: String?,
-    videoLocalPath: String?,
-    videoRemoteUrl: String?,
-    thumbnailLocalPath: String?,
-    thumbnailRemoteUrl: String?,
-    durationLabel: String,
-    timeRangeLabel: String,
-    onEdit: () -> Unit,
-    onRemove: () -> Unit,
-    onCover: () -> Unit,
-) {
-    val context = LocalContext.current
-    val uri = remember(videoLocalPath, videoRemoteUrl) {
-        videoLocalPath?.let { Uri.fromFile(File(it)) }
-            ?: videoRemoteUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
-    }
-    var playing by remember(uri) { mutableStateOf(false) }
-    val player = remember(uri) {
-        uri?.let { mediaUri ->
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(mediaUri))
-                repeatMode = Player.REPEAT_MODE_ONE
-                volume = 0f
-                playWhenReady = false
-            }
-        }
-    }
-    DisposableEffect(player) {
-        onDispose { runCatching { player?.release() } }
-    }
-    LaunchedEffect(player, playing) {
-        player?.playWhenReady = playing
-    }
-
-    val thumb: Any? = remember(thumbnailLocalPath) {
-        thumbnailLocalPath?.let(::File)?.takeIf { it.exists() && it.length() > 0 }
-    } ?: thumbnailRemoteUrl
-    val frame = rememberLocalVideoFrame(
-        source = if (thumb == null) videoLocalPath else null,
-        cacheKey = "save-cover-${session.id}",
-    )
-
-    Box(
-        Modifier
-            .fillMaxWidth(0.58f)
-            .aspectRatio(9f / 16f)
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color.Black)
-            .clickable(
-                enabled = uri != null,
-                role = Role.Button,
-                onClickLabel = if (playing) "Pause" else "Play",
-            ) { playing = !playing },
-    ) {
-        val cover: @Composable (Boolean) -> Unit = { fit ->
-            val scale = if (fit) ContentScale.Fit else ContentScale.Crop
-            when {
-                thumb != null -> AsyncImage(
-                    model = thumb,
-                    contentDescription = null,
-                    contentScale = scale,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                frame != null -> LocalVideoFrameCover(frame, fit, Modifier.fillMaxSize())
-                else -> Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    tagColor(session.tag, session.tagColor).copy(alpha = 0.32f),
-                                    Color(0xFF2A2320),
-                                    LatentColors.Ink,
-                                )
-                            )
-                        )
-                )
-            }
-        }
-        if (player != null) {
-            CoveredVideo(
-                player = player,
-                mediaKey = uri,
-                modifier = Modifier.fillMaxSize(),
-                fitHint = false,
-                autoFit = true,
-                prepare = true,
-                cover = cover,
-            )
-        } else {
-            cover(true)
-        }
-
-        // Scrims keep the controls and stamp legible over any footage.
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(72.dp)
-                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.5f), Color.Transparent))),
-        )
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(118.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)))),
-        )
-
-        if (uri != null) {
-            // "Edit" pill top-left (editor tools aren't built here).
-            Row(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.Black.copy(alpha = 0.52f))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
-                    .clickable(role = Role.Button, onClick = onEdit)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    NativeIcons.PencilLine,
-                    contentDescription = null,
-                    tint = LatentColors.Paper,
-                    modifier = Modifier.size(14.dp),
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    "Edit",
-                    style = LatentTypography.sansSemibold.copy(fontSize = 13.sp),
-                    color = LatentColors.Paper,
-                )
-            }
-
-            // Round X top-right: remove video, confirm first.
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.52f))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                    .clickable(role = Role.Button, onClick = onRemove),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    NativeIcons.Close,
-                    contentDescription = "Remove video",
-                    tint = LatentColors.Paper,
-                    modifier = Modifier.size(15.dp),
-                )
-            }
-
-            // Centered play affordance when paused.
-            if (!playing) {
-                Box(
-                    Modifier
-                        .align(Alignment.Center)
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        NativeIcons.Play,
-                        contentDescription = "Play",
-                        tint = LatentColors.Paper,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
-            }
-
-            // "Cover" pill bottom-right (cover choice isn't available yet).
-            Text(
-                "Cover",
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 10.dp, bottom = 12.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.Black.copy(alpha = 0.52f))
-                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
-                    .clickable(role = Role.Button, onClick = onCover)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                style = LatentTypography.sansSemibold.copy(fontSize = 12.sp),
-                color = LatentColors.Paper.copy(alpha = 0.78f),
-            )
-        }
-
-        // Bottom-left: small-caps tag, big serif duration, mono time range.
-        Column(
-            Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 12.dp, end = 66.dp, bottom = 12.dp),
-        ) {
-            Text(
-                (tag?.takeIf { it.isNotBlank() } ?: "No tag").uppercase(Locale.US),
-                style = LatentTypography.mono.copy(fontSize = 9.sp, letterSpacing = 1.4.sp),
-                color = LatentColors.Paper.copy(alpha = 0.8f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                durationLabel,
-                style = LatentTypography.serif.copy(fontSize = 28.sp, lineHeight = 30.sp),
-                color = LatentColors.Paper,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                timeRangeLabel,
-                style = LatentTypography.mono.copy(fontSize = 10.sp),
-                color = LatentColors.Paper.copy(alpha = 0.85f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
 }
 
 /** Opened for a session this phone doesn't have: nothing to save, nothing to post. */

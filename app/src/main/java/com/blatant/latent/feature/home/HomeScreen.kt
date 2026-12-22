@@ -45,18 +45,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.WavingHand
-import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +74,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -93,6 +92,7 @@ import androidx.navigation.NavHostController
 import com.blatant.latent.core.formatClock
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.ui.AccentPeriodText
+import com.blatant.latent.core.ui.NativeIcons
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.data.FeedItem
 import com.blatant.latent.data.FeedState
@@ -174,12 +174,16 @@ fun HomeScreen(nav: NavHostController) {
     LaunchedEffect(groupsTab) { listState.scrollToItem(0) }
 
     // Feed autoplay: one post at a time, the one with the most pixels on screen,
-    // and only while Home is actually resumed. That post's clip plays on its card
-    // and its song (if any) plays from a single feed-level player below, so posts
-    // without a clip still get their song. Scrolling it off, leaving Home or
-    // backgrounding the app stops both.
+    // and only while Home is actually resumed. A card is eligible once ~10% of it
+    // (capped at 64dp) is visible, and the current pick has hysteresis so a
+    // marginal challenger does not swap it back and forth. That post's clip plays
+    // on its card and its song (if any) plays from a single feed-level player
+    // below, so posts without a clip still get their song. Scrolling it off,
+    // leaving Home or backgrounding the app stops both.
     val feedResumed = com.blatant.latent.feature.session.rememberResumed()
     val feedMuted = com.blatant.latent.feature.session.SongMute.muted
+    var fullscreenFor by remember { mutableStateOf<FeedItem?>(null) }
+    val fullscreenOpen = fullscreenFor != null
     val playableIds = remember(feed.items) {
         feed.items.filter {
             it.session.videoLocalPath != null || it.session.videoRemoteUrl != null ||
@@ -188,25 +192,81 @@ fun HomeScreen(nav: NavHostController) {
             .map { it.session.id }
             .toSet()
     }
-    val autoPlayId by remember(listState, playableIds) {
-        derivedStateOf {
+    val minVisiblePx = with(LocalDensity.current) { 64.dp.roundToPx() }
+    var autoPlayId by remember(listState) { mutableStateOf<String?>(null) }
+    LaunchedEffect(listState, playableIds, minVisiblePx) {
+        snapshotFlow {
             val info = listState.layoutInfo
-            mostVisibleKey(
+            Triple(
                 info.visibleItemsInfo.map { Triple(it.key, it.offset, it.size) },
                 info.viewportStartOffset,
                 info.viewportEndOffset,
+            )
+        }.collect { (visible, viewportStart, viewportEnd) ->
+            autoPlayId = mostVisibleKey(
+                visible,
+                viewportStart,
+                viewportEnd,
                 playableIds,
+                currentKey = autoPlayId,
+                minVisiblePx = minVisiblePx,
             )
         }
     }
     val showingFeed = !groupsTab && signedIn == true
+
+    // Keep the current card's clip plus the next card below it warm (at most two
+    // ExoPlayers total), but never prewarm off Home. One neighbour avoids extra
+    // decoders and network competition with the playing clip.
+    val context = LocalContext.current
+    val videoPool = remember { FeedVideoPool(context) }
+    DisposableEffect(videoPool) { onDispose { videoPool.releaseAll() } }
+    val feedVideoUris = remember(feed.items) {
+        feed.items.associate { item ->
+            val thumb = item.session.thumbnailLocalPath?.let { java.io.File(it) }
+            item.session.id to cardSlides(item.session, thumb).firstNotNullOfOrNull { it.video }
+        }
+    }
+    val activeFeedIndex = remember(autoPlayId, feed.items) {
+        if (autoPlayId == null) -1 else feed.items.indexOfFirst { it.session.id == autoPlayId }
+    }
+    val activeFeedId = remember(activeFeedIndex, feed.items) {
+        feed.items.getOrNull(activeFeedIndex)?.session?.id
+    }
+    val activeVideo = remember(activeFeedId, feedVideoUris) {
+        activeFeedId?.let { id -> feedVideoUris[id]?.let { id to it } }
+    }
+    val neighborVideos = remember(activeFeedIndex, activeFeedId, feed.items, feedVideoUris) {
+        if (activeFeedIndex < 0) {
+            emptyList()
+        } else {
+            buildList {
+                // Only the next card below: one warm neighbour is enough, and a
+                // second prewarmed player steals decoders/network from playback.
+                val item = feed.items.getOrNull(activeFeedIndex + 1) ?: return@buildList
+                val id = item.session.id
+                if (id == activeFeedId) return@buildList
+                val uri = feedVideoUris[id] ?: return@buildList
+                add(id to uri)
+            }
+        }
+    }
+    val feedActive = showingFeed && feedResumed && !fullscreenOpen
+    LaunchedEffect(videoPool, showingFeed, feedActive, activeVideo, neighborVideos) {
+        videoPool.sync(
+            active = if (showingFeed) activeVideo else null,
+            neighbors = if (feedActive) neighborVideos else emptyList(),
+            activePlaying = feedActive && activeVideo != null,
+        )
+    }
+
     val activeItem = remember(autoPlayId, feed.items) {
         autoPlayId?.let { id -> feed.items.firstOrNull { it.session.id == id } }
     }
     com.blatant.latent.feature.session.SongAudio(
         song = activeItem?.let { it.song ?: it.session.song },
         muted = feedMuted,
-        active = feedResumed && showingFeed,
+        active = feedResumed && showingFeed && !fullscreenOpen,
         key = activeItem?.session?.id,
     )
 
@@ -290,10 +350,10 @@ fun HomeScreen(nav: NavHostController) {
                     )
                 }
                 else -> items(feed.items, key = { it.session.id.ifBlank { it.session.id.hashCode().toString() + it.session.startedAtSec } }) { item: FeedItem ->
-                    val isMinePlaying = feedResumed && autoPlayId == item.session.id
+                    val isMinePlaying = feedResumed && autoPlayId == item.session.id && !fullscreenOpen
                     SessionCard(
                         item = item,
-                        onOpen = { nav.navigate(Routes.session(item.session.id)) },
+                        onOpen = { fullscreenFor = item },
                         onComments = {
                             val name = item.author.displayName.substringBefore(' ').ifBlank { item.author.handle }
                             commentsFor = item.session.id to name
@@ -301,6 +361,7 @@ fun HomeScreen(nav: NavHostController) {
                         onProfile = { h -> nav.navigate(Routes.friend(h)) },
                         modifier = Modifier.padding(bottom = 18.dp),
                         autoPlay = isMinePlaying,
+                        feedPool = videoPool,
                         mutedState = feedMuted,
                         onToggleMute = { com.blatant.latent.feature.session.SongMute.toggle() },
                     )
@@ -317,6 +378,13 @@ fun HomeScreen(nav: NavHostController) {
                 commentsFor = null
                 nav.navigate(Routes.friend(h))
             },
+        )
+    }
+    fullscreenFor?.let { fullscreenItem ->
+        FullscreenMediaOverlay(
+            item = fullscreenItem,
+            resumed = feedResumed,
+            onDismiss = { fullscreenFor = null },
         )
     }
     }
@@ -367,7 +435,7 @@ private fun HomeHeader(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.NotificationsNone, null, Modifier.size(21.dp), tint = LatentColors.Paper)
+                    Icon(NativeIcons.Bell, null, Modifier.size(24.dp), tint = LatentColors.Paper)
                     if (activityUnread > 0) {
                         Box(
                             Modifier
@@ -380,6 +448,7 @@ private fun HomeHeader(
                     }
                 }
                 if (showMessages) {
+                    Box(Modifier.width(1.dp).height(22.dp).background(LatentColors.Border))
                     Box(
                         Modifier
                             .size(38.dp)
@@ -390,7 +459,7 @@ private fun HomeHeader(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.size(19.dp), tint = LatentColors.Paper)
+                        Icon(NativeIcons.SendFill, null, Modifier.size(24.dp), tint = LatentColors.Paper)
                         if (messagesUnread > 0) {
                             Box(
                                 Modifier
@@ -915,28 +984,44 @@ fun EmptyFeedCard(body: String, action: String?, onAction: () -> Unit) {
 
 /**
  * Feed autoplay pick: of the visible rows `(key, offset, size)` whose key is in
- * [eligible], the one with the most pixels inside the viewport, provided it covers at
- * least half the viewport, so a sliver never plays. Null when nothing qualifies.
+ * [eligible], the one with the most pixels inside the viewport. A row is eligible
+ * as soon as it shows ~10% of its height, capped at [minVisiblePx] (64dp at the
+ * call site so tiny cards still need only a small peek). When [currentKey] is
+ * still eligible, it is kept unless the challenger shows at least 1.25x more
+ * pixels, which gives scrolling hysteresis so two cards do not flicker back and
+ * forth. Null when nothing qualifies.
  */
 internal fun mostVisibleKey(
     visible: List<Triple<Any, Int, Int>>,
     viewportStart: Int,
     viewportEnd: Int,
     eligible: Set<String>,
+    currentKey: String? = null,
+    minVisiblePx: Int = 64,
 ): String? {
-    val viewport = (viewportEnd - viewportStart).coerceAtLeast(1)
+    val minPx = minVisiblePx.coerceAtLeast(1)
     var bestId: String? = null
     var bestVisible = 0
+    var currentVisible = 0
     visible.forEach { (k, offset, size) ->
         val key = k as? String ?: return@forEach
-        if (key !in eligible) return@forEach
+        if (key !in eligible || size <= 0) return@forEach
         val top = maxOf(offset, viewportStart)
         val bottom = minOf(offset + size, viewportEnd)
         val shown = (bottom - top).coerceAtLeast(0)
+        val threshold = minOf((size + 9) / 10, minPx)
+        if (shown < threshold) return@forEach
         if (shown > bestVisible) {
             bestVisible = shown
             bestId = key
         }
+        if (key == currentKey) currentVisible = shown
     }
-    return if (bestId != null && bestVisible * 2 >= viewport) bestId else null
+    if (bestId == null) return null
+    if (currentKey != null && currentVisible > 0 && bestId != currentKey &&
+        bestVisible.toLong() * 4L < currentVisible.toLong() * 5L
+    ) {
+        return currentKey
+    }
+    return bestId
 }

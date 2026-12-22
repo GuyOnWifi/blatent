@@ -13,6 +13,7 @@ import com.blatant.latent.data.local.ProfileRow
 import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.friends.FriendsRepository
 import com.blatant.latent.feature.friends.Person
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -70,6 +71,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
     private val social = SocialRepository(db)
     val stats = StatsRepository(db)
     private val _tagStyles = MutableStateFlow(TagStyles.Empty)
+    private val _taggedSessions = MutableStateFlow<List<Session>>(emptyList())
 
     val state: StateFlow<ProfileUi> =
         (if (handle == null) mine() else friend(handle))
@@ -83,6 +85,9 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             viewModelScope.launch {
                 Supabase.userId.collect { owner ->
                     if (owner != null) {
+                        // Never paint the previous account's tagged posts while the
+                        // new owner's authorized candidates are being resolved.
+                        _taggedSessions.value = emptyList()
                         viewModelScope.launch {
                             _tagStyles.value = ProfileRemote.tagStyles(owner)
                         }
@@ -90,8 +95,10 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
                         // sign-in / opening your profile: pull your cloud history
                         // (also re-signs poster links, which expire in 15 min)
                         runCatching { sessionRepo.syncOwnHistory() }
+                        refreshMyTagged(owner)
                     } else {
                         _tagStyles.value = TagStyles.Empty
+                        _taggedSessions.value = emptyList()
                     }
                 }
             }
@@ -126,14 +133,61 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
                 unownedCount = if (owner != null) unowned else 0,
                 streakWeeks = stats.streakWeeks(sessions),
                 streakWeek = StreakWeek.of(sessions),
-                taggedSessions = me?.handle?.takeIf { it.isNotBlank() }?.let { myHandle ->
-                    sessions.filter { s -> s.taggedPeople.any { it.handle.equals(myHandle, ignoreCase = true) } }
-                } ?: emptyList(),
             )
         }
         // Your colours first, then anything else TagColors knows (cached, so they
         // paint before tag_styles_v3 answers); _tagStyles bumps after a refetch.
-        return combine(base, com.blatant.latent.data.TagColors.styles, _tagStyles) { ui, styles, _ -> ui.copy(tagStyles = styles) }
+        return combine(
+            base,
+            com.blatant.latent.data.TagColors.styles,
+            _tagStyles,
+            _taggedSessions,
+        ) { ui, styles, _, tagged ->
+            ui.copy(tagStyles = styles, taggedSessions = tagged)
+        }
+    }
+
+    /** Feed sessions the signed-in account is already authorized to see. */
+    private suspend fun authorizedFeedSessions(): List<Session> = try {
+        SocialRepository.shared.feed().first { it.loaded }.items.map { it.session }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
+    /**
+     * Your own tagged tab. Candidates are only your local sessions plus the
+     * authorized feed; `list_session_with_v4` is asked about those known ids.
+     */
+    private suspend fun refreshMyTagged(owner: String) {
+        if (!Supabase.enabled) {
+            _taggedSessions.value = emptyList()
+            return
+        }
+        val me = try {
+            db.profileDao().observeAll().first().firstOrNull { it.id == ME_ID }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        val local = try {
+            sessionRepo.sessions.first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val feed = authorizedFeedSessions()
+        val tagged = try {
+            ProfileRemote.taggedSessions(owner, me?.handle, local + feed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        if (ProfileRemote.currentUserId() == owner) _taggedSessions.value = tagged
     }
 
     private fun friend(h: String) = flow {
@@ -159,23 +213,38 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
             return@flow
         }
 
-        val result = runCatching {
+        val result: Result<LoadedProfile> = try {
             val remote = ProfileRemote.profileByHandle(handle)
             val profile = remote ?: known
             val sessions = profile?.let { ProfileRemote.sharedSessions(it.id) } ?: emptyList()
+            val tagged = if (profile != null) {
+                val feed = authorizedFeedSessions()
+                try {
+                    ProfileRemote.taggedSessions(profile.id, profile.handle, sessions + feed)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            } else emptyList()
             val streak = profile?.let { ProfileRemote.streakWeeks(it.id) }
             val styles = profile?.let {
                 ProfileRemote.tagStyles(it.id)
                 // friend_session_stats_v3's work_type_color fills subjects tag_styles_v3 missed.
                 ProfileRemote.friendStatsColors(it.id)
             } ?: TagStyles.Empty
-            LoadedProfile(remote, profile, sessions, streak, styles)
+            Result.success(LoadedProfile(remote, profile, sessions, tagged, streak, styles))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
         val loaded = result.getOrNull()
         val profile = loaded?.profile?.let { p ->
             if (p.createdAtSec == null && cached?.createdAtSec != null) p.copy(createdAtSec = cached.createdAtSec) else p
         }
         val sessions = loaded?.sessions.orEmpty()
+        val tagged = loaded?.taggedSessions.orEmpty()
         val streak = loaded?.streak
         val styles = loaded?.styles ?: TagStyles.Empty
         when {
@@ -183,7 +252,12 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
                 // Only persist a full profiles-table row; a search-result fallback
                 // stays in memory so it isn't mistaken for a cached friend later.
                 if (loaded?.remote != null) db.profileDao().upsert(profile.toRow())
-                emit(friendUi(profile, sessions, loading = false, streakWeeks = streak, tagStyles = styles))
+                emit(
+                    friendUi(
+                        profile, sessions, loading = false, streakWeeks = streak,
+                        tagStyles = styles, taggedSessions = tagged,
+                    ),
+                )
             }
             cached != null -> emit(
                 friendUi(cached, emptyList(), loading = false)
@@ -208,6 +282,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         val remote: FriendProfile?,
         val profile: FriendProfile?,
         val sessions: List<Session>,
+        val taggedSessions: List<Session>,
         val streak: Int?,
         val styles: TagStyles,
     )
@@ -219,6 +294,7 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         loading: Boolean,
         streakWeeks: Int? = null,
         tagStyles: TagStyles = TagStyles.Empty,
+        taggedSessions: List<Session> = emptyList(),
     ) = ProfileUi(
         isMe = false,
         handle = p.handle,
@@ -234,11 +310,8 @@ class ProfileViewModel(private val handle: String?) : ViewModel() {
         sessions = sessions,
         loading = loading,
         streakWeeks = streakWeeks ?: stats.streakWeeks(sessions),
-        // Tag relationships arrive on the session when the backend provides them;
-        // without a readable tagging endpoint this filters what we can see honestly.
-        taggedSessions = sessions.filter { s ->
-            s.taggedPeople.any { it.handle.equals(p.handle, ignoreCase = true) }
-        },
+        // Resolved from authorized feed/session candidates with list_session_with_v4.
+        taggedSessions = taggedSessions,
         tagStyles = tagStyles,
     )
 

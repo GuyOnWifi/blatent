@@ -45,6 +45,59 @@ class EasingLogicTest {
         assertTrue(abs(e.referenceLuma - 100f) < 0.01f)
     }
 
+    @Test fun briefHandCoverLeavesNoLingeringBrightnessCorrection() {
+        val e = ToneEasing(confirmFrames = 3, transitionFrames = 45)
+        e.update(FrameTone(100f, 128f, 128f))
+        // Dark cover for one or two encoded frames is not a sustained change.
+        repeat(2) {
+            val dark = e.update(FrameTone(20f, 128f, 128f))
+            assertTrue(dark.yGain <= 1.25f + 1e-4f && dark.yGain >= 1f - 1e-4f)
+            val back = e.update(FrameTone(100f, 128f, 128f))
+            assertTrue(back.isIdentity)
+            assertTrue(abs(e.referenceLuma - 100f) < 0.01f)
+        }
+        // A much brighter spike is also rejected without poisoning ref.
+        val spike = e.update(FrameTone(500f, 128f, 128f))
+        assertTrue(spike.yGain >= 0.75f - 1e-4f)
+        val back = e.update(FrameTone(100f, 128f, 128f))
+        assertTrue(back.isIdentity)
+        assertTrue(abs(e.referenceLuma - 100f) < 0.01f)
+    }
+
+    @Test fun sustainedCoverAndRecoveryEaseOverTheFullTransition() {
+        val e = ToneEasing(confirmFrames = 3, transitionFrames = 45)
+        e.update(FrameTone(100f, 128f, 128f))
+        repeat(50) {
+            val c = e.update(FrameTone(20f, 128f, 128f))
+            assertTrue(c.yGain <= 1.25f + 1e-4f && c.yGain >= 1f - 1e-4f)
+        }
+        assertTrue(abs(e.referenceLuma - 20f) < 0.01f)
+        // Uncovered: hold the drift-clamped reference, then recover smoothly
+        // over the full transition instead of jumping or lingering forever.
+        val first = e.update(FrameTone(100f, 128f, 128f))
+        assertTrue(abs(first.yGain - 0.75f) < 0.01f)
+        var lastGain = first.yGain
+        repeat(46) {
+            val c = e.update(FrameTone(100f, 128f, 128f))
+            assertTrue(c.yGain >= lastGain - 1e-4f)
+            assertTrue(c.yGain <= 1f + 1e-4f)
+            assertTrue(c.yGain - lastGain <= 0.05f)
+            lastGain = c.yGain
+        }
+        assertTrue(e.update(FrameTone(100f, 128f, 128f)).isIdentity)
+        assertTrue(abs(e.referenceLuma - 100f) < 0.01f)
+    }
+
+    @Test fun midFadeLightingReversalReanchorsCleanly() {
+        val e = ToneEasing(confirmFrames = 3, transitionFrames = 45)
+        e.update(FrameTone(100f, 128f, 128f))
+        repeat(10) { e.update(FrameTone(20f, 128f, 128f)) }
+        val healthy = e.update(FrameTone(100f, 128f, 128f))
+        assertTrue(healthy.yGain >= 0.75f - 1e-4f && healthy.yGain <= 0.77f)
+        repeat(46) { e.update(FrameTone(100f, 128f, 128f)) }
+        assertTrue(e.update(FrameTone(100f, 128f, 128f)).isIdentity)
+    }
+
     @Test fun brightnessCorrectionNeverDriftsFarFromTrueExposure() {
         val e = ToneEasing(confirmFrames = 3, transitionFrames = 45, maxLumaDrift = 0.25f)
         e.update(FrameTone(100f, 128f, 128f))
@@ -267,27 +320,83 @@ class EasingLogicTest {
         assertTrue(c.iso <= 3200)
     }
 
+    @Test fun manualExposureStartsFromAutoExposureEquivalent() {
+        val c = ManualExposureController(minIso = 50, maxIso = 3200)
+        c.seedFromAuto(autoIso = 400, autoExposureNs = 20_000_000L, fixedExposureNs = 10_000_000L)
+        assertEquals(800, c.iso)
+        c.onCaptureResumed()
+        assertEquals(800, c.iso)
+        c.seedFromAuto(autoIso = 4000, autoExposureNs = 20_000_000L, fixedExposureNs = 10_000_000L)
+        assertEquals(3200, c.iso)
+    }
+
     @Test fun manualExposureResetClearsStaleIsoAndFallback() {
         val c = ManualExposureController(minIso = 50, maxIso = 3200)
-        repeat(10) { c.update(20f, 1000L + it * 200L, minIntervalMs = 100L) }
+        repeat(30) { c.update(20f, 1000L + it * 200L, minIntervalMs = 100L) }
         assertTrue(c.iso > 50)
+        assertTrue(c.wantsAutoFallback)
         c.reset()
         assertEquals(50, c.iso)
         assertFalse(c.wantsAutoFallback)
     }
 
+    @Test fun manualExposureResumeKeepsIsoAndRestartsFallbackWindow() {
+        val c = ManualExposureController(minIso = 100, maxIso = 100, fallbackHoldMs = 1500L)
+        c.update(20f, 1000L, minIntervalMs = 0)
+        c.update(20f, 2600L, minIntervalMs = 0)
+        assertTrue(c.wantsAutoFallback)
+        c.onCaptureResumed()
+        assertEquals(100, c.iso)
+        assertFalse(c.wantsAutoFallback)
+        // The hold period restarts rather than falling back on the next frame.
+        c.update(20f, 3000L, minIntervalMs = 0)
+        assertFalse(c.wantsAutoFallback)
+    }
+
+    @Test fun briefDarkCoverStepsIsoGentlyAndDoesNotFallback() {
+        val c = ManualExposureController(
+            minIso = 50,
+            maxIso = 3200,
+            maxStepRatio = 1.4f,
+            fallbackHoldMs = 1500L,
+        )
+        // Settle at the target first (a normal steady recording).
+        assertNull(c.update(112f, 900L, minIntervalMs = 0))
+        val first = c.update(40f, 1000L, minIntervalMs = 0)!!
+        assertTrue(first <= (50 * 1.4f).toInt() + 1)
+        var last = first
+        repeat(3) { i ->
+            val next = c.update(0f, 1100L + i * 120L, minIntervalMs = 0)
+            if (next != null) {
+                assertTrue(next <= (last * 1.4f).toInt() + 1)
+                last = next
+            }
+            assertFalse(c.wantsAutoFallback)
+        }
+        assertTrue(last > first)
+        // Recovery steps down gradually rather than collapsing to the floor.
+        val recovered = c.update(230f, 2000L, minIntervalMs = 0)!!
+        assertTrue(recovered < last)
+        assertTrue(recovered >= (last / 1.4f).toInt() - 1)
+        assertFalse(c.wantsAutoFallback)
+    }
+
     @Test fun manualExposureRequestsAutoFallbackWhenFixedShutterSaturates() {
         // Bright daylight: even minimum ISO is still blown out.
-        val bright = ManualExposureController(minIso = 50, maxIso = 3200)
+        val bright = ManualExposureController(minIso = 50, maxIso = 3200, fallbackHoldMs = 1500L)
         assertNull(bright.update(250f, 1000L, minIntervalMs = 0))
         assertFalse(bright.wantsAutoFallback)
         assertNull(bright.update(250f, 1100L, minIntervalMs = 0))
+        assertFalse(bright.wantsAutoFallback)
+        assertNull(bright.update(250f, 2600L, minIntervalMs = 0))
         assertTrue(bright.wantsAutoFallback)
 
         // Dark room: even maximum ISO is still too dark.
-        val dark = ManualExposureController(minIso = 100, maxIso = 100)
+        val dark = ManualExposureController(minIso = 100, maxIso = 100, fallbackHoldMs = 1500L)
         assertNull(dark.update(20f, 1000L, minIntervalMs = 0))
         assertNull(dark.update(20f, 1100L, minIntervalMs = 0))
+        assertFalse(dark.wantsAutoFallback)
+        assertNull(dark.update(20f, 2600L, minIntervalMs = 0))
         assertTrue(dark.wantsAutoFallback)
 
         // A normal scene never asks for fallback.

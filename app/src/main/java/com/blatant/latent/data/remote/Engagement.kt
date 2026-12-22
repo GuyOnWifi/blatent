@@ -1,5 +1,6 @@
 package com.blatant.latent.data.remote
 
+import com.blatant.latent.data.FeedComment
 import com.blatant.latent.data.FriendProfile
 import io.github.jan.supabase.postgrest.postgrest
 import kotlinx.serialization.json.JsonArray
@@ -11,7 +12,11 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.util.UUID
 
 /**
  * Kudos for a page of posts through the native `list_session_engagement_v2(p_session_ids)`
@@ -42,6 +47,100 @@ object Engagement {
             buildJsonObject { putJsonArray("p_session_ids") { ids.forEach { add(JsonPrimitive(it)) } } },
         ).decodeAs<JsonElement>()
         return parse(body)
+    }
+
+    /**
+     * A session's comments through `list_session_comments_v2(p_session_id)`.
+     * The RPC resolves each author's username/display name/avatar server side,
+     * so non-friends keep their names instead of collapsing to "Someone".
+     * Returns null when the call fails, letting the caller fall back to the old
+     * table query.
+     */
+    suspend fun fetchComments(sessionId: String): List<FeedComment>? {
+        if (sessionId.isBlank() || !Supabase.enabled) return null
+        return runCatchingCancellable {
+            withNetworkTimeout {
+                val body = Supabase.client.postgrest.rpc(
+                    "list_session_comments_v2",
+                    buildJsonObject { put("p_session_id", sessionId) },
+                ).decodeAs<JsonElement>()
+                parseComments(body)
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Everyone who gave kudos to a session through
+     * `list_session_kudosers(p_session_id)`. Includes non-friends. Returns null
+     * when the call fails so the sheet can show an honest empty state.
+     */
+    suspend fun fetchKudosers(sessionId: String): List<FriendProfile>? {
+        if (sessionId.isBlank() || !Supabase.enabled) return null
+        return runCatchingCancellable {
+            withNetworkTimeout {
+                val body = Supabase.client.postgrest.rpc(
+                    "list_session_kudosers",
+                    buildJsonObject { put("p_session_id", sessionId) },
+                ).decodeAs<JsonElement>()
+                parseKudosers(body)
+            }
+        }.getOrNull()
+    }
+
+    /** Maps `list_session_comments_v2` rows, including reply threading and author fields. */
+    fun parseComments(body: JsonElement?): List<FeedComment> {
+        val rows: List<JsonObject> = when (body) {
+            is JsonArray -> body.mapNotNull { it as? JsonObject }
+            is JsonObject -> listOf("rows", "comments", "items")
+                .firstNotNullOfOrNull { (body[it] as? JsonArray)?.mapNotNull { e -> e as? JsonObject } }
+                ?: if (body.str("id") != null) listOf(body) else emptyList()
+            else -> emptyList()
+        }
+        return rows.map { row ->
+            val handle = row.str("username") ?: row.str("handle") ?: ""
+            val display = row.str("display_name")?.takeIf(String::isNotBlank) ?: handle
+            val gif = mediaUrl(row["gif"])
+                ?: mediaUrl(row["photo"])
+                ?: row.str("gif_url")
+                ?: row.str("media_url")
+                ?: row.str("image_url")
+            FeedComment(
+                id = row.str("id") ?: UUID.randomUUID().toString(),
+                authorHandle = handle,
+                authorDisplayName = display,
+                authorAvatarUrl = row.str("avatar_url"),
+                authorId = row.str("author_id") ?: "",
+                body = row.str("body") ?: "",
+                createdAtSec = row.epochSec("created_at") ?: 0L,
+                parentCommentId = row.str("parent_comment_id")?.takeIf(String::isNotBlank),
+                likeCount = row.num("kudos_count")?.toInt()?.coerceAtLeast(0) ?: 0,
+                likedByMe = row.bool("liked_by_me") == true,
+                gifUrl = gif,
+            )
+        }
+    }
+
+    /** Maps `list_session_kudosers` rows, keeping non-friends and their avatars. */
+    fun parseKudosers(body: JsonElement?): List<FriendProfile> {
+        val rows: List<JsonObject> = when (body) {
+            is JsonArray -> body.mapNotNull { it as? JsonObject }
+            is JsonObject -> listOf("rows", "kudosers", "items")
+                .firstNotNullOfOrNull { (body[it] as? JsonArray)?.mapNotNull { e -> e as? JsonObject } }
+                ?: if (body.str("actor_id") != null || body.str("username") != null) listOf(body) else emptyList()
+            else -> emptyList()
+        }
+        return rows.mapNotNull { row ->
+            val handle = row.str("username") ?: row.str("handle") ?: ""
+            val display = row.str("display_name")?.takeIf(String::isNotBlank) ?: handle
+            val id = row.str("actor_id") ?: row.str("user_id") ?: row.str("id") ?: ""
+            if (id.isBlank() && handle.isBlank() && display.isBlank()) return@mapNotNull null
+            FriendProfile(
+                id = id,
+                handle = handle,
+                displayName = display,
+                avatarUrl = row.str("avatar_url"),
+            )
+        }.distinctBy { it.id.ifBlank { it.handle } }
     }
 
     /** First word of the display name, else the handle. */
@@ -105,6 +204,25 @@ object Engagement {
                 else -> null
             }
         }.distinctBy { it.id.ifBlank { it.handle } }
+    }
+
+    private fun mediaUrl(el: JsonElement?): String? = when (el) {
+        is JsonNull -> null
+        is JsonPrimitive -> el.contentOrNull?.takeIf(String::isNotBlank)
+        is JsonObject -> el.str("url") ?: el.str("gif_url") ?: el.str("photo_url") ?: el.str("media_url")
+        is JsonArray -> el.firstNotNullOfOrNull(::mediaUrl)
+        else -> null
+    }
+
+    /** Reads a timestamp that may be epoch seconds, epoch millis, or ISO-8601. */
+    private fun JsonObject.epochSec(key: String): Long? {
+        val p = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull } ?: return null
+        p.longOrNull?.let { return if (it > 100_000_000_000L) it / 1000 else it }
+        val s = p.contentOrNull ?: return null
+        s.toDoubleOrNull()?.let { return it.toLong() }
+        return runCatching { OffsetDateTime.parse(s).toEpochSecond() }.getOrNull()
+            ?: runCatching { Instant.parse(s).epochSecond }.getOrNull()
+            ?: runCatching { OffsetDateTime.parse(s.replace(' ', 'T')).toEpochSecond() }.getOrNull()
     }
 
     private fun JsonObject.str(key: String): String? =

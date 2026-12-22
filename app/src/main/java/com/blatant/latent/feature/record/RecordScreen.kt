@@ -89,6 +89,7 @@ import com.blatant.latent.record.RecordController
 import com.blatant.latent.record.SessionManager
 import com.blatant.latent.record.SessionMode
 import com.blatant.latent.ui.Routes
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -143,6 +144,12 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     var reviewOpen by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = reviewOpen) { reviewOpen = false }
     var locked by rememberSaveable { mutableStateOf(false) }
+
+    // Resume priming: 3-2-1 runs before a paused session actually continues.
+    // Not saveable, so a recreated/left screen never resumes on its own; the
+    // active job is the single-flight guard against duplicate Resume taps.
+    var resumeCountdown by remember { mutableStateOf<Int?>(null) }
+    var resumeCountdownJob by remember { mutableStateOf<Job?>(null) }
 
     // The top-right red dot is a visibility switch for the "locked in" pill only:
     // it never starts, pauses or ends a session.
@@ -273,6 +280,69 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // ---- resume countdown (3-2-1) -------------------------------------------
+    // Purely a UI gate over the existing resume path: the pause/resume window
+    // and the paused session stay untouched until the countdown completes.
+    fun cancelResumeCountdown() {
+        resumeCountdownJob?.cancel()
+        resumeCountdownJob = null
+        resumeCountdown = null
+    }
+
+    fun resumeStillValid(targetId: String): Boolean {
+        val live = SessionManager.state.value
+        val window = RecordController.resumeWindow.value
+        return live?.id == targetId && canConfirmResume(
+            sessionId = live?.id,
+            windowActive = window.active,
+            windowSessionId = window.sessionId,
+            sessionRunning = live?.running == true,
+            sessionDone = live?.done == true,
+            saving = RecordController.saving.value,
+            remainingMs = window.remainingMs(),
+        ) && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    }
+
+    fun startResumeCountdown() {
+        if (resumeCountdown != null || resumeCountdownJob?.isActive == true) return
+        val targetId = session?.id ?: return
+        if (!resumeStillValid(targetId)) return
+        var job: Job? = null
+        job = scope.launch {
+            try {
+                runRecordCountdown(
+                    sleep = { delay(it) },
+                    onCountdown = { resumeCountdown = it },
+                    onFinished = {
+                        if (!reviewOpen && !showCancelSheet && !showDisplayPane &&
+                            resumeStillValid(targetId)
+                        ) {
+                            RecordController.resumeStoppedSession(context)
+                        }
+                    },
+                )
+            } finally {
+                if (resumeCountdownJob === job) resumeCountdownJob = null
+            }
+        }
+        resumeCountdownJob = job
+    }
+
+    // Leaving the screen or backgrounding the app cancels the countdown so a
+    // paused recording can never start itself while the user is elsewhere.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                cancelResumeCountdown()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            cancelResumeCountdown()
+        }
+    }
+
     fun toggleCamera() {
         val next = !cameraOn
         if (session != null) {
@@ -318,6 +388,24 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     val running = session?.running == true
     val showCamera = cameraOn && camGranted
 
+    // If the resume window closes/expires, starts saving, or the same session
+    // starts running by another path, drop any pending resume countdown.
+    val resumableNow = session != null && canConfirmResume(
+        sessionId = session?.id,
+        windowActive = resumeWin.active,
+        windowSessionId = resumeWin.sessionId,
+        sessionRunning = session?.running == true,
+        sessionDone = session?.done == true,
+        saving = saving,
+        remainingMs = resumeWin.remainingMs(),
+    )
+    LaunchedEffect(resumableNow) {
+        if (!resumableNow) cancelResumeCountdown()
+    }
+    LaunchedEffect(showCancelSheet, reviewOpen, showDisplayPane) {
+        if (showCancelSheet || reviewOpen || showDisplayPane) cancelResumeCountdown()
+    }
+
     LaunchedEffect(recording) {
         if (!recording) locked = false
     }
@@ -349,6 +437,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         if (showDisplayPane) {
             dimmed = false
             dimCountdown = null
+            cancelResumeCountdown()
             // The pane owns the screen; the friends list must not float over it.
             showLiveList = false
         }
@@ -842,10 +931,17 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                 showLockedIn = showLockedIn,
                 onLockedInClick = { showLiveList = !showLiveList },
                 onLockedInBottom = { bottom -> pausedPillBottomPx = bottom - rootTopPx },
-                onClose = { showCancelSheet = true },
-                onResume = { RecordController.resumeStoppedSession(context) },
-                onCheck = { reviewOpen = true },
+                onClose = {
+                    cancelResumeCountdown()
+                    showCancelSheet = true
+                },
+                onResume = { startResumeCountdown() },
+                onCheck = {
+                    cancelResumeCountdown()
+                    reviewOpen = true
+                },
                 modifier = Modifier.zIndex(3f),
+                resumeCountdown = resumeCountdown,
             )
         }
         if (showReviewScreen(resumeWin.active, reviewOpen)) {
@@ -864,6 +960,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             CancelRecordingSheet(
                 onDismiss = { showCancelSheet = false },
                 onDiscard = {
+                    cancelResumeCountdown()
                     showCancelSheet = false
                     reviewOpen = false
                     RecordController.discard(context)

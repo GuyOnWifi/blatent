@@ -6,17 +6,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -24,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,15 +42,21 @@ fun InThisPostSheet(
     onPerson: ((String) -> Unit)? = null,
 ) {
     if (people.isEmpty()) return
+    // Native iOS draws this as a floating medium-height sheet inset ~8dp from
+    // the sides, with all four corners rounded.
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(24.dp),
         containerColor = LatentColors.Surface,
         contentColor = LatentColors.Paper,
+        scrimColor = com.blatant.latent.feature.profile.SheetScrim,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
+                .heightIn(min = 300.dp)
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 16.dp)
@@ -60,10 +64,12 @@ fun InThisPostSheet(
         ) {
             Text(
                 "In this post",
-                style = LatentTypography.serif.copy(fontSize = 26.sp),
+                style = LatentTypography.sansSemibold.copy(fontSize = 17.sp),
                 color = LatentColors.Paper,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(18.dp))
             people.forEach { person ->
                 val name = person.displayName.ifBlank {
                     person.handle.ifBlank { "Someone" }
@@ -84,12 +90,12 @@ fun InThisPostSheet(
                         .padding(horizontal = 4.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Avatar(person.avatarUrl, name, 42.dp)
+                    Avatar(person.avatarUrl, name, 46.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             name,
-                            style = LatentTypography.sansSemibold,
+                            style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
                             color = LatentColors.Paper,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -103,15 +109,6 @@ fun InThisPostSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }
-                    if (go != null) {
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = LatentColors.Text3,
-                            modifier = Modifier.size(20.dp),
-                        )
                     }
                 }
             }

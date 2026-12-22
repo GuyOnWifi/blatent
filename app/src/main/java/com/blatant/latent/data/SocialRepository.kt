@@ -5,6 +5,8 @@ import com.blatant.latent.data.remote.runCatchingCancellable
 import com.blatant.latent.analytics.Analytics
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.remote.CommentKudos
+import com.blatant.latent.data.remote.CommentManage
+import com.blatant.latent.data.remote.CommentSubmit
 import com.blatant.latent.data.remote.Engagement
 import com.blatant.latent.data.remote.KudosCounts
 import com.blatant.latent.data.remote.MediaUrls
@@ -306,7 +308,22 @@ class SocialRepository(private val db: AppDatabase) {
                 Result.success(null)
             }
             val local = localItem(sessionId)
-            val item = remote.getOrNull() ?: local ?: last
+            val remoteItem = remote.getOrNull()?.let { remoteFeed ->
+                // A just-posted photo may still be uploading locally; keep it in the
+                // carousel until its remote media row lands, without duplicating
+                // photos the cloud already returned.
+                val localPhotos = local?.session?.localPhotos.orEmpty()
+                if (localPhotos.isEmpty()) {
+                    remoteFeed
+                } else {
+                    remoteFeed.copy(
+                        session = remoteFeed.session.copy(
+                            media = SessionPhotos.mergeLocalPhotos(remoteFeed.session, localPhotos),
+                        ),
+                    )
+                }
+            }
+            val item = remoteItem ?: local ?: last
             lastFailed = remote.isFailure && item == null
             if (item != null) last = item
             return FeedItemState(item, loaded = true, failed = lastFailed)
@@ -422,6 +439,22 @@ class SocialRepository(private val db: AppDatabase) {
                 ?: runCatchingCancellable { mediaRows(MEDIA_COLUMNS_BASIC) }
                     .onFailure { android.util.Log.w("FeedMedia", "media query failed", it) }
                     .getOrDefault(emptyList())
+            // Your own just-posted local photos stay visible even if the upload is
+            // still in flight; mergeLocalPhotos skips any already in the media rows.
+            val localPhotosBySession: Map<String, List<PostMedia>> = runCatchingCancellable {
+                val owner = myId
+                if (owner == null) {
+                    emptyMap()
+                } else {
+                    db.sessionDao().byIds(pageIds)
+                        .filter { it.ownerId == owner }
+                        .mapNotNull { row ->
+                            val photos = SessionPhotos.decodeLocalPhotos(row.photosJson)
+                            if (photos.isEmpty()) null else row.id to photos
+                        }
+                        .toMap()
+                }
+            }.getOrDefault(emptyMap())
             // A session can hold a timelapse plus image slides ordered by `position`:
             // every row is a carousel slide. The clip is still the first timelapse and
             // the cover the first slide's poster, for the callers that only want one.
@@ -480,6 +513,13 @@ class SocialRepository(private val db: AppDatabase) {
                         posterColors = previewPalette(coverRow?.str("preview")),
                     )
                 }
+                val localPhotos = localPhotosBySession[item.session.id].orEmpty()
+                if (localPhotos.isNotEmpty()) {
+                    val merged = SessionPhotos.mergeLocalPhotos(out.session, localPhotos)
+                    if (merged != out.session.media) {
+                        out = out.copy(session = out.session.copy(media = merged))
+                    }
+                }
                 val info = kudos
                 if (info != null) {
                     val count = info.counts[item.session.id]
@@ -519,6 +559,15 @@ class SocialRepository(private val db: AppDatabase) {
                 kudosCount = row.kudosCount,
                 commentCount = row.commentCount,
                 sharedAtSec = row.sharedAtSec,
+                isDraft = row.draft,
+                song = Song.parse(row.songJson),
+                media = SessionPhotos.localMediaSlides(
+                    sessionId = row.id,
+                    videoLocalPath = row.videoLocalPath,
+                    videoRemoteUrl = row.videoRemoteUrl,
+                    thumbnailRemoteUrl = row.thumbnailRemoteUrl,
+                    photos = SessionPhotos.decodeLocalPhotos(row.photosJson),
+                ),
             ),
             // Your own post wears your real name when we have the profile cached;
             // "You / @you" was a placeholder leaking into the detail header.
@@ -674,8 +723,29 @@ class SocialRepository(private val db: AppDatabase) {
         }.distinctUntilChanged()
     }
 
+    /**
+     * Loads a thread through `list_session_comments_v2`, which resolves author
+     * names/avatars server side (the old profiles embed is hidden by RLS for
+     * non-friends, causing "Someone"). Falls back to the table query only when
+     * the RPC itself fails.
+     */
+    private suspend fun fetchComments(sessionId: String): List<FeedComment>? {
+        val rpc = Engagement.fetchComments(sessionId)
+        if (rpc != null) {
+            val me = myId
+            val ids = rpc.mapNotNull { it.id.takeIf(String::isNotBlank) }.distinct()
+            if (me != null && ids.isNotEmpty()) {
+                _myCommentKudos.update { mine ->
+                    mine - ids.toSet() + rpc.filter { it.likedByMe }.map { it.id }.toSet()
+                }
+            }
+            return rpc
+        }
+        return fetchCommentsFromTable(sessionId)
+    }
+
     /** Null when the server didn't answer; an empty list is a real "no comments yet". */
-    private suspend fun fetchComments(sessionId: String): List<FeedComment>? = runCatchingCancellable {
+    private suspend fun fetchCommentsFromTable(sessionId: String): List<FeedComment>? = runCatchingCancellable {
         withNetworkTimeout {
             val rows = Supabase.client.from("comments")
                 // `*` keeps optional columns (a GIF attachment, if the row has one)
@@ -751,20 +821,75 @@ class SocialRepository(private val db: AppDatabase) {
         if (wrote) localChanges.tryEmit(Unit)
     }
 
-    /** Returns true when the comment made it to the server. */
+    /**
+     * Creates a top-level comment or a reply with the same PostgREST contract
+     * the iPhone uses: a client-generated `id`, `parent_comment_id` when
+     * replying, and `Prefer: return=representation`. Returns true only when the
+     * response array carries back the inserted id, so a silent refusal keeps
+     * the composer's draft and reply target instead of clearing them.
+     */
     suspend fun addComment(sessionId: String, body: String, parentId: String? = null): Boolean {
-        if (!Supabase.enabled || body.isBlank()) return false
+        if (!Supabase.enabled || sessionId.isBlank() || body.isBlank()) return false
         val me = myId ?: return false
-        val ok = runCatchingCancellable {
-            Supabase.client.from("comments").insert(buildJsonObject {
-                put("session_id", sessionId)
-                put("author_id", me)
-                put("body", body.trim())
-                if (!parentId.isNullOrBlank()) put("parent_comment_id", parentId)
-            })
-        }.isSuccess
+        val token = runCatchingCancellable {
+            Supabase.client.auth.currentSessionOrNull()?.accessToken
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
+        val insertedId = runCatchingCancellable {
+            withNetworkTimeout {
+                CommentSubmit.create(
+                    token = token,
+                    authorId = me,
+                    sessionId = sessionId,
+                    body = body,
+                    parentCommentId = parentId,
+                )
+            }
+        }.getOrNull() ?: return false
         localChanges.tryEmit(Unit)
-        return ok
+        return insertedId.isNotBlank()
+    }
+
+    /**
+     * Edits one of your comments with the native PATCH contract: only the `body`
+     * field is sent, filtered by comment id, with `Prefer: return=representation`.
+     * Backend RLS decides ownership. Returns true only when the representation
+     * confirms the new body; on success every open comments flow refetches.
+     */
+    suspend fun updateComment(commentId: String, body: String): Boolean {
+        val id = commentId.trim()
+        val text = body.trim()
+        if (!Supabase.enabled || id.isBlank() || text.isBlank()) return false
+        if (myId == null) return false
+        val token = runCatchingCancellable {
+            Supabase.client.auth.currentSessionOrNull()?.accessToken
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
+        val confirmed = runCatchingCancellable {
+            withNetworkTimeout { CommentManage.update(token, id, text) }
+        }.getOrNull() ?: return false
+        if (!confirmed) return false
+        localChanges.tryEmit(Unit)
+        return true
+    }
+
+    /**
+     * Deletes one of your comments with the native DELETE contract, filtered by
+     * comment id, with `Prefer: return=representation`. Backend RLS decides
+     * ownership. Returns true only when the representation confirms the deleted
+     * row; on success every open comments flow refetches.
+     */
+    suspend fun deleteComment(commentId: String): Boolean {
+        val id = commentId.trim()
+        if (!Supabase.enabled || id.isBlank()) return false
+        if (myId == null) return false
+        val token = runCatchingCancellable {
+            Supabase.client.auth.currentSessionOrNull()?.accessToken
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
+        val confirmed = runCatchingCancellable {
+            withNetworkTimeout { CommentManage.delete(token, id) }
+        }.getOrNull() ?: return false
+        if (!confirmed) return false
+        localChanges.tryEmit(Unit)
+        return true
     }
 
     // ------------------------------------------------------------ live now

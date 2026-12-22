@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +54,14 @@ import java.io.File
  * cover until the new first frame renders. When [prepare] is true, the player is
  * prepared from inside the listener effect, after the listener is attached, so
  * a very fast local first frame cannot be missed.
+ *
+ * [onVideoAspect] reports the decoded frame's displayed width/height aspect as
+ * soon as the player knows it (honoring rotation and non-square pixels), so a
+ * card can size its media rect to the true frame even before playback.
+ *
+ * When [holdCover] is true the cover stays over the surface even after a frame
+ * renders (e.g. a prewarmed card that is still paused), so its poster photo is
+ * shown until playback actually starts.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
@@ -64,12 +73,15 @@ internal fun CoveredVideo(
     autoFit: Boolean = true,
     useTextureView: Boolean = false,
     prepare: Boolean = false,
+    holdCover: Boolean = false,
     cover: (@Composable (Boolean) -> Unit)? = null,
+    onVideoAspect: ((Float) -> Unit)? = null,
 ) {
     var rendered by remember(player, mediaKey) { mutableStateOf(false) }
     var frameSize by remember(player) { mutableStateOf<VideoSize?>(null) }
     var measuredFit by remember(player) { mutableStateOf<Boolean?>(null) }
     val fit = if (autoFit) measuredFit ?: fitHint else fitHint
+    val latestOnVideoAspect = rememberUpdatedState(onVideoAspect)
 
     DisposableEffect(player, mediaKey) {
         rendered = false
@@ -88,6 +100,12 @@ internal fun CoveredVideo(
                     videoSize.unappliedRotationDegrees,
                     videoSize.pixelWidthHeightRatio,
                 )
+                videoDisplayAspect(
+                    videoSize.width,
+                    videoSize.height,
+                    videoSize.unappliedRotationDegrees,
+                    videoSize.pixelWidthHeightRatio,
+                )?.let { aspect -> latestOnVideoAspect.value?.invoke(aspect) }
             }
         }
         val current = p.videoSize
@@ -99,9 +117,25 @@ internal fun CoveredVideo(
                 current.unappliedRotationDegrees,
                 current.pixelWidthHeightRatio,
             )
+            videoDisplayAspect(
+                current.width,
+                current.height,
+                current.unappliedRotationDegrees,
+                current.pixelWidthHeightRatio,
+            )?.let { aspect -> latestOnVideoAspect.value?.invoke(aspect) }
         }
         p.addListener(listener)
-        if (prepare && p.playbackState == Player.STATE_IDLE) p.prepare()
+        if (prepare && p.playbackState == Player.STATE_IDLE) {
+            p.prepare()
+        } else if (prepare && p.playbackState == Player.STATE_READY) {
+            // A prewarmed player may already have painted its first frame into an
+            // off-screen surface before this listener and card surface existed.
+            // Seeking to the current position re-arms the renderer so the new
+            // surface gets a real frame and onRenderedFirstFrame fires; the cover
+            // lifts only when that frame arrives, never on a black/blank surface.
+            val position = p.currentPosition
+            p.seekTo(position)
+        }
         onDispose { p.removeListener(listener) }
     }
 
@@ -160,12 +194,32 @@ internal fun CoveredVideo(
                 )
             }
         }
-        if (!rendered && cover != null) {
+        if (videoCoverVisible(rendered, holdCover) && cover != null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 cover(fit)
             }
         }
     }
+}
+
+/** The poster/cover stays until the first rendered frame, or longer while held. */
+internal fun videoCoverVisible(renderedFirstFrame: Boolean, holdCover: Boolean): Boolean =
+    !renderedFirstFrame || holdCover
+
+/** Decoded frame aspect as displayed, honoring rotation and non-square pixels. */
+internal fun videoDisplayAspect(
+    width: Int,
+    height: Int,
+    rotationDegrees: Int = 0,
+    pixelRatio: Float = 1f,
+): Float? {
+    if (width <= 0 || height <= 0) return null
+    val ratio = if (pixelRatio > 0f && pixelRatio.isFinite()) pixelRatio else 1f
+    val raw = width * ratio / height
+    if (!raw.isFinite() || raw <= 0f) return null
+    val rotation = ((rotationDegrees % 360) + 360) % 360
+    val display = if (rotation == 90 || rotation == 270) 1f / raw else raw
+    return display.takeIf { it.isFinite() && it > 0f }
 }
 
 /**

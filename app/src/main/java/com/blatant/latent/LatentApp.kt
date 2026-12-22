@@ -54,19 +54,18 @@ class LatentApp : Application() {
                     repo.pushDirty()
                     // Cloud -> device: bring back sessions this install never had.
                     repo.syncOwnHistory()
-                    // Backfill: upload any posted local clip the cloud doesn't
-                    // have a media row for yet. Drafts are never uploaded here.
-                    // One batched media query skips everything already registered,
-                    // instead of one query per local session at launch.
-                    val clips = DraftRules.backfillClips(repo.sessions.first())
-                    if (clips.isNotEmpty()) {
-                        val uploaded = MediaUploads.uploadedSessionIds(clips.map { it.id })
-                        for (s in clips) {
+                    // Backfill: upload any posted local clip and/or attached photos
+                    // the cloud doesn't have media rows for yet. Drafts are never
+                    // uploaded here. One batched media query skips everything already
+                    // registered, instead of one query per local session at launch.
+                    val pending = DraftRules.backfillClips(repo.sessions.first())
+                    if (pending.isNotEmpty()) {
+                        val uploaded = MediaUploads.uploadedSessionIds(pending.map { it.id })
+                        for (s in pending) {
                             if (s.id in uploaded) continue
-                            val clip = s.videoLocalPath ?: continue
                             MediaUploads.upload(
                                 sessionId = s.id,
-                                videoPath = clip,
+                                videoPath = s.videoLocalPath?.takeIf { it.isNotBlank() },
                                 thumbPath = s.thumbnailLocalPath,
                                 durationSec = s.durationSec,
                                 skipAlreadyCheck = true,

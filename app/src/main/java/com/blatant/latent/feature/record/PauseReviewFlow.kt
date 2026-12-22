@@ -4,6 +4,7 @@ package com.blatant.latent.feature.record
 
 import com.blatant.latent.core.ui.NativeIcons
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CropRotate
 import androidx.compose.material.icons.rounded.Gesture
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -84,10 +86,14 @@ import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
 import com.blatant.latent.core.formatClock
 import com.blatant.latent.data.LiveNowUser
+import com.blatant.latent.feature.edit.VideoEdits
 import com.blatant.latent.feature.session.CoveredVideo
 import com.blatant.latent.feature.session.LocalVideoFrameCover
 import com.blatant.latent.feature.session.rememberLocalVideoFrame
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -219,6 +225,7 @@ internal fun PausedRecordingScreen(
     onCheck: () -> Unit,
     modifier: Modifier = Modifier,
     onLockedInBottom: (Float) -> Unit = {},
+    resumeCountdown: Int? = null,
 ) {
     val m = remainingSec.coerceAtLeast(0) / 60
     val s = remainingSec.coerceAtLeast(0) % 60
@@ -244,6 +251,12 @@ internal fun PausedRecordingScreen(
                 if (dur > 0) progress = (pos.toFloat() / dur).coerceIn(0f, 1f)
             },
         )
+        // 3-2-1 before actually resuming. Declared above the top pill, X and
+        // bottom controls so those stay reachable to cancel, while the preview
+        // and record button underneath cannot be double-tapped.
+        if (resumeCountdown != null) {
+            RecordCountdownOverlay(secondsLeft = resumeCountdown)
+        }
         // Top countdown pill, center.
         Column(
             Modifier
@@ -324,7 +337,7 @@ internal fun PausedRecordingScreen(
         ) {
             RecordButton(
                 recording = false,
-                enabled = true,
+                enabled = resumeCountdown == null,
                 onClick = onResume,
                 modifier = Modifier.align(Alignment.Center),
             )
@@ -420,8 +433,41 @@ internal fun ReviewScreen(
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var editOpen by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
+    // Rotate is persisted as a new remuxed derivative, never over the original
+    // clip, and committed when Next hands the session to Save session.
+    var rotation by remember(clipPath) { mutableIntStateOf(0) }
+    var rotatedPath by remember(clipPath) { mutableStateOf<String?>(null) }
+    var rotating by remember(clipPath) { mutableStateOf(false) }
+    var committing by remember(clipPath) { mutableStateOf(false) }
+    val previewPath = rotatedPath ?: clipPath
+    val previewVersion = clipVersion to rotation
+
+    val rotateVideo: () -> Unit = {
+        val source = clipPath
+        if (source != null && !rotating && !committing) {
+            val next = VideoEdits.nextRotation(rotation)
+            rotating = true
+            scope.launch {
+                val produced = runCatching {
+                    withContext(Dispatchers.IO) {
+                        VideoEdits.rotateForPreview(context, source, next)
+                    }
+                }.getOrNull()
+                if (next == 0 || produced != null) {
+                    rotation = next
+                    rotatedPath = produced
+                } else {
+                    Toast.makeText(context, "Couldn't rotate this video.", Toast.LENGTH_SHORT).show()
+                }
+                rotating = false
+            }
+        }
+    }
+
     Box(
         modifier
             .fillMaxSize()
@@ -432,15 +478,31 @@ internal fun ReviewScreen(
             ) {}
     ) {
         ClipPlayer(
-            path = clipPath,
+            path = previewPath,
             modifier = Modifier.fillMaxSize(),
             looping = false,
-            version = clipVersion,
+            version = previewVersion,
             replayButton = true,
             onProgress = { pos, dur ->
                 if (dur > 0) progress = (pos.toFloat() / dur).coerceIn(0f, 1f)
             },
         )
+        if (rotating) {
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    Modifier.size(24.dp),
+                    color = LatentColors.Paper,
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
         Box(
             Modifier
                 .align(Alignment.TopStart)
@@ -462,7 +524,12 @@ internal fun ReviewScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             ReviewTool(NativeIcons.Scissors, "Edit video") { editOpen = true }
-            ReviewTool(Icons.Rounded.CropRotate, "Rotate")
+            ReviewTool(
+                Icons.Rounded.CropRotate,
+                "Rotate",
+                enabled = !rotating && !committing,
+                onClick = rotateVideo,
+            )
             ReviewTool(NativeIcons.EyeOff, "Hide")
             ReviewTool(NativeIcons.Sparkle, "Sparkle")
             ReviewTool(Icons.Rounded.Gesture, "Draw")
@@ -507,7 +574,8 @@ internal fun ReviewScreen(
                 )
             }
         }
-        // Next button.
+        // Next button. Rotation is committed before the session is saved so the
+        // Save session row and Share export both see the rotated clip.
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -516,11 +584,30 @@ internal fun ReviewScreen(
                 .height(52.dp)
                 .clip(RoundedCornerShape(50))
                 .background(LatentColors.Paper)
-                .clickable(role = Role.Button, onClick = onNext),
+                .clickable(enabled = !rotating && !committing, role = Role.Button) {
+                    if (rotating || committing) return@clickable
+                    val source = clipPath
+                    if (source == null) {
+                        onNext()
+                        return@clickable
+                    }
+                    committing = true
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            if (rotation == 0) {
+                                VideoEdits.clearPendingRotationForClip(context, source)
+                            } else {
+                                VideoEdits.savePendingRotation(context, source, rotation, rotatedPath)
+                            }
+                        }
+                        committing = false
+                        onNext()
+                    }
+                },
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                "Next  \u2192",
+                if (committing) "Saving\u2026" else "Next  \u2192",
                 style = LatentTypography.sansSemibold.copy(fontSize = 16.sp),
                 color = LatentColors.Ink,
             )
@@ -530,6 +617,10 @@ internal fun ReviewScreen(
         EditVideoSheet(
             clipPath = clipPath,
             clipVersion = clipVersion,
+            previewPath = previewPath,
+            rotation = rotation,
+            rotating = rotating,
+            onRotate = rotateVideo,
             onDismiss = { editOpen = false },
             onDone = { editOpen = false },
         )
@@ -540,16 +631,22 @@ internal fun ReviewScreen(
 private fun ReviewTool(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    enabled: Boolean = true,
     onClick: () -> Unit = {},
 ) {
     Box(
         Modifier
             .size(46.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, Modifier.size(23.dp), tint = LatentColors.Paper)
+        Icon(
+            icon,
+            label,
+            Modifier.size(23.dp),
+            tint = if (enabled) LatentColors.Paper else LatentColors.Text3.copy(alpha = 0.5f),
+        )
     }
 }
 
@@ -570,6 +667,10 @@ internal fun EditVideoSheet(
     clipVersion: Long = 0L,
     onDismiss: () -> Unit,
     onDone: () -> Unit,
+    previewPath: String? = clipPath,
+    rotation: Int = 0,
+    rotating: Boolean = false,
+    onRotate: (() -> Unit)? = null,
 ) {
     val pieces = remember { mutableStateListOf(VideoPiece(0f, 1f)) }
     var selected by remember { mutableStateOf<Int?>(null) }
@@ -597,7 +698,7 @@ internal fun EditVideoSheet(
     fun pushUndo() {
         undoStack = undoStack + EditSnapshot(pieces.toList(), speed)
     }
-    LaunchedEffect(clipPath) { playing = true }
+    LaunchedEffect(previewPath) { playing = true }
     LaunchedEffect(showDeleteHint) {
         if (showDeleteHint) {
             delay(1500)
@@ -665,8 +766,8 @@ internal fun EditVideoSheet(
                 contentAlignment = Alignment.Center,
             ) {
                 ClipPlayer(
-                    path = clipPath,
-                    version = clipVersion,
+                    path = previewPath,
+                    version = clipVersion to rotation,
                     modifier = Modifier
                         .heightIn(max = 430.dp)
                         .widthIn(max = 240.dp)
@@ -682,6 +783,21 @@ internal fun EditVideoSheet(
                     },
                     onPlayer = { playerRef = it },
                 )
+                if (rotating) {
+                    Box(
+                        Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            Modifier.size(22.dp),
+                            color = LatentColors.Paper,
+                            strokeWidth = 2.dp,
+                        )
+                    }
+                }
             }
             // Transport row: play, time, undo.
             Row(
@@ -910,6 +1026,11 @@ internal fun EditVideoSheet(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onRotate != null) {
+                    EditTool(Icons.Rounded.CropRotate, "Rotate", enabled = !rotating) {
+                        onRotate()
+                    }
+                }
                 EditTool(NativeIcons.Scissors, "Split", enabled = true) {
                     // Split the piece containing the playhead (source position),
                     // never within a hair of an existing edge.
@@ -973,7 +1094,7 @@ private fun EditTool(
         Modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(

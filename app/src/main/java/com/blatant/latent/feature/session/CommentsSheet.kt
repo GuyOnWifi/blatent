@@ -34,8 +34,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -65,7 +69,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
 import com.blatant.latent.core.LatentTypography
+import com.blatant.latent.core.ui.MentionText
 import com.blatant.latent.data.FeedComment
+import com.blatant.latent.data.FeedItemState
 import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.data.local.ProfileRow
@@ -73,6 +79,7 @@ import com.blatant.latent.data.remote.Supabase
 import com.blatant.latent.feature.auth.AuthPrompt
 import com.blatant.latent.feature.auth.rememberSignedIn
 import com.blatant.latent.feature.home.Avatar
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -109,6 +116,83 @@ fun commentRelativeTime(epochSec: Long): String {
 }
 
 /**
+ * One rendered comment row: [depth] 0 is a top-level comment, 1 is a reply.
+ * Replies to replies are flattened under the same top-level parent, oldest first.
+ */
+data class CommentRow(val comment: FeedComment, val depth: Int)
+
+/**
+ * Orders a flat comment list into the native thread: top-level comments oldest
+ * first, each immediately followed by its replies oldest first. Any reply to a
+ * reply is placed under the root ancestor at depth 1. A reply whose parent isn't
+ * in [comments] (or a malformed cycle) degrades to a top-level row instead of
+ * disappearing.
+ */
+fun commentThreadRows(comments: List<FeedComment>): List<CommentRow> {
+    if (comments.isEmpty()) return emptyList()
+    val byId = comments.associateBy { it.id }
+    val inputIndex = comments.withIndex().associate { (i, c) -> c.id to i }
+
+    fun rootIdOf(comment: FeedComment): String {
+        var current = comment
+        val seen = mutableSetOf<String>()
+        while (true) {
+            val parentId = current.parentCommentId?.takeIf { it.isNotBlank() }
+            if (parentId == null) return current.id
+            if (!seen.add(current.id)) return comment.id
+            val parent = byId[parentId] ?: return current.id
+            current = parent
+        }
+    }
+
+    val rootById = comments.associate { it.id to rootIdOf(it) }
+    val oldestFirst = compareBy<FeedComment>(
+        { it.createdAtSec },
+        { inputIndex[it.id] ?: Int.MAX_VALUE },
+    )
+    val topLevel = comments
+        .filter { rootById[it.id] == it.id }
+        .sortedWith(oldestFirst)
+    val repliesByRoot = comments
+        .filter { rootById[it.id] != it.id }
+        .groupBy { rootById.getValue(it.id) }
+
+    return buildList {
+        topLevel.forEach { root ->
+            add(CommentRow(root, depth = 0))
+            repliesByRoot[root.id]
+                .orEmpty()
+                .sortedWith(oldestFirst)
+                .forEach { reply -> add(CommentRow(reply, depth = 1)) }
+        }
+    }
+}
+
+/** True when the commenter is the post owner, matched by id first then handle. */
+fun isPostAuthor(c: FeedComment, ownerId: String?, ownerHandle: String?): Boolean {
+    if (!ownerId.isNullOrBlank() && c.authorId.isNotBlank()) return c.authorId == ownerId
+    return !ownerHandle.isNullOrBlank() &&
+        c.authorHandle.isNotBlank() &&
+        c.authorHandle.equals(ownerHandle, ignoreCase = true)
+}
+
+/**
+ * True only when the signed-in backend user wrote this comment. Used to gate the
+ * owner menu; the backend RLS policy still decides whether a write is allowed.
+ */
+fun isOwnComment(c: FeedComment, signedInUserId: String?): Boolean =
+    !signedInUserId.isNullOrBlank() &&
+        c.authorId.isNotBlank() &&
+        c.authorId == signedInUserId
+
+/** The actual signed-in Supabase user id, or null while loading or signed out. */
+@Composable
+fun rememberSignedInUserId(): String? {
+    val id by remember { Supabase.userId }.collectAsStateWithLifecycle(initialValue = null)
+    return id
+}
+
+/**
  * The Comments bottom sheet native shows over the feed (and the post page).
  * A reusable overlay: the feed passes the session's author for the composer
  * placeholder, the detail screen reuses the same rows and composer inline.
@@ -120,11 +204,22 @@ fun CommentsSheet(
     recipientName: String?,
     onDismiss: () -> Unit,
     onProfile: ((String) -> Unit)? = null,
+    ownerId: String? = null,
+    ownerHandle: String? = null,
 ) {
     val repo = SocialRepository.shared
     val comments by remember(sessionId) { repo.comments(sessionId) }
         .collectAsStateWithLifecycle(initialValue = null)
+    // Callers that already have the post (detail screen) pass the owner. The feed
+    // sheet doesn't, so resolve it from the same session lookup for the badge.
+    val lookupOwner = ownerId.isNullOrBlank() && ownerHandle.isNullOrBlank()
+    val ownerState by remember(sessionId, lookupOwner) {
+        if (lookupOwner) repo.feedItem(sessionId) else flowOf(FeedItemState())
+    }.collectAsStateWithLifecycle(initialValue = FeedItemState())
+    val resolvedOwnerId = ownerId?.takeIf { it.isNotBlank() } ?: ownerState.item?.author?.id
+    val resolvedOwnerHandle = ownerHandle?.takeIf { it.isNotBlank() } ?: ownerState.item?.author?.handle
     val signedIn = rememberSignedIn() == true
+    val signedInUserId = rememberSignedInUserId()
     val scope = rememberCoroutineScope()
     var replyTo by remember(sessionId) { mutableStateOf<FeedComment?>(null) }
 
@@ -152,6 +247,7 @@ fun CommentsSheet(
             Box(Modifier.fillMaxWidth().height(1.dp).background(LatentColors.Border))
 
             val loaded = comments?.items
+            val rows = remember(loaded) { commentThreadRows(loaded.orEmpty()) }
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 8.dp),
@@ -183,9 +279,12 @@ fun CommentsSheet(
                         )
                     }
                 }
-                items(loaded.orEmpty(), key = { it.id }) { c ->
+                items(rows, key = { it.comment.id }) { row ->
+                    val c = row.comment
                     CommentListItem(
                         c = c,
+                        depth = row.depth,
+                        isAuthor = isPostAuthor(c, resolvedOwnerId, resolvedOwnerHandle),
                         onToggleLike = {
                             when {
                                 !Supabase.enabled -> Unit
@@ -195,6 +294,7 @@ fun CommentsSheet(
                         },
                         onReply = { replyTo = c },
                         onProfile = onProfile,
+                        signedInUserId = signedInUserId,
                     )
                 }
             }
@@ -219,26 +319,81 @@ fun CommentListItem(
     onToggleLike: () -> Unit,
     onReply: () -> Unit,
     onProfile: ((String) -> Unit)? = null,
+    depth: Int = 0,
+    isAuthor: Boolean = false,
+    signedInUserId: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val repo = SocialRepository.shared
+    val scope = rememberCoroutineScope()
     val mine by repo.myCommentKudos.collectAsState()
     val given by remember(c.id) { derivedStateOf { c.id in mine } }
     val serverGiven = remember(c.id, c.likeCount, c.likedByMe) { c.likedByMe }
     val count = (c.likeCount + (if (given) 1 else 0) - (if (serverGiven) 1 else 0)).coerceAtLeast(0)
     val name = commentAuthorName(c)
     val stamp = remember(c.createdAtSec) { commentRelativeTime(c.createdAtSec) }
+    val reply = depth > 0
+    val isMine = isOwnComment(c, signedInUserId)
     val openProfile: (() -> Unit)? = if (onProfile != null && c.authorHandle.isNotBlank()) {
         { onProfile(c.authorHandle) }
     } else {
         null
     }
 
-    Row(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+    var menuOpen by remember(c.id) { mutableStateOf(false) }
+    var editing by remember(c.id) { mutableStateOf(false) }
+    var draft by remember(c.id) { mutableStateOf(c.body) }
+    var saving by remember(c.id) { mutableStateOf(false) }
+    var editError by remember(c.id) { mutableStateOf<String?>(null) }
+    var confirmDelete by remember(c.id) { mutableStateOf(false) }
+    var deleting by remember(c.id) { mutableStateOf(false) }
+    var deleteError by remember(c.id) { mutableStateOf<String?>(null) }
+
+    val saveEdit: () -> Unit = {
+        val text = draft.trim()
+        if (text.isNotEmpty() && !saving) {
+            saving = true
+            editError = null
+            scope.launch {
+                if (repo.updateComment(c.id, text)) {
+                    draft = text
+                    editing = false
+                    saving = false
+                } else {
+                    saving = false
+                    editError = "Couldn't save. Try again."
+                }
+            }
+        }
+    }
+    val performDelete: () -> Unit = {
+        if (!deleting) {
+            deleting = true
+            deleteError = null
+            scope.launch {
+                if (repo.deleteComment(c.id)) {
+                    deleting = false
+                    confirmDelete = false
+                } else {
+                    deleting = false
+                    deleteError = "Couldn't delete. Try again."
+                }
+            }
+        }
+    }
+
+    Row(
+        modifier.fillMaxWidth().padding(
+            start = if (reply) 66.dp else 16.dp,
+            end = 16.dp,
+            top = 10.dp,
+            bottom = 10.dp,
+        ),
+    ) {
         Avatar(
             c.authorAvatarUrl,
             name,
-            36.dp,
+            if (reply) 36.dp else 44.dp,
             Modifier.then(
                 if (openProfile != null) {
                     Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = openProfile)
@@ -271,13 +426,78 @@ fun CommentListItem(
                         maxLines = 1,
                     )
                 }
+                if (isAuthor) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "· Author",
+                        style = LatentTypography.sans.copy(fontSize = 12.sp),
+                        color = LatentColors.Text3,
+                        maxLines = 1,
+                    )
+                }
             }
-            if (c.body.isNotBlank()) {
+            if (editing) {
+                Spacer(Modifier.height(4.dp))
+                BasicTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        editError = null
+                    },
+                    enabled = !saving,
+                    textStyle = LatentTypography.sans.copy(fontSize = 15.sp, color = LatentColors.Paper),
+                    cursorBrush = SolidColor(LatentColors.Accent),
+                    maxLines = 5,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(LatentColors.Control)
+                        .border(1.dp, LatentColors.Border, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { saveEdit() },
+                        enabled = !saving && draft.isNotBlank(),
+                    ) {
+                        Text(
+                            if (saving) "Saving…" else "Save",
+                            style = LatentTypography.sansSemibold.copy(fontSize = 12.sp),
+                            color = if (!saving && draft.isNotBlank()) LatentColors.Accent else LatentColors.Text3,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            if (!saving) {
+                                editing = false
+                                editError = null
+                                draft = c.body
+                            }
+                        },
+                        enabled = !saving,
+                    ) {
+                        Text(
+                            "Cancel",
+                            style = LatentTypography.sans.copy(fontSize = 12.sp),
+                            color = if (saving) LatentColors.Text3 else LatentColors.Text2,
+                        )
+                    }
+                }
+                editError?.let { message ->
+                    Text(
+                        message,
+                        style = LatentTypography.sans.copy(fontSize = 12.sp),
+                        color = LatentColors.Recording,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
+            } else if (c.body.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    c.body,
+                MentionText(
+                    text = c.body,
                     style = LatentTypography.sans.copy(fontSize = 15.sp, lineHeight = 20.sp),
                     color = LatentColors.Paper,
+                    onProfile = onProfile,
                 )
             }
             c.gifUrl?.let { url ->
@@ -293,15 +513,70 @@ fun CommentListItem(
                 )
             }
             Spacer(Modifier.height(4.dp))
-            Text(
-                "Reply",
-                style = LatentTypography.sans.copy(fontSize = 12.sp),
-                color = LatentColors.Text2,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(role = Role.Button, onClick = onReply)
-                    .padding(vertical = 2.dp, horizontal = 2.dp),
-            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Reply",
+                    style = LatentTypography.sans.copy(fontSize = 12.sp),
+                    color = LatentColors.Text2,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(role = Role.Button, onClick = onReply)
+                        .padding(vertical = 2.dp, horizontal = 2.dp),
+                )
+                if (isMine && !editing) {
+                    Spacer(Modifier.weight(1f))
+                    Box {
+                        Icon(
+                            Icons.Rounded.MoreHoriz,
+                            contentDescription = "Comment options",
+                            tint = LatentColors.Text2,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) { menuOpen = true }
+                                .padding(4.dp),
+                        )
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                            containerColor = LatentColors.Control,
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Edit",
+                                        style = LatentTypography.sans,
+                                        color = LatentColors.Paper,
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    draft = c.body
+                                    editError = null
+                                    editing = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Delete",
+                                        style = LatentTypography.sans,
+                                        color = LatentColors.Recording,
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    deleteError = null
+                                    confirmDelete = true
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
         Spacer(Modifier.width(8.dp))
         Column(
@@ -309,12 +584,77 @@ fun CommentListItem(
             modifier = Modifier.width(40.dp),
         ) {
             CommentHeart(given, onToggleLike)
-            Text(
-                "$count",
-                style = LatentTypography.sans.copy(fontSize = 12.sp),
-                color = LatentColors.Text2,
-            )
+            if (count > 0) {
+                Text(
+                    "$count",
+                    style = LatentTypography.sans.copy(fontSize = 12.sp),
+                    color = LatentColors.Text2,
+                )
+            }
         }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!deleting) {
+                    confirmDelete = false
+                    deleteError = null
+                }
+            },
+            containerColor = LatentColors.Surface,
+            title = {
+                Text(
+                    "Delete comment?",
+                    style = LatentTypography.serif.copy(fontSize = 22.sp, lineHeight = 28.sp),
+                    color = LatentColors.Paper,
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        deleteError ?: "This can't be undone.",
+                        style = LatentTypography.sans,
+                        color = if (deleteError != null) LatentColors.Recording else LatentColors.Text2,
+                    )
+                    if (deleting) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Deleting…",
+                            style = LatentTypography.sans.copy(fontSize = 12.sp),
+                            color = LatentColors.Text2,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { performDelete() },
+                    enabled = !deleting,
+                ) {
+                    Text(
+                        if (deleting) "Deleting…" else "Delete",
+                        color = if (deleting) LatentColors.Text3 else LatentColors.Recording,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        if (!deleting) {
+                            confirmDelete = false
+                            deleteError = null
+                        }
+                    },
+                    enabled = !deleting,
+                ) {
+                    Text(
+                        "Cancel",
+                        color = if (deleting) LatentColors.Text3 else LatentColors.Text2,
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -498,6 +838,13 @@ fun CommentComposer(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    Icons.Outlined.Image,
+                    contentDescription = "Add photo",
+                    tint = LatentColors.Text2,
+                    modifier = Modifier.size(20.dp),
+                )
                 Spacer(Modifier.width(6.dp))
                 Box(
                     Modifier

@@ -383,50 +383,95 @@ internal fun pickShortExposureNs(
 }
 
 /**
- * Simple ISO controller for manual exposure: hold shutter fixed (short and
+ * ISO controller for manual exposure: hold shutter fixed (short and
  * anti-banding-safe) and scale sensitivity toward [targetLuma].
+ *
+ * Each request is a bounded step ([maxStepRatio]) and callers apply only one
+ * request per feedback round. Saturating at an ISO limit must persist for
+ * [fallbackHoldMs] before requesting auto AE, so a brief hand occlusion cannot
+ * hand the rest of the session to slow auto-exposure convergence.
  */
 internal class ManualExposureController(
     private val minIso: Int,
     private val maxIso: Int,
     private val targetLuma: Float = 112f,
+    private val maxStepRatio: Float = 1.4f,
+    private val maxWarmupStepRatio: Float = 2.2f,
+    private val fallbackHoldMs: Long = 1500L,
 ) {
     @Volatile var iso: Int = minIso.coerceIn(minIso, maxIso)
         private set
     private var lastUpdateMs = Long.MIN_VALUE / 4
-    private var saturatedFrames = 0
+    private var saturatedSinceMs = Long.MIN_VALUE / 4
+    private var saturatedDirection = 0
+    /** Larger steps are allowed only until the first stable exposure is found. */
+    private var settled = false
     /** True when shutter/ISO cannot reach the target tone and auto AE should take over. */
     @Volatile var wantsAutoFallback: Boolean = false
         private set
 
     fun reset() {
         iso = minIso.coerceIn(minIso, maxIso)
-        lastUpdateMs = Long.MIN_VALUE / 4
-        saturatedFrames = 0
+        settled = false
+        resetTimers()
         wantsAutoFallback = false
+    }
+
+    /** Resume capture on the same lens: keep adapted ISO, clear stale timers/fallback. */
+    fun onCaptureResumed() {
+        resetTimers()
+        wantsAutoFallback = false
+    }
+
+    /** Match the last auto-exposed frame when entering fixed shutter mode. */
+    fun seedFromAuto(autoIso: Int, autoExposureNs: Long, fixedExposureNs: Long) {
+        if (autoIso <= 0 || autoExposureNs <= 0 || fixedExposureNs <= 0) return
+        iso = (autoIso.toDouble() * autoExposureNs / fixedExposureNs)
+            .coerceIn(minIso.toDouble(), maxIso.toDouble()).roundToInt()
+    }
+
+    private fun resetTimers() {
+        lastUpdateMs = Long.MIN_VALUE / 4
+        saturatedSinceMs = Long.MIN_VALUE / 4
+        saturatedDirection = 0
+    }
+
+    private fun markSaturated(direction: Int, nowMs: Long) {
+        if (saturatedDirection != direction) {
+            saturatedDirection = direction
+            saturatedSinceMs = nowMs
+            return
+        }
+        if (nowMs - saturatedSinceMs >= fallbackHoldMs) wantsAutoFallback = true
     }
 
     /**
      * Returns the ISO to request, or null when no meaningful change is needed.
      * [nowMs] and [minIntervalMs] throttle request churn. If the fixed shutter
-     * is too long/short for the scene even at the ISO limits, two consecutive
-     * readings request a fallback to auto exposure instead of leaving the
+     * is too long/short for the scene even at the ISO limits for a sustained
+     * period, request a fallback to auto exposure instead of leaving the
      * preview/recording permanently too dark or blown out.
      */
     fun update(measuredLuma: Float, nowMs: Long, minIntervalMs: Long = 100L): Int? {
-        if (measuredLuma <= 1f || nowMs - lastUpdateMs < minIntervalMs) return null
-        val wantedRatio = targetLuma / measuredLuma
-        val ratio = wantedRatio.coerceIn(0.45f, 2.2f)
-        val rawNext = (iso * ratio).roundToInt().coerceIn(minIso, maxIso)
-        val tooDarkAtMax = iso >= maxIso && rawNext >= maxIso && wantedRatio > 1.25f
-        val tooBrightAtMin = iso <= minIso && rawNext <= minIso && wantedRatio < 0.8f
+        if (!measuredLuma.isFinite() || nowMs - lastUpdateMs < minIntervalMs) return null
+        if (wantsAutoFallback) return null
+        val luma = measuredLuma.coerceAtLeast(1f)
+        val wantedRatio = targetLuma / luma
+        val tooDarkAtMax = iso >= maxIso && wantedRatio > 1.15f
+        val tooBrightAtMin = iso <= minIso && wantedRatio < 0.8f
         if (tooDarkAtMax || tooBrightAtMin) {
             lastUpdateMs = nowMs
-            saturatedFrames++
-            if (saturatedFrames >= 2) wantsAutoFallback = true
+            markSaturated(if (tooDarkAtMax) 1 else -1, nowMs)
             return null
         }
-        saturatedFrames = 0
+        saturatedDirection = 0
+        saturatedSinceMs = Long.MIN_VALUE / 4
+        if (abs(wantedRatio - 1f) <= 0.15f) settled = true
+        // A fresh capture may start from the ISO floor in a dim room; converge
+        // quickly once. After that, bounded steps keep occlusions gradual.
+        val stepHi = if (settled) maxStepRatio else maxWarmupStepRatio
+        val ratio = wantedRatio.coerceIn(1f / stepHi, stepHi)
+        val rawNext = (iso * ratio).roundToInt().coerceIn(minIso, maxIso)
         if (abs(rawNext - iso).toFloat() / max(iso, 1) < 0.04f) return null
         iso = rawNext
         lastUpdateMs = nowMs

@@ -45,6 +45,7 @@ internal class ToneEasing(
 ) {
     private var initialized = false
     private var ref = FrameTone(128f, 128f, 128f)
+    private var lastMeasured = FrameTone(128f, 128f, 128f)
     private var pending = 0
     private var fading = false
     private var fadeStart = FrameTone(128f, 128f, 128f)
@@ -66,43 +67,59 @@ internal class ToneEasing(
         if (!initialized) {
             initialized = true
             ref = measured
+            lastMeasured = measured
             return ToneCorrection.NONE
         }
         val big = isBig(measured, ref)
-        if (!big) {
+        // Once a transition starts, finish it even inside the deadband;
+        // otherwise the remaining correction disappears in a visible jump.
+        if (!big && !fading) {
             pending = 0
             fading = false
             fadeFrame = 0
             // Small shifts are ignored: pass the real frame through.
             ref = measured
+            lastMeasured = measured
             return ToneCorrection.NONE
         }
         if (!fading) {
             pending++
-            if (pending >= confirmFrames) {
-                fading = true
-                pending = 0
-                fadeStart = ref
-                fadeTarget = measured
-                fadeFrame = 0
+            if (pending < confirmFrames) {
+                // Hold the old reference in place while confirming. Moving ref
+                // toward the sample here let one covered frame corrupt the
+                // reference and leave a long false fade after the next normal
+                // frame (a dark flash followed by a slow recovery).
+                lastMeasured = measured
+                return correction(measured, ref)
             }
-        }
-        if (fading) {
-            fadeFrame++
-            // Keep the target following the current true frame while fading.
+            fading = true
+            pending = 0
+            fadeFrame = 0
+            // Begin at the drift-clamped old reference so the first eased
+            // frame matches the hold above instead of jolting.
+            fadeStart = clampNearTrue(ref, measured)
             fadeTarget = measured
-            val t = (fadeFrame.toFloat() / transitionFrames).coerceIn(0f, 1f)
-            val s = t * t * (3f - 2f * t) // smoothstep ease in/out
-            ref = FrameTone(
-                lerp(fadeStart.luma, fadeTarget.luma, s),
-                lerp(fadeStart.u, fadeTarget.u, s),
-                lerp(fadeStart.v, fadeTarget.v, s),
-            )
-            if (fadeFrame >= transitionFrames) {
-                ref = measured
-                fading = false
-                fadeFrame = 0
-            }
+        } else if (changedSuddenly(measured, lastMeasured)) {
+            // A reversal or new abrupt shift mid-fade (e.g. the hand leaves):
+            // re-anchor at the current eased tone and ease from here.
+            fadeStart = clampNearTrue(ref, measured)
+            fadeFrame = 0
+        }
+        lastMeasured = measured
+        fadeFrame++
+        // Keep the target following the current true frame while fading.
+        fadeTarget = measured
+        val t = (fadeFrame.toFloat() / transitionFrames).coerceIn(0f, 1f)
+        val s = t * t * (3f - 2f * t) // smoothstep ease in/out
+        ref = FrameTone(
+            lerp(fadeStart.luma, fadeTarget.luma, s),
+            lerp(fadeStart.u, fadeTarget.u, s),
+            lerp(fadeStart.v, fadeTarget.v, s),
+        )
+        if (fadeFrame >= transitionFrames) {
+            ref = measured
+            fading = false
+            fadeFrame = 0
         }
         ref = clampNearTrue(ref, measured)
         return correction(measured, ref)
@@ -111,6 +128,12 @@ internal class ToneEasing(
     private fun isBig(m: FrameTone, r: FrameTone): Boolean {
         val bigLuma = r.luma > 1f && abs(m.luma - r.luma) / r.luma > lumaDeadband
         return bigLuma || abs(m.u - r.u) > chromaDeadband || abs(m.v - r.v) > chromaDeadband
+    }
+
+    private fun changedSuddenly(m: FrameTone, prev: FrameTone): Boolean {
+        val lumaJump = prev.luma > 1f &&
+            abs(m.luma - prev.luma) / max(prev.luma, 1f) > lumaDeadband * 2f
+        return lumaJump || abs(m.u - prev.u) > chromaDeadband * 2f || abs(m.v - prev.v) > chromaDeadband * 2f
     }
 
     private fun clampNearTrue(r: FrameTone, m: FrameTone): FrameTone {

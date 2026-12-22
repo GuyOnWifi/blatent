@@ -67,6 +67,13 @@ data class SessionRow(
     val draft: Boolean = false,
     /** `post_card.song` as JSON (see [com.blatant.latent.data.Song]); null = no song. */
     val songJson: String? = null,
+    /**
+     * Photos the author added on this phone before posting, as a JSON array of
+     * local image slides (see [com.blatant.latent.data.SessionPhotos]). Kept
+     * separately from the cloud `media` rows so drafts and offline edits survive
+     * restarts until they can be uploaded. Null when none were added.
+     */
+    val photosJson: String? = null,
     /** true while the cloud copy is missing or stale */
     val dirty: Boolean = true,
 )
@@ -152,6 +159,14 @@ interface SessionDao {
 
     @Query("UPDATE sessions SET videoRemoteUrl = :video, thumbnailRemoteUrl = :thumb WHERE id = :id")
     suspend fun setRemoteUrls(id: String, video: String?, thumb: String?)
+
+    /** Existing local-photo JSON, used to preserve it across ordinary row saves. */
+    @Query("SELECT photosJson FROM sessions WHERE id = :id")
+    suspend fun photosJsonFor(id: String): String?
+
+    /** Only the added-photo list changes; other columns and newer edits stay intact. */
+    @Query("UPDATE sessions SET photosJson = :photos WHERE id = :id")
+    suspend fun updatePhotosJson(id: String, photos: String?)
 }
 
 @Entity(tableName = "profiles")
@@ -183,7 +198,7 @@ interface ProfileDao {
 
 @Database(
     entities = [SessionRow::class, ProfileRow::class],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -257,9 +272,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v8 adds [SessionRow.photosJson] for extra photos attached in Save session.
+         * Existing rows have no added photos, so null keeps their carousel unchanged.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN photosJson TEXT")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "latent.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(
+                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
+                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+                )
                 .build()
     }
 }

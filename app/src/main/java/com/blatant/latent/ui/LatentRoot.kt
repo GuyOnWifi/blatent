@@ -338,7 +338,7 @@ private fun LatentRootContent(nav: NavHostController, start: String?, splashUp: 
                 tabPad = tabPad,
                 barInset = barInset,
                 // No swiping off Record mid-session: the pill is hidden then too.
-                swipeEnabled = !(route == Routes.RECORD && activeSession != null),
+                swipeEnabled = tabSwipeEnabled(route, activeSession != null),
             )
             // consumeWindowInsets: the top inset is already applied here, so screens that
             // also call statusBarsPadding() (Home, Messages, Activity...) resolve it to zero
@@ -453,7 +453,9 @@ private fun LatentRootContent(nav: NavHostController, start: String?, splashUp: 
         when {
             // Record can be the root (cold start lands there): goTab rebuilds Home
             // as the root when it isn't on the stack, instead of stacking it on top.
-            route == Routes.RECORD -> goTab(nav, route, Routes.HOME)
+            // While a session is live, back (including the edge-swipe gesture)
+            // stays on Record just like the tab pager does.
+            route == Routes.RECORD -> if (activeSession == null) goTab(nav, route, Routes.HOME)
             backing.value -> (ctx as? android.app.Activity)?.finish()
             else -> {
                 backing.value = true
@@ -466,6 +468,10 @@ private fun LatentRootContent(nav: NavHostController, start: String?, splashUp: 
 }
 
 private val TabOrder = listOf(Routes.HOME, Routes.RECORD, Routes.PROFILE)
+
+/** Record is a one-way tab while a session is active; Home/Profile remain swipeable. */
+internal fun tabSwipeEnabled(route: String?, sessionActive: Boolean): Boolean =
+    !(route == Routes.RECORD && sessionActive)
 
 /** The tab slide, shared by pager taps and the push/pop slides it mirrors. */
 private val TabSlideSpec = tween<IntOffset>(durationMillis = 280, easing = FastOutSlowInEasing)
@@ -722,9 +728,9 @@ private fun LatentBottomBar(nav: NavHostController, hidden: Boolean = false) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!hidden) {
-                TabSlot(NativeIcons.Home, "Home", route == Routes.HOME || route == null) { go(Routes.HOME) }
-                TabSlot(NativeIcons.Camera, "Record", route == Routes.RECORD) { go(Routes.RECORD) }
-                TabSlot(NativeIcons.Person, "Profile", route == Routes.PROFILE) { go(Routes.PROFILE) }
+                TabSlot(NativeIcons.HomeFill, "Home", route == Routes.HOME || route == null) { go(Routes.HOME) }
+                TabSlot(NativeIcons.CameraFill, "Record", route == Routes.RECORD) { go(Routes.RECORD) }
+                TabSlot(NativeIcons.PersonFill, "Profile", route == Routes.PROFILE) { go(Routes.PROFILE) }
             }
         }
     }
@@ -750,7 +756,7 @@ private fun RowScope.TabSlot(
             icon,
             contentDescription = label,
             tint = if (selected) LatentColors.Ink else LatentColors.Text3,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(24.dp),
         )
     }
 }

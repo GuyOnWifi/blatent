@@ -28,16 +28,66 @@ class SongPlaybackTest {
         assertNull((null as Song?).playablePreview())
     }
 
-    @Test fun picksMostVisibleEligibleRowAtLeastHalfViewport() {
+    @Test fun picksMostVisibleEligibleRow() {
         val rows = listOf<Triple<Any, Int, Int>>(
             Triple("header", 0, 300),
             Triple("a", 300, 800),   // 700 of 1000 visible
             Triple("b", 1100, 800),  // off-screen
         )
         assertEquals("a", mostVisibleKey(rows, 0, 1000, setOf("a", "b")))
-        // header isn't eligible even when biggest; "a" alone is under half -> nothing
-        val sliver = listOf<Triple<Any, Int, Int>>(Triple("header", 0, 700), Triple("a", 700, 800))
-        assertNull(mostVisibleKey(sliver, 0, 1000, setOf("a")))
+        // header isn't eligible even when biggest.
         assertNull(mostVisibleKey(rows, 0, 1000, emptySet()))
+    }
+
+    @Test fun tenPercentOrSmallCapPeeksAreEligible() {
+        // 800px card: 10% is 80px, so the 64px cap is the smaller threshold.
+        val justBelowCap = listOf<Triple<Any, Int, Int>>(Triple("a", 1000 - 63, 800))
+        assertNull(mostVisibleKey(justBelowCap, 0, 1000, setOf("a"), minVisiblePx = 64))
+        val peekCap = listOf<Triple<Any, Int, Int>>(Triple("a", 1000 - 64, 800))
+        assertEquals("a", mostVisibleKey(peekCap, 0, 1000, setOf("a"), minVisiblePx = 64))
+
+        // 300px card: 10% is 30px, smaller than the 64px cap.
+        val justBelowTen = listOf<Triple<Any, Int, Int>>(Triple("s", 1000 - 29, 300))
+        assertNull(mostVisibleKey(justBelowTen, 0, 1000, setOf("s"), minVisiblePx = 64))
+        val peekTen = listOf<Triple<Any, Int, Int>>(Triple("s", 1000 - 30, 300))
+        assertEquals("s", mostVisibleKey(peekTen, 0, 1000, setOf("s"), minVisiblePx = 64))
+    }
+
+    @Test fun keepsCurrentOverMarginallyMoreVisibleChallenger() {
+        val rows = listOf<Triple<Any, Int, Int>>(
+            Triple("a", -120, 600), // 480 visible
+            Triple("b", 480, 600),  // 520 visible, only 1.08x
+        )
+        assertEquals("a", mostVisibleKey(rows, 0, 1000, setOf("a", "b"), currentKey = "a"))
+        // Without a current pick, the row with more pixels wins.
+        assertEquals("b", mostVisibleKey(rows, 0, 1000, setOf("a", "b")))
+    }
+
+    @Test fun switchesWhenChallengerShowsAtLeastQuarterMore() {
+        val exact = listOf<Triple<Any, Int, Int>>(
+            Triple("a", -200, 600), // 400 visible
+            Triple("b", 400, 500),  // 500 visible = 1.25x
+        )
+        assertEquals("b", mostVisibleKey(exact, 0, 1000, setOf("a", "b"), currentKey = "a"))
+
+        val clear = listOf<Triple<Any, Int, Int>>(
+            Triple("a", -200, 600), // 400 visible
+            Triple("b", 400, 600),  // 600 visible = 1.5x
+        )
+        assertEquals("b", mostVisibleKey(clear, 0, 1000, setOf("a", "b"), currentKey = "a"))
+    }
+
+    @Test fun dropsCurrentWhenBelowThresholdOrNoLongerEligible() {
+        val mostlyGone = listOf<Triple<Any, Int, Int>>(
+            Triple("a", -770, 800), // 30px visible, below the 64px cap
+            Triple("b", 30, 800),   // 800 visible
+        )
+        assertEquals("b", mostVisibleKey(mostlyGone, 0, 1000, setOf("a", "b"), currentKey = "a"))
+
+        val moved = listOf<Triple<Any, Int, Int>>(
+            Triple("a", 0, 200),
+            Triple("b", 200, 800),
+        )
+        assertEquals("b", mostVisibleKey(moved, 0, 1000, setOf("b"), currentKey = "a"))
     }
 }

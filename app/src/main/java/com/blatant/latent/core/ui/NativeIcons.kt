@@ -1,6 +1,7 @@
 package com.blatant.latent.core.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -67,6 +68,16 @@ object NativeIcons {
                     "A1.8 1.8 0 0 0 14.2 19.3L19.3 14.2A1.8 1.8 0 0 0 19.3 11.6L12.9 5.2C12.4 4.7 11.8 4.5 11.2 4.5Z"
             )
             stroke(circle(8.6f, 8.6f, 1.4f))
+        }
+    }
+
+    /** Beamed pair of notes (song row). */
+    val MusicNote by lazy {
+        lineIcon("MusicNote") {
+            stroke("M9.5 17.25V6.5L18.5 4.75V15.5")
+            stroke("M9.5 10L18.5 8.25")
+            stroke(circle(6.75f, 17.25f, 2.75f))
+            stroke(circle(15.75f, 15.5f, 2.75f))
         }
     }
 
@@ -189,6 +200,38 @@ object NativeIcons {
         }
     }
 
+    /** Filled house with a door cutout (selected Home tab). */
+    val HomeFill by lazy {
+        lineIcon("HomeFill") {
+            fill("M12 3.1L20.75 10.7V20.65H14.33V14.8H9.67V20.65H3.25V10.7Z")
+        }
+    }
+
+    /** Filled camera with a lens hole (Record tab). */
+    val CameraFill by lazy {
+        lineIcon("CameraFill") {
+            fillEvenOdd(
+                "M5.9 6.4H7.8C8.55 6.4 8.8 6.05 9.05 5.5C9.3 4.95 9.65 4.6 10.25 4.6H13.75" +
+                    "C14.35 4.6 14.7 4.95 14.95 5.5C15.2 6.05 15.45 6.4 16.2 6.4H18.1" +
+                    "C19.4 6.4 20.5 7.5 20.5 8.8V17.3C20.5 18.6 19.4 19.7 18.1 19.7H5.9" +
+                    "C4.6 19.7 3.5 18.6 3.5 17.3V8.8C3.5 7.5 4.6 6.4 5.9 6.4Z" +
+                    " " + circle(12f, 12.9f, 3.15f)
+            )
+        }
+    }
+
+    /** Filled head-and-shoulders silhouette (Profile tab). */
+    val PersonFill by lazy {
+        lineIcon("PersonFill") {
+            fill(circle(12f, 9.5f, 5.6f))
+            fill(
+                "M8.2 14.6H15.8C16.15 14.6 16.45 14.8 16.65 15.1L20.25 19.05" +
+                    "C20.55 19.4 20.3 19.95 19.85 19.95H4.15C3.7 19.95 3.45 19.4 3.75 19.05" +
+                    "L7.35 15.1C7.55 14.8 7.85 14.6 8.2 14.6Z"
+            )
+        }
+    }
+
     val Group by lazy {
         lineIcon("Group") {
             stroke(circle(9f, 8.5f, 3.25f))
@@ -204,12 +247,13 @@ object NativeIcons {
     val Check by lazy { lineIcon("Check") { stroke("M5 12.5L10 17.5L19 7") } }
     val Plus by lazy { lineIcon("Plus") { stroke("M12 5V19 M5 12H19") } }
 
-    /** Rounded speech bubble with a small tail at lower left. */
+    /** Round speech bubble with a small pointed tail at lower left. */
     val ChatBubble by lazy {
         lineIcon("ChatBubble") {
             stroke(
-                "M12 4C16.7 4 20.5 7.2 20.5 11.2S16.7 18.4 12 18.4C11 18.4 10 18.3 9.1 18L4.8 19.9L6 16.3" +
-                    "C4.4 15 3.5 13.2 3.5 11.2C3.5 7.2 7.3 4 12 4Z"
+                "M12 3.4C16.42 3.4 20 7 20 11.4C20 15.8 16.42 19.4 12 19.4" +
+                    "C10.9 19.4 9.8 19.2 8.8 18.8L5.3 20.4C4.75 20.65 4.15 20.25 4.25 19.65" +
+                    "L4.65 17.1C4.22 15.4 4 13.5 4 11.4C4 7 7.58 3.4 12 3.4Z"
             )
         }
     }
@@ -240,16 +284,24 @@ object NativeIcons {
 
     val Bell by lazy {
         lineIcon("Bell") {
-            stroke("M6 16.5V11A6 6 0 0 1 18 11V16.5L19.5 18H4.5Z")
-            stroke("M10 20.75H14")
+            stroke(
+                "M12 3.3C8 3.3 5 6.2 5 10V13C5 14.5 4.4 15.6 4 16.5" +
+                    "C3.7 17.3 4.2 18 5.2 18H18.8C19.8 18 20.3 17.3 20 16.5" +
+                    "C19.6 15.6 19 14.5 19 13V10C19 6.2 16 3.3 12 3.3Z"
+            )
+            stroke("M9.5 20.8H14.5")
         }
     }
 
     /** Solid bell, for the "on" state of a per-friend notification toggle. */
     val BellSolid by lazy {
         lineIcon("BellSolid") {
-            fillStroke("M6 16.5V11A6 6 0 0 1 18 11V16.5L19.5 18H4.5Z")
-            stroke("M10 20.75H14")
+            fillStroke(
+                "M12 3.3C8 3.3 5 6.2 5 10V13C5 14.5 4.4 15.6 4 16.5" +
+                    "C3.7 17.3 4.2 18 5.2 18H18.8C19.8 18 20.3 17.3 20 16.5" +
+                    "C19.6 15.6 19 14.5 19 13V10C19 6.2 16 3.3 12 3.3Z"
+            )
+            stroke("M9.5 20.8H14.5")
         }
     }
 
@@ -279,7 +331,22 @@ object NativeIcons {
 
     val Heart by lazy {
         lineIcon("Heart") {
-            stroke("M12 19.5S4.5 15.1 4.5 9.6A4 4 0 0 1 12 7.6A4 4 0 0 1 19.5 9.6C19.5 15.1 12 19.5 12 19.5Z")
+            stroke(
+                "M12 20.4C11.2 19.8 3 15 3 9.4C3 6.4 5.35 4.3 8.3 4.3" +
+                    "C9.95 4.3 11.3 5.1 12 6.45C12.7 5.1 14.05 4.3 15.7 4.3" +
+                    "C18.65 4.3 21 6.4 21 9.4C21 15 12.8 19.8 12 20.4Z"
+            )
+        }
+    }
+
+    /** Solid heart, for the "given kudos" state. */
+    val HeartFill by lazy {
+        lineIcon("HeartFill") {
+            fill(
+                "M12 20.4C11.2 19.8 3 15 3 9.4C3 6.4 5.35 4.3 8.3 4.3" +
+                    "C9.95 4.3 11.3 5.1 12 6.45C12.7 5.1 14.05 4.3 15.7 4.3" +
+                    "C18.65 4.3 21 6.4 21 9.4C21 15 12.8 19.8 12 20.4Z"
+            )
         }
     }
 
@@ -311,9 +378,41 @@ object NativeIcons {
         }
     }
 
-    /** Paper plane (send). */
+    /** Thin outline paper plane tilted up-right (share / send). */
     val Send by lazy {
-        lineIcon("Send") { stroke("M20.5 3.5L10.5 13.5 M20.5 3.5L14.5 20.5L10.5 13.5L3.5 9.5Z") }
+        lineIcon("Send") {
+            stroke("M20.2 3.8L4.1 10.4Q10.2 15.7 13 20Z")
+        }
+    }
+
+    /** Solid paper plane tilted up-right with a thin fold slit (header compose). */
+    val SendFill by lazy {
+        lineIcon("SendFill") {
+            fillEvenOdd(
+                "M20.3 3.7L3.2 9.2L11.5 13.4L15.8 20.9Z" +
+                    " M10.84 12.45L15.44 7.75L16.36 8.65L11.76 13.35Z"
+            )
+        }
+    }
+
+    /** Filled speaker with a diagonal slash and separation gap (muted). */
+    val VolumeOff by lazy {
+        lineIcon("VolumeOff") {
+            fillEvenOdd(
+                SpeakerFill +
+                    " M2.87 5.13L5.13 2.87L21.33 19.07L19.07 21.33Z"
+            )
+            stroke("M4 4L20.2 20.2")
+        }
+    }
+
+    /** Filled speaker with two thin sound waves (unmuted). */
+    val VolumeUp by lazy {
+        lineIcon("VolumeUp") {
+            fill(SpeakerFill)
+            stroke("M16.5 9C18.3 10 18.3 14 16.5 15")
+            stroke("M18.6 6.4C21.5 8.2 21.5 15.8 18.6 17.6")
+        }
     }
 
     /** Four-point sparkle. */
@@ -441,6 +540,15 @@ object NativeIcons {
             b.addPath(pathData = addPathNodes(d), fill = SolidColor(Color.Black))
         }
 
+        /** Fill with even-odd winding so a second subpath punches a hole. */
+        fun fillEvenOdd(d: String) {
+            b.addPath(
+                pathData = addPathNodes(d),
+                pathFillType = PathFillType.EvenOdd,
+                fill = SolidColor(Color.Black),
+            )
+        }
+
         /** Solid shape with a rounded stroke outline, for softly-cornered fills. */
         fun fillStroke(d: String) {
             b.addPath(
@@ -465,6 +573,11 @@ object NativeIcons {
         Scope(b).block()
         return b.build()
     }
+
+    private const val SpeakerFill =
+        "M4.2 9.5H6.9C7.4 9.5 7.8 9.25 8.15 8.9L11.6 5.05C12.4 4.2 13.8 4.75 13.8 5.9V17.6" +
+            "C13.8 18.75 12.4 19.3 11.6 18.45L8.15 14.6C7.8 14.25 7.4 14 6.9 14H4.2" +
+            "C3.5 14 2.95 13.45 2.95 12.75V10.75C2.95 10.05 3.5 9.5 4.2 9.5Z"
 
     private fun circle(cx: Float, cy: Float, r: Float): String =
         "M${cx - r} ${cy}A$r $r 0 1 0 ${cx + r} ${cy}A$r $r 0 1 0 ${cx - r} ${cy}Z"

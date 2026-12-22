@@ -6,6 +6,10 @@ import com.blatant.latent.record.POMODORO_FOCUS_SEC
 import com.blatant.latent.record.PauseReason
 import com.blatant.latent.record.PomodoroPhase
 import com.blatant.latent.record.SessionMode
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -204,6 +208,86 @@ class RecordScreenLogicTest {
         assertNull(dimBacklight(0.8f, 0.1f, 0f))
         assertEquals(0.1f, dimBacklight(0.8f, 0.1f, 1f)!!, 1e-6f)
         assertEquals(0.45f, dimBacklight(0.8f, 0.1f, 0.5f)!!, 1e-6f)
+    }
+
+    // ---- resume countdown ----
+
+    @Test
+    fun resumeCountdownRunsThreeTwoOneThenFinishes() = runBlocking {
+        val sleeps = mutableListOf<Long>()
+        val states = mutableListOf<Int?>()
+        var finished = false
+        var stateAtFinish: Int? = 1
+        val completed = runRecordCountdown(
+            sleep = { sleeps += it },
+            onCountdown = { states += it },
+            onFinished = {
+                finished = true
+                stateAtFinish = states.last()
+            },
+        )
+        assertTrue(completed)
+        assertTrue(finished)
+        assertNull(stateAtFinish)
+        assertEquals(listOf(3, 2, 1, null), states)
+        assertEquals(listOf(1_000L, 1_000L, 1_000L), sleeps)
+    }
+
+    @Test
+    fun cancellingResumeCountdownNeverFinishes() = runBlocking {
+        val states = mutableListOf<Int?>()
+        var finished = false
+        val secondTick = CompletableDeferred<Unit>()
+        var sleeps = 0
+        val job = launch {
+            runRecordCountdown(
+                sleep = {
+                    sleeps++
+                    if (sleeps == 2) {
+                        secondTick.complete(Unit)
+                        awaitCancellation()
+                    }
+                },
+                onCountdown = { states += it },
+                onFinished = { finished = true },
+            )
+        }
+        secondTick.await()
+        job.cancelAndJoin()
+        assertFalse(finished)
+        assertEquals(listOf(3, 2, null), states)
+    }
+
+    @Test
+    fun resumeConfirmsOnlyTheSameOpenPausedSession() {
+        fun can(
+            sessionId: String? = "s",
+            windowActive: Boolean = true,
+            windowSessionId: String? = "s",
+            sessionRunning: Boolean = false,
+            sessionDone: Boolean = false,
+            saving: Boolean = false,
+            remainingMs: Long = 60_000L,
+        ) = canConfirmResume(
+            sessionId = sessionId,
+            windowActive = windowActive,
+            windowSessionId = windowSessionId,
+            sessionRunning = sessionRunning,
+            sessionDone = sessionDone,
+            saving = saving,
+            remainingMs = remainingMs,
+        )
+
+        assertTrue(can())
+        assertFalse(can(sessionId = null))
+        assertFalse(can(windowActive = false))
+        assertFalse(can(windowSessionId = null))
+        assertFalse(can(windowSessionId = "other"))
+        assertFalse(can(sessionRunning = true))
+        assertFalse(can(sessionDone = true))
+        assertFalse(can(saving = true))
+        assertFalse(can(remainingMs = 0L))
+        assertFalse(can(remainingMs = -1L))
     }
 
     // ---- clock ----

@@ -32,6 +32,7 @@ object LatentColors {
     val Text2 = Color(0xFFB5B0A7)        // secondary copy
     val Text3 = Color(0xFF6E6A64)        // labels, mono captions
     val Accent = Color(0xFFE8C95F)       // butter — record, action, emphasis
+    val Butter = Accent                  // alias for the same butter accent, used for @mentions
     val OnAccent = Color(0xFF1A1508)     // text on butter
     val Recording = Color(0xFFF2555A)    // the red dot, live timers
 }

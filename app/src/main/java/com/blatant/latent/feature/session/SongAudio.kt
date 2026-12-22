@@ -6,6 +6,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -18,6 +19,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.blatant.latent.data.Song
+import kotlinx.coroutines.delay
 
 /**
  * The one speaker switch for post songs, shared by every feed card and the session
@@ -63,6 +65,8 @@ fun SongAudio(
     active: Boolean = true,
     key: Any? = null,
     volume: Float = 0.4f,
+    /** Optional playback position/duration poll (ms), used by full-screen song progress. */
+    onProgress: ((positionMs: Long, durationMs: Long) -> Unit)? = null,
 ) {
     val url = song.playablePreview() ?: return
     if (!active) return
@@ -114,6 +118,16 @@ fun SongAudio(
             p.setAudioAttributes(SongAttributes, !muted)
             // Unmuting after another app took focus permanently: ask again.
             if (!muted && !p.playWhenReady) p.play()
+        }
+    }
+    val progressCallback = rememberUpdatedState(onProgress)
+    LaunchedEffect(player) {
+        val p = player ?: return@LaunchedEffect
+        while (true) {
+            val position = runCatching { p.currentPosition }.getOrDefault(0L)
+            val duration = runCatching { p.duration }.getOrDefault(0L)
+            progressCallback.value?.invoke(position, duration)
+            delay(50)
         }
     }
     DisposableEffect(player) { onDispose { runCatching { player?.release() } } }

@@ -1,6 +1,8 @@
 package com.blatant.latent.feature.home
 
+import com.blatant.latent.core.ui.DoubleTapLikeOverlay
 import com.blatant.latent.core.ui.lerpColor
+import com.blatant.latent.core.ui.MentionText
 import android.content.Context
 import android.content.Intent
 import android.text.format.DateUtils
@@ -45,8 +47,8 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -62,11 +64,11 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -81,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.exoplayer.ExoPlayer
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -98,6 +101,7 @@ import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.SocialRepository
 import com.blatant.latent.data.local.AppDatabase
 import com.blatant.latent.feature.session.InThisPostSheet
+import com.blatant.latent.feature.session.KudosSheet
 import com.blatant.latent.feature.session.rememberLocalVideoFrame
 import com.blatant.latent.ui.Copy
 import kotlinx.coroutines.delay
@@ -556,6 +560,8 @@ fun SessionCard(
     onToggleMute: (() -> Unit)? = null,
     /** Feed autoplay: draw the clip on the card itself, with no player chrome. */
     autoPlay: Boolean = false,
+    /** Feed pool: prepared active/neighbour players shared by the home feed. */
+    feedPool: FeedVideoPool? = null,
     /** Overlay overflow menu (feed cards); hidden on detail where the header owns one. */
     showMenu: Boolean = true,
 ) {
@@ -588,7 +594,16 @@ fun SessionCard(
         cardSlides(s, localThumb)
     }
     val firstVideo = remember(slides) { slides.indexOfFirst { it.video != null } }
+    val isPhotoPost = isPhotoPostSlides(slides)
+    val track = item.song ?: s.song
+    val feedPlayer = feedPool?.players?.get(s.id)
     val pager = rememberPagerState(pageCount = { slides.size.coerceAtLeast(1) })
+    // The player reports the true displayed frame size (including rotation) once
+    // known. Before playback, the loaded poster/frame's aspect is the best truth
+    // (a sideways clip's stored width/height can describe the raw coded frame);
+    // the stored media-row size is only the last fallback.
+    var liveVideoAspects by remember(s.id) { mutableStateOf<Map<String, Float>>(emptyMap()) }
+    var posterAspects by remember(s.id) { mutableStateOf<Map<String, Float>>(emptyMap()) }
     val range = remember(s.startedAtSec, s.durationSec, s.endedAtSec) {
         timeRange(s.startedAtSec, s.endedAtOrFallbackSec)
     }
@@ -597,6 +612,7 @@ fun SessionCard(
     }
     val sharedLabel = remember(sharedAt) { relativeTime(sharedAt) }
     var showPeople by remember(s.id) { mutableStateOf(false) }
+    var showKudos by remember(s.id) { mutableStateOf(false) }
 
     // Remember what the server said when this card's numbers arrived, so a local
     // toggle moves the count from that base instead of double counting. Keyed on the
@@ -607,261 +623,199 @@ fun SessionCard(
     val count = (s.kudosCount + (if (given) 1 else 0) - (if (serverGiven) 1 else 0)).coerceAtLeast(0)
 
     Column(modifier.fillMaxWidth()) {
+        // Photo posts put the author above the picture on the ink background;
+        // video posts keep the author overlaid on the footage.
+        if (isPhotoPost) {
+            AuthorHeader(
+                item = item,
+                s = s,
+                onProfile = onProfile,
+                showMenu = showMenu,
+                modifier = Modifier
+                    .background(LatentColors.Ink)
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            )
+        }
         // poster
-        // Full-bleed and square-cornered, edge to edge like the iPhone feed and History.
+        // Poster card: 4:5 (height = 1.25 x width), matching the native feed.
+        // Portrait media fills it centre-cropped. A landscape slide is fitted whole
+        // at full card width on a black card, centred vertically with black space
+        // above and below it for the author row and the stamp. Each carousel page
+        // owns its own stage inside this fixed card, so mixed portrait/landscape
+        // slides never resize the pager mid-swipe.
         Box(
             Modifier
                 .fillMaxWidth()
-                .aspectRatio(4f / 5f)
-                .background(posterBrush)
-                .clipToBounds()
-                .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
+                .aspectRatio(FEED_CARD_ASPECT)
+                .clip(RoundedCornerShape(16.dp))
+                .background(posterBrush),
         ) {
-            // Every slide of the post (timelapse, then added photos), swiped
-            // sideways. A single-slide post draws the same way with no pager chrome.
-            // Feed autoplay plays the first clip only while its slide is showing;
-            // the layout never changes between the still and the moving picture.
-            if (slides.size > 1) {
-                HorizontalPager(
-                    state = pager,
-                    modifier = Modifier.fillMaxSize(),
-                    key = { slides[it].key },
-                ) { page ->
-                    SlideMedia(
-                        slide = slides[page],
-                        play = autoPlay && page == firstVideo && pager.currentPage == page,
-                        muted = muted,
-                        placeholder = posterBrush,
-                    )
-                }
-            } else if (slides.isNotEmpty()) {
-                SlideMedia(slides[0], play = autoPlay && firstVideo == 0, muted = muted, placeholder = posterBrush)
-            }
-            // a soft floor so the serif duration always reads
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(PosterScrim)
-            )
-            // Mild vignette over the footage, still or moving: the edges fall away
-            // while the middle stays clear, so the author row and the stamp keep
-            // their contrast without a second dark band across the picture. Drawn
-            // after the player and before posterOverlay, so it also sits under the
-            // comment bubbles in session detail.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(PosterVignette)
-            )
-            if (posterOverlay != null) {
-                posterOverlay()
-            }
-            if (slides.size > 1) {
-                if (pager.currentPage > 0) {
-                    CarouselArrow(
-                        forward = false,
-                        modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp),
-                    ) { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } }
-                }
-                if (pager.currentPage < slides.lastIndex) {
-                    CarouselArrow(
-                        forward = true,
-                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp),
-                    ) { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } }
-                }
-            }
-            // The author rides on the footage itself, over a soft top scrim: face,
-            // name, the attached song, audience and the overflow menu. The same
-            // overlay sits on the poster and over playback, so nothing jumps when
-            // the clip starts.
-            Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(124.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
-                        )
-                    ),
-            )
-            Row(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            DoubleTapLikeOverlay(
+                liked = given,
+                onLike = {
+                    if (!repo.myKudos.value.contains(s.id)) {
+                        scope.launch { repo.toggleKudos(s.id) }
+                    }
+                },
+                onTap = onOpen,
             ) {
-                val openProfile = onProfile?.takeIf { item.author.handle.isNotBlank() }
-                    ?.let { f -> { f(item.author.handle) } }
-                Row(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .then(if (openProfile != null) Modifier.clickable(onClick = openProfile) else Modifier),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Avatar(item.author.avatarUrl, item.author.displayName.ifBlank { item.author.handle }, 32.dp)
-                    Spacer(Modifier.width(9.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            item.author.displayName.ifBlank { "@${item.author.handle}" },
-                            style = LatentTypography.sansSemibold.copy(shadow = PosterTextShadow),
-                            color = LatentColors.Paper,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        // The track attached to this post, only when the author picked one.
-                        val track = item.song ?: s.song
-                        val song = listOfNotNull(
-                            track?.artist?.takeIf(String::isNotBlank),
-                            track?.title?.takeIf(String::isNotBlank),
-                        ).joinToString(" · ")
-                        if (song.isNotBlank()) {
-                            Text(
-                                "♪ $song",
-                                style = LatentTypography.sans.copy(fontSize = 13.sp, shadow = PosterTextShadow),
-                                color = LatentColors.Paper.copy(alpha = 0.9f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-                if (s.taggedPeople.isNotEmpty()) {
-                    Box(
-                        Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClickLabel = "In this post") { showPeople = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Person, "In this post", Modifier.size(18.dp), tint = LatentColors.Paper)
-                    }
-                }
-                if (showMenu) {
-                // Own posts delete; friends' posts share or open the profile. We have no
-                // report/block endpoint, so those rows stay absent rather than dead.
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    Box(
-                        Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { menu = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Rounded.MoreHoriz,
-                            contentDescription = "More",
-                            tint = LatentColors.Text2,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menu,
-                        onDismissRequest = { menu = false },
-                        containerColor = LatentColors.Control,
-                    ) {
-                        if (repo.isMine(item)) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "Delete post",
-                                        style = LatentTypography.sans,
-                                        color = LatentColors.Recording,
-                                    )
-                                },
-                                onClick = {
-                                    menu = false
-                                    scope.launch {
-                                        SessionRepository(AppDatabase.instance)
-                                            .moveToRecentlyDeleted(listOf(s.id))
-                                        SocialRepository.shared.hideRemote(s.id)
-                                        // The feed reads its own rows, so poke it after the write.
-                                        SocialRepository.shared.poke()
+                Box(Modifier.fillMaxSize()) {
+                    // Every slide of the post (timelapse, then added photos), swiped
+                    // sideways. A single-slide post draws the same way with no pager chrome.
+                    // Feed autoplay plays the first clip only while its slide is showing;
+                    // the layout never changes between the still and the moving picture.
+                    if (slides.size > 1) {
+                        HorizontalPager(
+                            state = pager,
+                            modifier = Modifier.fillMaxSize(),
+                            key = { slides[it].key },
+                        ) { page ->
+                            val slide = slides[page]
+                            FeedSlideStage(
+                                slide = slide,
+                                play = autoPlay && page == firstVideo && pager.currentPage == page,
+                                muted = muted,
+                                placeholder = posterBrush,
+                                liveVideoAspect = liveVideoAspects[slide.key],
+                                posterAspect = posterAspects[slide.key],
+                                onVideoAspect = { aspect ->
+                                    if (liveVideoAspects[slide.key] != aspect) {
+                                        liveVideoAspects = liveVideoAspects + (slide.key to aspect)
                                     }
                                 },
-                            )
-                        } else {
-                            if (openProfile != null) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text("View profile", style = LatentTypography.sans, color = LatentColors.Paper)
-                                    },
-                                    onClick = {
-                                        menu = false
-                                        openProfile()
-                                    },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    Text("Share post", style = LatentTypography.sans, color = LatentColors.Paper)
+                                onPosterAspect = { aspect ->
+                                    if (posterAspects[slide.key] != aspect) {
+                                        posterAspects = posterAspects + (slide.key to aspect)
+                                    }
                                 },
-                                onClick = {
-                                    menu = false
-                                    shareSession(context, item)
-                                },
+                                feedPool = feedPool,
+                                feedPlayer = if (page == firstVideo && pager.currentPage == page) feedPlayer else null,
+                                feedId = s.id,
+                                posterOverlay = posterOverlay,
                             )
                         }
+                    } else if (slides.isNotEmpty()) {
+                        val slide = slides[0]
+                        FeedSlideStage(
+                            slide = slide,
+                            play = autoPlay && firstVideo == 0,
+                            muted = muted,
+                            placeholder = posterBrush,
+                            liveVideoAspect = liveVideoAspects[slide.key],
+                            posterAspect = posterAspects[slide.key],
+                            onVideoAspect = { aspect ->
+                                if (liveVideoAspects[slide.key] != aspect) {
+                                    liveVideoAspects = liveVideoAspects + (slide.key to aspect)
+                                }
+                            },
+                            onPosterAspect = { aspect ->
+                                if (posterAspects[slide.key] != aspect) {
+                                    posterAspects = posterAspects + (slide.key to aspect)
+                                }
+                            },
+                            feedPool = feedPool,
+                            feedPlayer = if (firstVideo == 0) feedPlayer else null,
+                            feedId = s.id,
+                            posterOverlay = posterOverlay,
+                        )
                     }
-                }
-                }
-            }
+                    if (slides.size > 1) {
+                        if (pager.currentPage > 0) {
+                            CarouselArrow(
+                                forward = false,
+                                modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp),
+                            ) { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } }
+                        }
+                        if (pager.currentPage < slides.lastIndex) {
+                            CarouselArrow(
+                                forward = true,
+                                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp),
+                            ) { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } }
+                        }
+                    }
+                    // The author rides on the footage itself for video posts (and carousels):
+                    // face, name, song and overflow menu over a soft top scrim. Photo posts
+                    // draw the same header above the media instead.
+                    if (!isPhotoPost) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .height(124.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent)
+                                    )
+                                ),
+                        )
+                        AuthorHeader(
+                            item = item,
+                            s = s,
+                            onProfile = onProfile,
+                            showMenu = showMenu,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 12.dp, end = 4.dp, top = 8.dp),
+                        )
+                    }
 
-            // Stamp: the post owns this. A post with layout flags is drawn exactly
-            // as asked (label / duration / time range, a multi-focus card, or
-            // nothing at all when the stamp is hidden or already part of the clip);
-            // an older post with no format data keeps the legacy stamp.
-            // The stamp rides on the first slide and fades away as the pager leaves it.
-            val plan = stampPlan(s)
-            val stampModifier = Modifier
-                .align(Alignment.BottomStart)
-                .graphicsLayer { alpha = slideOneVisibility(pager.currentPage, pager.currentPageOffsetFraction) }
-                .padding(16.dp)
-            when {
-                plan.multiFocus -> FocusStamp(s, authorStyles, stampModifier)
-                !plan.visible -> Unit
-                else -> PostStamp(
-                    tag = s.tag,
-                    tagColor = serverTint?.let(::Color) ?: s.tag?.takeIf(String::isNotBlank)?.let(LatentTagPalette::forTag),
-                    durationSec = s.durationSec,
-                    range = range,
-                    showFocus = plan.showFocus,
-                    showDuration = plan.showDuration,
-                    showTime = plan.showTime,
-                    modifier = stampModifier,
-                )
-            }
-            // Mute toggle bottom-right. In the feed the card owns local state; the
-            // session detail screen wires it to the clip and song players.
-            Box(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) {
-                        if (onToggleMute != null) onToggleMute() else localMuted = !localMuted
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.38f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = if (muted) "Unmute" else "Mute",
-                        tint = LatentColors.Paper,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-            }
+                    // Stamp: the post owns this. A post with layout flags is drawn exactly
+                    // as asked (label / duration / time range, a multi-focus card, or
+                    // nothing at all when the stamp is hidden or already part of the clip);
+                    // an older post with no format data keeps the legacy stamp.
+                    // The stamp rides on the first slide and fades away as the pager leaves it.
+                    val plan = stampPlan(s)
+                    val stampModifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .graphicsLayer { alpha = slideOneVisibility(pager.currentPage, pager.currentPageOffsetFraction) }
+                        .padding(16.dp)
+                    when {
+                        plan.multiFocus -> FocusStamp(s, authorStyles, stampModifier)
+                        !plan.visible -> Unit
+                        else -> PostStamp(
+                            tag = s.tag,
+                            tagColor = serverTint?.let(::Color) ?: s.tag?.takeIf(String::isNotBlank)?.let(LatentTagPalette::forTag),
+                            durationSec = s.durationSec,
+                            range = range,
+                            showFocus = plan.showFocus,
+                            showDuration = plan.showDuration,
+                            showTime = plan.showTime,
+                            modifier = stampModifier,
+                        )
+                    }
+                    // Mute toggle bottom-right (photos only when the post has a song).
+                    // In the feed the card owns local state; the session detail screen
+                    // wires it to the clip and song players.
+                    if (!isPhotoPost || track != null) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp)
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    if (onToggleMute != null) onToggleMute() else localMuted = !localMuted
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.38f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = if (muted) "Unmute" else "Mute",
+                                    tint = LatentColors.Paper,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                    }
+                } // inner media Box
+            } // DoubleTapLikeOverlay
         }
 
         if (slides.size > 1) {
@@ -897,6 +851,24 @@ fun SessionCard(
                 if (s.commentCount > 0) {
                     Text("${s.commentCount}", style = LatentTypography.sans, color = LatentColors.Paper)
                 }
+                if (s.taggedPeople.isNotEmpty()) {
+                    Spacer(Modifier.width(14.dp))
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClickLabel = "In this post") { showPeople = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Person,
+                            contentDescription = "In this post",
+                            tint = LatentColors.Paper,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Text("${s.taggedPeople.size}", style = LatentTypography.sans, color = LatentColors.Paper)
+                }
                 Spacer(Modifier.weight(1f))
                 Box(
                     Modifier
@@ -919,34 +891,38 @@ fun SessionCard(
                     item.kudosUsers,
                     avatars = item.kudosUsers.indices.map { item.kudosers.getOrNull(it)?.avatarUrl },
                     total = maxOf(count, item.kudosUsers.size),
+                    onClick = { showKudos = true },
                 )
             }
             Spacer(Modifier.height(10.dp))
             // One line, the way iOS writes it: first name in semibold then the
             // caption in regular ("RJ  Interview prep"). Falls back to the tag.
+            // The name opens the author's profile and @mentions open theirs.
             val note = s.note?.takeIf(String::isNotBlank)
             val first = item.author.displayName.substringBefore(' ').ifBlank { item.author.handle }
-            Text(
-                if (note != null) {
-                    androidx.compose.ui.text.buildAnnotatedString {
-                        pushStyle(
-                            androidx.compose.ui.text.SpanStyle(
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                            )
-                        )
-                        append(first)
-                        pop()
-                        append("  ")
-                        append(note)
-                    }
-                } else {
-                    androidx.compose.ui.text.AnnotatedString(s.tag?.takeIf(String::isNotBlank) ?: Copy.UNTAGGED)
-                },
-                style = LatentTypography.sans.copy(fontSize = 14.sp),
-                color = LatentColors.Paper,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (note != null) {
+                val openAuthor: (() -> Unit)? = onProfile
+                    ?.takeIf { item.author.handle.isNotBlank() }
+                    ?.let { f -> { f(item.author.handle) } }
+                MentionText(
+                    text = note,
+                    leadingName = first,
+                    onLeadingNameClick = openAuthor,
+                    onProfile = onProfile,
+                    style = LatentTypography.sans.copy(fontSize = 14.sp),
+                    color = LatentColors.Paper,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Text(
+                    s.tag?.takeIf(String::isNotBlank) ?: Copy.UNTAGGED,
+                    style = LatentTypography.sans.copy(fontSize = 14.sp),
+                    color = LatentColors.Paper,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Spacer(Modifier.height(2.dp))
             Text(
                 sharedLabel,
@@ -966,6 +942,144 @@ fun SessionCard(
                 }
             },
         )
+    }
+    if (showKudos) {
+        KudosSheet(
+            sessionId = s.id,
+            onDismiss = { showKudos = false },
+            onProfile = onProfile?.let { f ->
+                { handle: String ->
+                    showKudos = false
+                    f(handle)
+                }
+            },
+        )
+    }
+}
+
+/**
+ * The author row shared by photo posts (above the media on ink) and video posts
+ * (overlaid on the top scrim): avatar, name, attached song and the overflow menu.
+ */
+@Composable
+private fun AuthorHeader(
+    item: FeedItem,
+    s: Session,
+    onProfile: ((String) -> Unit)?,
+    showMenu: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val repo = SocialRepository.shared
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val track = item.song ?: s.song
+    val song = listOfNotNull(
+        track?.artist?.takeIf(String::isNotBlank),
+        track?.title?.takeIf(String::isNotBlank),
+    ).joinToString(" · ")
+    val openProfile = onProfile?.takeIf { item.author.handle.isNotBlank() }
+        ?.let { f -> { f(item.author.handle) } }
+    Row(
+        modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .then(if (openProfile != null) Modifier.clickable(onClick = openProfile) else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Avatar(item.author.avatarUrl, item.author.displayName.ifBlank { item.author.handle }, 32.dp)
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    item.author.displayName.ifBlank { "@${item.author.handle}" },
+                    style = LatentTypography.sansSemibold.copy(shadow = PosterTextShadow),
+                    color = LatentColors.Paper,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (song.isNotBlank()) {
+                    Text(
+                        "♪ $song",
+                        style = LatentTypography.sans.copy(fontSize = 13.sp, shadow = PosterTextShadow),
+                        color = LatentColors.Paper.copy(alpha = 0.9f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (showMenu) {
+            // Own posts delete; friends' posts share or open the profile. We have no
+            // report/block endpoint, so those rows stay absent rather than dead.
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { menu = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.MoreHoriz,
+                        contentDescription = "More",
+                        tint = LatentColors.Text2,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menu,
+                    onDismissRequest = { menu = false },
+                    containerColor = LatentColors.Control,
+                ) {
+                    if (repo.isMine(item)) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Delete post",
+                                    style = LatentTypography.sans,
+                                    color = LatentColors.Recording,
+                                )
+                            },
+                            onClick = {
+                                menu = false
+                                scope.launch {
+                                    SessionRepository(AppDatabase.instance)
+                                        .moveToRecentlyDeleted(listOf(s.id))
+                                    SocialRepository.shared.hideRemote(s.id)
+                                    // The feed reads its own rows, so poke it after the write.
+                                    SocialRepository.shared.poke()
+                                }
+                            },
+                        )
+                    } else {
+                        if (openProfile != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text("View profile", style = LatentTypography.sans, color = LatentColors.Paper)
+                                },
+                                onClick = {
+                                    menu = false
+                                    openProfile()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text("Share post", style = LatentTypography.sans, color = LatentColors.Paper)
+                            },
+                            onClick = {
+                                menu = false
+                                shareSession(context, item)
+                            },
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -995,6 +1109,88 @@ internal fun kudosLine(first: String, total: Int): String {
  */
 internal fun slideOneVisibility(currentPage: Int, offsetFraction: Float): Float =
     (1f - kotlin.math.abs(currentPage + offsetFraction)).coerceIn(0f, 1f)
+
+/**
+ * Width/height of the post card media box: 4:5, i.e. 1.25x as tall as it is
+ * wide, matching the native feed card so the engagement row below stays in view.
+ */
+internal const val FEED_CARD_ASPECT = 4f / 5f
+
+/** Portrait slides fill the 4:5 card and are centre-cropped. */
+internal const val FEED_PORTRAIT_ASPECT = FEED_CARD_ASPECT
+
+/** Until a landscape frame's true aspect is known, assume a 16:9 video. */
+internal const val FEED_LANDSCAPE_FALLBACK_ASPECT = 16f / 9f
+
+/** Edge-fade strength over a portrait slide: enough for text, never a dark band. */
+internal const val FEED_PORTRAIT_VIGNETTE_ALPHA = 0.14f
+
+/** Edge-fade strength over a letterboxed landscape slide: barely there. */
+internal const val FEED_LANDSCAPE_VIGNETTE_ALPHA = 0.08f
+
+/** Which darkening layers sit over a slide in the card. */
+internal data class FeedOverlayPlan(
+    val bottomScrim: Boolean,
+    val vignetteAlpha: Float,
+)
+
+/**
+ * Portrait slides carry the header and stamp over the picture, so they keep the
+ * bottom scrim and a soft vignette. Landscape video is letterboxed on black:
+ * the header and stamp already sit in the black bars, so the picture gets no
+ * bottom band and only the lightest edge fade, as on the native card.
+ */
+internal fun feedOverlayPlan(landscape: Boolean): FeedOverlayPlan =
+    if (landscape) {
+        FeedOverlayPlan(bottomScrim = false, vignetteAlpha = FEED_LANDSCAPE_VIGNETTE_ALPHA)
+    } else {
+        FeedOverlayPlan(bottomScrim = true, vignetteAlpha = FEED_PORTRAIT_VIGNETTE_ALPHA)
+    }
+
+/** Width/height of a media row's stored size, or null when it did not record one. */
+internal fun storedMediaAspect(width: Int?, height: Int?): Float? {
+    val w = width ?: return null
+    val h = height ?: return null
+    if (w <= 0 || h <= 0) return null
+    val aspect = w.toFloat() / h.toFloat()
+    return aspect.takeIf { it.isFinite() && it > 0f }
+}
+
+internal fun feedStoredAspect(slide: CardSlide?): Float? =
+    slide?.let { storedMediaAspect(it.width, it.height) }
+
+/**
+ * Picks the aspect a feed card should use: decoded playback wins, then the
+ * loaded poster/frame (available before playback), then the stored row size.
+ */
+internal fun feedMediaAspect(
+    liveVideoAspect: Float?,
+    posterAspect: Float?,
+    storedAspect: Float?,
+): Float? = listOf(liveVideoAspect, posterAspect, storedAspect).firstOrNull { aspect ->
+    aspect != null && aspect.isFinite() && aspect > 0f
+}
+
+/**
+ * How a feed card draws its current slide. Landscape media fits whole at full
+ * card width at its true aspect (falling back to 16:9 until known), centred in
+ * the 4:5 card; portrait media fills the 4:5 box centre-cropped.
+ */
+internal data class FeedMediaFit(
+    val landscape: Boolean,
+    val aspect: Float,
+)
+
+internal fun feedMediaFit(aspect: Float?, landscapeHint: Boolean = false): FeedMediaFit {
+    val known = aspect?.takeIf { it.isFinite() && it > 0f }
+    val landscape = known?.let { it > 1f } ?: landscapeHint
+    val fitted = when {
+        !landscape -> FEED_PORTRAIT_ASPECT
+        known != null && known > 1f -> known
+        else -> FEED_LANDSCAPE_FALLBACK_ASPECT
+    }
+    return FeedMediaFit(landscape = landscape, aspect = fitted)
+}
 
 /** One page of the card's media: a clip (with its poster) or a photo. */
 internal data class CardSlide(
@@ -1045,19 +1241,124 @@ internal fun cardSlides(s: Session, localThumb: File?): List<CardSlide> {
     )
 }
 
+/** A post is a photo post only when it is a single still slide; carousels page. */
+internal fun isPhotoPostSlides(slides: List<CardSlide>): Boolean =
+    slides.size == 1 && slides[0].kind == PostMedia.Kind.Image
+
 /**
- * A slide's picture. Sideways clips and every photo are letterboxed on black,
- * whole and uncropped, the way native shows them; a portrait clip fills the card.
- * The size comes from the media row, else from the decoded poster, and the player
- * re-checks it from the stream itself.
+ * One slide inside the fixed 4:5 card. Portrait media fills the page and is
+ * centre-cropped; landscape media sits in a centred true-aspect rect at full
+ * card width on black. The rect is computed from the slide's own decoded /
+ * poster / stored aspect, so each carousel page fits independently.
  */
 @Composable
-private fun SlideMedia(slide: CardSlide, play: Boolean, muted: Boolean, placeholder: Brush) {
-    var posterSize by remember(slide.key) { mutableStateOf<Pair<Int, Int>?>(null) }
+private fun FeedSlideStage(
+    slide: CardSlide,
+    play: Boolean,
+    muted: Boolean,
+    placeholder: Brush,
+    liveVideoAspect: Float?,
+    posterAspect: Float?,
+    onVideoAspect: (Float) -> Unit,
+    onPosterAspect: (Float) -> Unit,
+    feedPool: FeedVideoPool?,
+    feedPlayer: ExoPlayer?,
+    feedId: String?,
+    posterOverlay: (@Composable BoxScope.() -> Unit)? = null,
+) {
+    val fit = feedMediaFit(
+        feedMediaAspect(
+            liveVideoAspect = liveVideoAspect,
+            posterAspect = posterAspect,
+            storedAspect = feedStoredAspect(slide),
+        )
+    )
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(if (fit.landscape) Color.Black else Color.Transparent),
+    ) {
+        Box(
+            Modifier
+                .then(
+                    if (fit.landscape) {
+                        Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth()
+                            .aspectRatio(fit.aspect)
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+                )
+                .background(if (fit.landscape) Color.Black else Color.Transparent),
+        ) {
+            SlideMedia(
+                slide = slide,
+                play = play,
+                muted = muted,
+                placeholder = placeholder,
+                fit = fit.landscape,
+                onVideoAspect = onVideoAspect,
+                onPosterAspect = onPosterAspect,
+                feedPool = feedPool,
+                feedPlayer = feedPlayer,
+                feedId = feedId,
+            )
+            // Portrait media sits under the header and stamp, so a soft floor
+            // keeps the serif duration legible. Landscape media is letterboxed:
+            // those overlays live in the black bars, so the picture stays clean.
+            val overlay = feedOverlayPlan(fit.landscape)
+            if (overlay.bottomScrim) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(PosterScrim)
+                )
+            }
+            // Subtle vignette over the footage, still or moving: the edges fall
+            // away while the middle stays clear. Lighter on landscape so the clip
+            // is not dimmed like the old heavy vignette. Drawn after the player
+            // and before posterOverlay, so it also sits under the comment bubbles
+            // in session detail.
+            if (overlay.vignetteAlpha > 0f) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (fit.landscape) PosterVignetteLandscape else PosterVignette
+                        )
+                )
+            }
+            if (posterOverlay != null) {
+                posterOverlay()
+            }
+        }
+    }
+}
+
+/**
+ * A slide's picture. Portrait media fills the 4:5 card with a centre crop;
+ * landscape media is contained in its true-aspect rect (the poster and the
+ * player alike use fit, never crop) while the card keeps a black backdrop.
+ */
+@Composable
+private fun SlideMedia(
+    slide: CardSlide,
+    play: Boolean,
+    muted: Boolean,
+    placeholder: Brush,
+    fit: Boolean = false,
+    onVideoAspect: ((Float) -> Unit)? = null,
+    onPosterAspect: ((Float) -> Unit)? = null,
+    feedPool: FeedVideoPool? = null,
+    feedPlayer: ExoPlayer? = null,
+    feedId: String? = null,
+) {
     // Stable cache key: the signed URL's query changes every 10 minutes, so
     // keying on the URL made Coil re-download every poster on every refresh.
     // Same slide → same key → disk cache hit, instant poster.
     val ctx = coil3.compose.LocalPlatformContext.current
+    val latestOnPosterAspect = rememberUpdatedState(onPosterAspect)
     val posterReq = slide.poster?.let { poster ->
         remember(poster, slide.key) {
             ImageRequest.Builder(ctx)
@@ -1072,51 +1373,74 @@ private fun SlideMedia(slide: CardSlide, play: Boolean, muted: Boolean, placehol
         source = if (slide.poster == null) slide.video else null,
         cacheKey = "slide-cover-" + slide.key,
     )
-    val fit = PostMedia.fits(
-        slide.kind,
-        slide.width ?: posterSize?.first,
-        slide.height ?: posterSize?.second,
-    )
     LaunchedEffect(fallbackFrame) {
-        val f = fallbackFrame ?: return@LaunchedEffect
-        if (posterSize == null) posterSize = f.width to f.height
-    }
-    Box(Modifier.fillMaxSize().then(if (fit) Modifier.background(Color.Black) else Modifier)) {
-        val cover: @Composable (Boolean) -> Unit = { isFit ->
-            when {
-                posterReq != null -> AsyncImage(
-                    model = posterReq,
-                    contentDescription = null,
-                    contentScale = if (isFit) ContentScale.Fit else ContentScale.Crop,
-                    onSuccess = { st ->
-                        val size = st.painter.intrinsicSize
-                        if (size.width > 0f && size.height > 0f) {
-                            posterSize = size.width.toInt() to size.height.toInt()
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-                fallbackFrame != null -> Image(
-                    bitmap = fallbackFrame,
-                    contentDescription = null,
-                    contentScale = if (isFit) ContentScale.Fit else ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                // Keep the card's own wash above the player while a local frame decodes.
-                else -> Box(Modifier.fillMaxSize().background(placeholder))
+        val frame = fallbackFrame ?: return@LaunchedEffect
+        if (frame.width > 0 && frame.height > 0) {
+            val aspect = frame.width.toFloat() / frame.height.toFloat()
+            if (aspect.isFinite() && aspect > 0f) {
+                latestOnPosterAspect.value?.invoke(aspect)
             }
         }
-        if (play && slide.video != null) {
-            com.blatant.latent.feature.session.VideoSurface(
-                uri = android.net.Uri.parse(slide.video),
+    }
+    val cover: @Composable (Boolean) -> Unit = { fitted ->
+        val scale = if (fitted) ContentScale.Fit else ContentScale.Crop
+        when {
+            posterReq != null -> AsyncImage(
+                model = posterReq,
+                contentDescription = null,
+                contentScale = scale,
+                modifier = Modifier.fillMaxSize(),
+                onSuccess = { state ->
+                    val image = state.result.image
+                    if (image.width > 0 && image.height > 0) {
+                        val aspect = image.width.toFloat() / image.height.toFloat()
+                        if (aspect.isFinite() && aspect > 0f) {
+                            latestOnPosterAspect.value?.invoke(aspect)
+                        }
+                    }
+                },
+            )
+            fallbackFrame != null -> Image(
+                bitmap = fallbackFrame,
+                contentDescription = null,
+                contentScale = scale,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // Keep the card's own wash above the player while a local frame decodes.
+            else -> Box(Modifier.fillMaxSize().background(placeholder))
+        }
+    }
+    val videoUri = slide.video
+    when {
+        videoUri != null && feedPool != null && feedPlayer != null && feedId != null -> {
+            FeedVideoSurface(
+                pool = feedPool,
+                id = feedId,
+                player = feedPlayer,
+                uri = android.net.Uri.parse(videoUri),
+                playing = play,
                 muted = muted,
                 modifier = Modifier.fillMaxSize(),
                 fitHint = fit,
+                autoFit = false,
+                onVideoAspect = onVideoAspect,
                 cover = cover,
             )
-        } else {
-            cover(fit)
         }
+        // Feed cards only use the shared pool; a missing entry stays on its poster.
+        feedPool != null -> cover(fit)
+        play && videoUri != null -> {
+            com.blatant.latent.feature.session.VideoSurface(
+                uri = android.net.Uri.parse(videoUri),
+                muted = muted,
+                modifier = Modifier.fillMaxSize(),
+                fitHint = fit,
+                autoFit = false,
+                onVideoAspect = onVideoAspect,
+                cover = cover,
+            )
+        }
+        else -> cover(fit)
     }
 }
 
@@ -1161,8 +1485,29 @@ private fun PageDots(count: Int, current: Int, modifier: Modifier = Modifier) {
 
 /** Small overlapping faces plus "Kudos from Shlok and 7 others". */
 @Composable
-private fun KudosRow(names: List<String>, avatars: List<String?>, total: Int) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun KudosRow(
+    names: List<String>,
+    avatars: List<String?>,
+    total: Int,
+    onClick: (() -> Unit)? = null,
+) {
+    val clickModifier = if (onClick != null) {
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(
+                role = Role.Button,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+    } else {
+        Modifier
+    }
+    Row(
+        Modifier.then(clickModifier).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Box(Modifier.width((18 + 11 * (names.take(3).size - 1)).dp).height(18.dp)) {
             names.take(3).forEachIndexed { i, n ->
                 Avatar(
@@ -1220,20 +1565,35 @@ fun KudosHeart(given: Boolean, onToggle: () -> Unit) {
     }
 }
 
-/** The poster's soft floor, allocated once: one shared Brush for every card. */
+/**
+ * The soft bottom scrim behind the stamp and mute control on portrait media:
+ * transparent over the top 60% of the picture, falling to ~55% black at the
+ * bottom edge. Allocated once and shared by photo and video cards alike.
+ * Landscape media skips it (see [feedOverlayPlan]).
+ */
 private val PosterScrim = Brush.verticalGradient(
-    0.55f to Color.Transparent,
-    1f to Color.Black.copy(alpha = 0.6f),
+    0.6f to Color.Transparent,
+    1f to Color.Black.copy(alpha = 0.55f),
 )
 
 /**
- * A subtle edge fade for the footage. Transparent through the middle 60% so the
- * clip is never dimmed where you are actually looking, falling to a 30% black at
- * the borders. Shared by every card, like [PosterScrim].
+ * A subtle edge fade for portrait footage. Transparent through the middle so
+ * the clip is never dimmed where you are looking, falling to a light 14% black
+ * at the borders (the old 30% read as a dark frame). Shared by every card, like
+ * [PosterScrim].
  */
 private val PosterVignette = Brush.radialGradient(
-    0.6f to Color.Transparent,
-    1f to Color.Black.copy(alpha = 0.3f),
+    0.68f to Color.Transparent,
+    1f to Color.Black.copy(alpha = FEED_PORTRAIT_VIGNETTE_ALPHA),
+)
+
+/**
+ * The landscape letterbox vignette: only the outermost edge softens, to 8%
+ * black, so a landscape clip keeps its native brightness and contrast.
+ */
+private val PosterVignetteLandscape = Brush.radialGradient(
+    0.78f to Color.Transparent,
+    1f to Color.Black.copy(alpha = FEED_LANDSCAPE_VIGNETTE_ALPHA),
 )
 
 /** A warm, tag-tinted stand-in while the poster loads or when there is none. */

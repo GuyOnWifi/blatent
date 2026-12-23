@@ -145,11 +145,16 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     BackHandler(enabled = reviewOpen) { reviewOpen = false }
     var locked by rememberSaveable { mutableStateOf(false) }
 
-    // Resume priming: 3-2-1 runs before a paused session actually continues.
-    // Not saveable, so a recreated/left screen never resumes on its own; the
-    // active job is the single-flight guard against duplicate Resume taps.
+    // Resume priming: 3-2-1 runs on the live Record page before a paused
+    // session actually continues. Not saveable, so a recreated/left screen
+    // never resumes on its own; resumePriming drives the live-page handoff and
+    // the active job is the single-flight guard against duplicate Resume taps.
     var resumeCountdown by remember { mutableStateOf<Int?>(null) }
     var resumeCountdownJob by remember { mutableStateOf<Job?>(null) }
+    var resumePriming by remember { mutableStateOf(false) }
+    // Bumped on every start/cancel so a cancelled coroutine's cleanup callback
+    // can never clear a newer countdown or confirm a stale replay.
+    val resumeGeneration = remember { longArrayOf(0L) }
 
     // The top-right red dot is a visibility switch for the "locked in" pill only:
     // it never starts, pauses or ends a session.
@@ -187,12 +192,30 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         running = session?.running == true,
         resumeWindowActive = resumeWin.active,
         reviewOpen = reviewOpen,
+        resumePriming = resumePriming,
     )
     val uiOrientation = uiOrientationFor(followsSensor, deviceOrientation)
     val glyphOrientation = glyphOrientationFor(uiOrientation)
     val uprightRotation = rememberUprightRotation(glyphOrientation)
     LockActivityOrientationEffect(hostActivity, uiOrientation)
     DeviceOrientationListenerEffect(deviceOrientationState)
+    // The fine idle tick ring drains smoothly from full to empty across the
+    // 3-2-1 priming countdown, then snaps back for normal idle/recording use.
+    val resumeRing = remember { Animatable(1f) }
+    LaunchedEffect(resumePriming) {
+        if (resumePriming) {
+            resumeRing.snapTo(1f)
+            resumeRing.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = RECORD_COUNTDOWN_SEC * 1_000,
+                    easing = LinearEasing,
+                ),
+            )
+        } else {
+            resumeRing.snapTo(1f)
+        }
+    }
     // Someone new going live brings the pill back, so the switch can never hide
     // live company for good.
     LaunchedEffect(liveNow.users.isNotEmpty()) {
@@ -281,11 +304,15 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     }
 
     // ---- resume countdown (3-2-1) -------------------------------------------
-    // Purely a UI gate over the existing resume path: the pause/resume window
-    // and the paused session stay untouched until the countdown completes.
+    // Purely a UI gate over the existing resume path: the session stays paused
+    // (no time, no capture) and the window stays open while the live Record
+    // page shows the countdown. Only a still-current, unblocked completion may
+    // call resumeStoppedSession.
     fun cancelResumeCountdown() {
+        resumeGeneration[0]++
         resumeCountdownJob?.cancel()
         resumeCountdownJob = null
+        resumePriming = false
         resumeCountdown = null
     }
 
@@ -304,24 +331,49 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
     }
 
     fun startResumeCountdown() {
-        if (resumeCountdown != null || resumeCountdownJob?.isActive == true) return
+        if (!canStartResumeCountdown(resumePriming, resumeCountdownJob?.isActive == true)) return
         val targetId = session?.id ?: return
         if (!resumeStillValid(targetId)) return
+        val generation = resumeGeneration[0] + 1
+        resumeGeneration[0] = generation
+        // Hand off to the live Record page immediately; the clock and encoder
+        // stay paused until the countdown actually completes.
+        resumePriming = true
+        resumeCountdown = RECORD_COUNTDOWN_SEC
         var job: Job? = null
         job = scope.launch {
             try {
                 runRecordCountdown(
                     sleep = { delay(it) },
-                    onCountdown = { resumeCountdown = it },
+                    onCountdown = {
+                        if (resumeGeneration[0] == generation) resumeCountdown = it
+                    },
                     onFinished = {
-                        if (!reviewOpen && !showCancelSheet && !showDisplayPane &&
-                            resumeStillValid(targetId)
+                        val current = resumeGeneration[0] == generation && resumePriming
+                        val blocked = reviewOpen || showCancelSheet || showDisplayPane
+                        if (shouldConfirmResumeOnCountdownEnd(
+                                countdownActive = current,
+                                blocked = blocked,
+                                canConfirm = resumeStillValid(targetId),
+                            )
                         ) {
+                            // Consume this run before resuming so the finally
+                            // block and any stale callback cannot touch it.
+                            resumeGeneration[0]++
+                            if (resumeCountdownJob === job) resumeCountdownJob = null
+                            resumePriming = false
+                            resumeCountdown = null
                             RecordController.resumeStoppedSession(context)
+                        } else if (current) {
+                            cancelResumeCountdown()
                         }
                     },
                 )
             } finally {
+                if (resumeGeneration[0] == generation) {
+                    resumePriming = false
+                    resumeCountdown = null
+                }
                 if (resumeCountdownJob === job) resumeCountdownJob = null
             }
         }
@@ -683,7 +735,9 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             animationSpec = tween(250, easing = FastOutSlowInEasing),
             label = "clockSideways",
         )
-        Column(
+        // The resume countdown replaces the clock on the live page so the two
+        // never stack; everything underneath stays the live preview/controls.
+        if (!resumePriming) Column(
             Modifier
                 .align(Alignment.Center)
                 .zIndex(if (dimShown) 10f else 0f)
@@ -843,14 +897,16 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         }
 
         val finishOrStart: () -> Unit = {
-            if (recording) {
-                RecordController.finish(context)
-            } else {
-                val missing = missingPermissions()
-                if (missing.isEmpty()) startSession()
-                else {
-                    startAfterPermission = true
-                    permissionLauncher.launch(missing.toTypedArray())
+            if (!resumePriming) {
+                if (recording) {
+                    RecordController.finish(context)
+                } else {
+                    val missing = missingPermissions()
+                    if (missing.isEmpty()) startSession()
+                    else {
+                        startAfterPermission = true
+                        permissionLauncher.launch(missing.toTypedArray())
+                    }
                 }
             }
         }
@@ -874,7 +930,17 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
             onRecord = finishOrStart,
             uiOrientation = uiOrientation,
             onCancel = { showCancelSheet = true },
+            priming = resumePriming,
+            ringProgress = resumeRing.value,
         )
+
+        if (resumePriming && resumeCountdown != null) {
+            RecordCountdownOverlay(
+                secondsLeft = resumeCountdown ?: RECORD_COUNTDOWN_SEC,
+                modifier = Modifier.zIndex(4f),
+                uprightRotation = uprightRotation,
+            )
+        }
 
         // While the Locked In list is open the rest of the screen dims a little;
         // the pill keeps its spot and its light through a cutout.
@@ -922,7 +988,7 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
         // Not composed under the review screen: two video SurfaceViews stacked
         // behind the window have no reliable order, so review could show the
         // paused clip instead of its own.
-        if (showPausedScreen(resumeWin.active, reviewOpen)) {
+        if (showPausedScreen(resumeWin.active, reviewOpen, resumePriming)) {
             PausedRecordingScreen(
                 clipPath = resumeWin.clipPath,
                 clipVersion = resumeWin.clipVersion,
@@ -941,7 +1007,6 @@ fun RecordScreen(nav: NavHostController, bottomInset: Dp = 0.dp) {
                     reviewOpen = true
                 },
                 modifier = Modifier.zIndex(3f),
-                resumeCountdown = resumeCountdown,
             )
         }
         if (showReviewScreen(resumeWin.active, reviewOpen)) {

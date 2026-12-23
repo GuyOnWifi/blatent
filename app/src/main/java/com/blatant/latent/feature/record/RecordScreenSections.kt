@@ -245,7 +245,13 @@ internal fun BoxScope.RecordBottomControls(
     onRecord: () -> Unit,
     uiOrientation: Int = 0,
     onCancel: () -> Unit = {},
+    priming: Boolean = false,
+    ringProgress: Float = 1f,
 ) {
+    // During resume priming the paused session is still not running: show the
+    // live idle look (yellow circle, normal controls) but freeze every action
+    // so a double tap cannot start a second session or cancel the countdown.
+    val activeRecording = recording && !priming
     val zoom by CameraRecorder.zoom.collectAsStateWithLifecycle()
     val front by CameraRecorder.front.collectAsStateWithLifecycle()
     val lensLabel = stringResource(if (front) R.string.record_flip_front else R.string.record_flip_back)
@@ -259,20 +265,20 @@ internal fun BoxScope.RecordBottomControls(
     // they fade back when the session ends. They keep their slots, so the
     // record button and its neighbours never shift.
     val idleAlpha by animateFloatAsState(
-        targetValue = if (recording) 0f else 1f,
+        targetValue = if (activeRecording) 0f else 1f,
         animationSpec = tween(280, easing = FastOutSlowInEasing),
         label = "idleControlsAlpha",
     )
     // Sideways while recording, the X (cancel) takes the faded slot that sits in
     // the user's top corner by the record controls: the library slot at 90, the
     // camera slot at 270 (the top icons hold the opposite top corner).
-    val cancelSlot = if (recording) sidewaysCancelSlot(uiOrientation) else CancelSlot.None
+    val cancelSlot = if (activeRecording) sidewaysCancelSlot(uiOrientation) else CancelSlot.None
     val cancelControl: @Composable () -> Unit = {
         Box(Modifier.graphicsLayer { alpha = 1f - idleAlpha }) {
             OverlayIcon(
                 icon = NativeIcons.Close,
                 contentDescription = "Cancel recording",
-                onClick = onCancel,
+                onClick = { if (!priming) onCancel() },
                 enabled = !locked,
                 uprightRotation = uprightRotation,
             )
@@ -286,7 +292,7 @@ internal fun BoxScope.RecordBottomControls(
                 DraftsThumbnailButton(
                     session = draft,
                     // Guarded instead of disabled so the button fades, not greys.
-                    onClick = { if (!recording) onLibrary() },
+                    onClick = { if (!activeRecording && !priming) onLibrary() },
                     enabled = !locked,
                     uprightRotation = uprightRotation,
                 )
@@ -295,7 +301,7 @@ internal fun BoxScope.RecordBottomControls(
                     icon = NativeIcons.Drafts,
                     contentDescription = "Session library",
                     // Guarded instead of disabled so the glyph fades, not greys.
-                    onClick = { if (!recording) onLibrary() },
+                    onClick = { if (!activeRecording && !priming) onLibrary() },
                     enabled = !locked,
                     uprightRotation = uprightRotation,
                 )
@@ -304,12 +310,12 @@ internal fun BoxScope.RecordBottomControls(
     }
     val clockControl: @Composable () -> Unit = {
         // While a session runs, the timer control is Pause.
-        if (recording) {
+        if (activeRecording) {
             OverlayIcon(
                 icon = NativeIcons.Pause,
                 contentDescription = "Pause the clock",
                 // Pause opens the same 15-minute paused/resume screen as stop.
-                onClick = onPause,
+                onClick = { if (!priming) onPause() },
                 enabled = running && !locked,
                 uprightRotation = uprightRotation,
             )
@@ -317,7 +323,7 @@ internal fun BoxScope.RecordBottomControls(
             OverlayIcon(
                 icon = modeIcon(clockMode),
                 contentDescription = "Clock mode",
-                onClick = onClockMode,
+                onClick = { if (!priming) onClockMode() },
                 enabled = !locked,
                 uprightRotation = uprightRotation,
             )
@@ -327,7 +333,7 @@ internal fun BoxScope.RecordBottomControls(
         OverlayIcon(
             icon = NativeIcons.FlipCamera,
             contentDescription = "Switch camera, ${lensLabel.lowercase()} camera",
-            onClick = { CameraRecorder.flipLens() },
+            onClick = { if (!priming) CameraRecorder.flipLens() },
             enabled = showCamera && !locked,
             uprightRotation = uprightRotation,
         )
@@ -339,7 +345,7 @@ internal fun BoxScope.RecordBottomControls(
             OverlayIcon(
                 icon = if (cameraOn) NativeIcons.Videocam else NativeIcons.VideocamOff,
                 contentDescription = if (cameraOn) "Turn camera off" else "Turn camera on",
-                onClick = { if (!recording) onToggleCamera() },
+                onClick = { if (!activeRecording && !priming) onToggleCamera() },
                 enabled = !locked,
                 tint = if (cameraOn) LatentColors.Accent else LatentColors.Paper,
                 uprightRotation = uprightRotation,
@@ -394,10 +400,11 @@ internal fun BoxScope.RecordBottomControls(
                 clockControl()
             }
             RecordButton(
-                recording = recording,
-                enabled = !saving && !locked,
-                onClick = onRecord,
+                recording = activeRecording,
+                enabled = !saving && !locked && !priming,
+                onClick = { if (!priming) onRecord() },
                 modifier = Modifier.uprightCounterRotation(uprightRotation),
+                ringProgress = if (priming) ringProgress else 1f,
             )
             // Right pair: lens flip first, then the camera toggle.
             Row(

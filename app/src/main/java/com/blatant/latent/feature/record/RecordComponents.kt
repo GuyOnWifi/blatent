@@ -521,52 +521,44 @@ internal fun DimToast(secondsLeft: Int, icon: ImageVector, modifier: Modifier = 
 }
 
 /**
- * Reusable recording priming countdown (3-2-1) for resume/new recordings: a
- * soft shade consumes taps on the preview while one big serif numeral counts
- * each second, matching the session clock's type and palette. Place it under
- * the controls so an explicit Cancel/Review still reaches them and stops it.
+ * The live Record page's resume priming countdown (3-2-1): one big cream serif
+ * numeral that replaces the clock while the preview and controls stay live
+ * underneath. No label and no scrim; the record button's tick ring carries the
+ * countdown animation. Counter-rotated so it reads upright in recording
+ * orientation while the layout stays in device portrait.
  */
 @Composable
 internal fun RecordCountdownOverlay(
     secondsLeft: Int,
     modifier: Modifier = Modifier,
-    label: String = "Resuming",
+    uprightRotation: State<Float>? = null,
 ) {
     Box(
-        modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.38f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {},
+        modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        AnimatedContent(
+            targetState = secondsLeft,
+            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+            label = "recordCountdown",
+            modifier = if (uprightRotation != null) {
+                Modifier.uprightCounterRotation(uprightRotation)
+            } else {
+                Modifier
+            },
+        ) { sec ->
             Text(
-                label.uppercase(),
-                color = LatentColors.Paper.copy(alpha = 0.86f),
-                style = LatentTypography.mono.copy(shadow = ScrimShadow),
+                sec.toString(),
+                color = LatentColors.Paper,
+                style = LatentTypography.serif.copy(
+                    fontSize = 132.sp,
+                    lineHeight = 140.sp,
+                    shadow = ScrimShadow,
+                ),
+                modifier = Modifier.semantics {
+                    contentDescription = "Recording starts in $sec"
+                },
             )
-            Spacer(Modifier.height(4.dp))
-            AnimatedContent(
-                targetState = secondsLeft,
-                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
-                label = "recordCountdown",
-            ) { sec ->
-                Text(
-                    sec.toString(),
-                    color = LatentColors.Paper,
-                    style = LatentTypography.serif.copy(
-                        fontSize = 132.sp,
-                        lineHeight = 140.sp,
-                        shadow = ScrimShadow,
-                    ),
-                    modifier = Modifier.semantics {
-                        contentDescription = "$label in $sec"
-                    },
-                )
-            }
         }
     }
 }
@@ -682,7 +674,13 @@ internal fun CameraOffPill(modifier: Modifier = Modifier) {
  * The ring never turns.
  */
 @Composable
-internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun RecordButton(
+    recording: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    ringProgress: Float = 1f,
+) {
     val morph by animateFloatAsState(
         targetValue = if (recording) 1f else 0f,
         animationSpec = tween(320, easing = FastOutSlowInEasing),
@@ -705,7 +703,7 @@ internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> U
             ),
         contentAlignment = Alignment.Center,
     ) {
-        TickRing(recording)
+        TickRing(recording, ringProgress)
         Box(
             Modifier
                 .size(side.dp)
@@ -715,26 +713,43 @@ internal fun RecordButton(recording: Boolean, enabled: Boolean, onClick: () -> U
     }
 }
 
+/** Number of fine radial dashes around the idle / priming record button. */
+internal const val IdleTickCount = 60
+
+/**
+ * Opacity of one ring tick when [progress] of the ring is left: 1 lights every
+ * tick, 0 drains them all, and fractional progress fades the boundary tick so
+ * the countdown ring depletes clockwise smoothly.
+ */
+internal fun recordRingTickAlpha(index: Int, count: Int, progress: Float): Float {
+    if (count <= 0 || index !in 0 until count) return 0f
+    val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    val sweep = p * count
+    return (sweep - index).coerceIn(0f, 1f)
+}
+
 /**
  * The ring around the record button. Static: it never rotates.
  *
- * Idle, it is 44 short radial dashes. While recording (stop squircle showing) the
- * native app thins it to a sparser ring of small diamond-shaped ticks, each a
- * rhombus elongated along the radius, so the gold stop button reads as framed by
- * dots rather than a dense dial.
+ * Idle, it is 60 short radial dashes; during resume priming [progress] drains
+ * those same dashes down over the 3-2-1 countdown. While recording (stop
+ * squircle showing) the native app thins it to a sparser ring of small
+ * diamond-shaped ticks, each a rhombus elongated along the radius, so the gold
+ * stop button reads as framed by dots rather than a dense dial.
  */
 @Composable
-private fun TickRing(recording: Boolean) {
+private fun TickRing(recording: Boolean, progress: Float = 1f) {
     Canvas(Modifier.fillMaxSize()) {
         val c = center
         if (!recording) {
-            val ticks = 44
+            val ticks = IdleTickCount
             val outer = size.minDimension / 2f - 2.dp.toPx()
             val inner = outer - 6.dp.toPx()
             for (i in 0 until ticks) {
+                val lit = recordRingTickAlpha(i, ticks, progress)
                 val a = (2 * PI * i / ticks).toFloat()
                 drawLine(
-                    color = LatentColors.Paper.copy(alpha = 0.7f),
+                    color = LatentColors.Paper.copy(alpha = 0.12f + 0.58f * lit),
                     start = Offset(c.x + inner * cos(a), c.y + inner * sin(a)),
                     end = Offset(c.x + outer * cos(a), c.y + outer * sin(a)),
                     strokeWidth = 1.6.dp.toPx(),

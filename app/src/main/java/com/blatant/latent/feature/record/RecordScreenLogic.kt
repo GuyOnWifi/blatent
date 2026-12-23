@@ -41,15 +41,17 @@ internal fun snapDeviceOrientation(degrees: Int): Int = when (degrees) {
 }
 
 /**
- * The Record screen (idle or actively recording) follows the sensor even with
- * system auto-rotate off. Paused/resume, review and edit stay portrait-locked.
+ * The Record screen (idle, actively recording, or priming a resume) follows
+ * the sensor even with system auto-rotate off. Paused/resume, review and edit
+ * stay portrait-locked.
  */
 internal fun recordFollowsSensor(
     sessionActive: Boolean,
     running: Boolean,
     resumeWindowActive: Boolean,
     reviewOpen: Boolean,
-): Boolean = !resumeWindowActive && !reviewOpen && (!sessionActive || running)
+    resumePriming: Boolean = false,
+): Boolean = !reviewOpen && (resumePriming || (!resumeWindowActive && (!sessionActive || running)))
 
 /** The orientation the UI follows: the sensor on Record, portrait while paused/review/edit. */
 internal fun uiOrientationFor(followsSensor: Boolean, deviceOrientation: Int): Int =
@@ -284,9 +286,15 @@ internal fun needsResumeWindow(session: ActiveSession?, saving: Boolean, windowA
     session != null && !session.running && session.pauseReason != null && !session.done &&
         !saving && !windowActive
 
-/** The paused screen shows while the window is open, unless review covers it. */
-internal fun showPausedScreen(windowActive: Boolean, reviewOpen: Boolean): Boolean =
-    windowActive && !reviewOpen
+/**
+ * The paused screen shows while the window is open, unless review covers it or
+ * Resume has sent the live Record page into its 3-2-1 priming countdown.
+ */
+internal fun showPausedScreen(
+    windowActive: Boolean,
+    reviewOpen: Boolean,
+    resumePriming: Boolean = false,
+): Boolean = windowActive && !reviewOpen && !resumePriming
 
 /** Review only exists inside an open window. */
 internal fun showReviewScreen(windowActive: Boolean, reviewOpen: Boolean): Boolean =
@@ -298,6 +306,21 @@ internal fun liveListAnchorPx(windowActive: Boolean, pausedPillBottomPx: Float?,
 
 /** Length of the 3-2-1 priming countdown before a recording starts or resumes. */
 internal const val RECORD_COUNTDOWN_SEC = 3
+
+/** Single-flight guard: one countdown per paused session, even on double taps. */
+internal fun canStartResumeCountdown(priming: Boolean, jobActive: Boolean): Boolean =
+    !priming && !jobActive
+
+/**
+ * Final gate before a completed countdown may resume the paused session. A
+ * cancelled/backgrounded run, an open sheet/review/pane, or an expired window
+ * must never resume or start capture.
+ */
+internal fun shouldConfirmResumeOnCountdownEnd(
+    countdownActive: Boolean,
+    blocked: Boolean,
+    canConfirm: Boolean,
+): Boolean = countdownActive && !blocked && canConfirm
 
 /**
  * Reusable priming countdown for starting or resuming a recording. Reports each

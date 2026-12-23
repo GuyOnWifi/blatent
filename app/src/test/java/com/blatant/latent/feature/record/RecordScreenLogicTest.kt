@@ -259,6 +259,122 @@ class RecordScreenLogicTest {
     }
 
     @Test
+    fun resumePrimingShowsLivePageAndFollowsRecordingOrientation() {
+        // Resume hands the live Record page back immediately, hiding the paused
+        // overlay while the session/window are still paused and active.
+        assertFalse(showPausedScreen(windowActive = true, reviewOpen = false, resumePriming = true))
+        assertTrue(showPausedScreen(windowActive = true, reviewOpen = false, resumePriming = false))
+        assertFalse(showPausedScreen(windowActive = false, reviewOpen = false, resumePriming = true))
+        // Review still wins over the priming surface if ever both are set.
+        assertFalse(showPausedScreen(windowActive = true, reviewOpen = true, resumePriming = false))
+
+        // The countdown follows the sensor like the live recording page, even
+        // though the resume window is still open and the session is paused.
+        assertTrue(
+            recordFollowsSensor(
+                sessionActive = true,
+                running = false,
+                resumeWindowActive = true,
+                reviewOpen = false,
+                resumePriming = true,
+            )
+        )
+        assertFalse(
+            recordFollowsSensor(
+                sessionActive = true,
+                running = false,
+                resumeWindowActive = true,
+                reviewOpen = false,
+                resumePriming = false,
+            )
+        )
+        assertFalse(
+            recordFollowsSensor(
+                sessionActive = true,
+                running = false,
+                resumeWindowActive = true,
+                reviewOpen = true,
+                resumePriming = true,
+            )
+        )
+        // Same sensor mapping as an active recording (90 -> 90, 270 -> 270).
+        val follows = recordFollowsSensor(true, false, true, false, resumePriming = true)
+        assertEquals(90, uiOrientationFor(follows, 90))
+        assertEquals(270, uiOrientationFor(follows, 270))
+    }
+
+    @Test
+    fun resumePrimingIsSingleFlightAndGatedAtCompletion() {
+        // Double taps while priming or while the job is still active are ignored.
+        assertTrue(canStartResumeCountdown(priming = false, jobActive = false))
+        assertFalse(canStartResumeCountdown(priming = true, jobActive = false))
+        assertFalse(canStartResumeCountdown(priming = false, jobActive = true))
+        assertFalse(canStartResumeCountdown(priming = true, jobActive = true))
+
+        // Only a still-active, unblocked countdown over a confirmable window
+        // may call through to resume.
+        assertTrue(
+            shouldConfirmResumeOnCountdownEnd(
+                countdownActive = true,
+                blocked = false,
+                canConfirm = true,
+            )
+        )
+        assertFalse(
+            shouldConfirmResumeOnCountdownEnd(
+                countdownActive = false, // cancelled / backgrounded / stale generation
+                blocked = false,
+                canConfirm = true,
+            )
+        )
+        assertFalse(
+            shouldConfirmResumeOnCountdownEnd(
+                countdownActive = true,
+                blocked = true, // review / cancel sheet / display pane opened
+                canConfirm = true,
+            )
+        )
+        assertFalse(
+            shouldConfirmResumeOnCountdownEnd(
+                countdownActive = true,
+                blocked = false,
+                canConfirm = false, // window expired, saved, switched or already running
+            )
+        )
+    }
+
+    @Test
+    fun resumeRingTicksDrainSmoothlyAcrossTheCountdown() {
+        val count = IdleTickCount
+        // Full ring: every tick lit; empty ring: none lit.
+        for (i in 0 until count) {
+            assertEquals(1f, recordRingTickAlpha(i, count, 1f), 0f)
+            assertEquals(0f, recordRingTickAlpha(i, count, 0f), 0f)
+        }
+        // Halfway, exactly half the ticks are lit, with a fractional edge tick.
+        assertEquals(1f, recordRingTickAlpha(0, count, 0.5f), 0f)
+        assertEquals(1f, recordRingTickAlpha(count / 2 - 1, count, 0.5f), 0f)
+        assertEquals(0f, recordRingTickAlpha(count / 2, count, 0.5f), 0f)
+        val edge = recordRingTickAlpha(count / 2, count, 0.51f)
+        assertTrue(edge > 0f && edge < 1f)
+        // Progress is monotonic: as time advances the lit share never grows.
+        var previous = count.toFloat()
+        for (step in 0..100) {
+            val p = 1f - step / 100f
+            val lit = (0 until count).sumOf { recordRingTickAlpha(it, count, p).toDouble() }.toFloat()
+            assertTrue("lit=$lit previous=$previous at p=$p", lit <= previous + 1e-4f)
+            previous = lit
+        }
+        assertEquals(0f, previous, 0f)
+        // Defensive clamps and invalid input.
+        assertEquals(1f, recordRingTickAlpha(0, count, 2f), 0f)
+        assertEquals(0f, recordRingTickAlpha(0, count, -1f), 0f)
+        assertEquals(0f, recordRingTickAlpha(-1, count, 1f), 0f)
+        assertEquals(0f, recordRingTickAlpha(count, count, 1f), 0f)
+        assertEquals(0f, recordRingTickAlpha(0, 0, 1f), 0f)
+    }
+
+    @Test
     fun resumeConfirmsOnlyTheSameOpenPausedSession() {
         fun can(
             sessionId: String? = "s",

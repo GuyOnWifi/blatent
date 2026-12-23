@@ -225,7 +225,6 @@ internal fun PausedRecordingScreen(
     onCheck: () -> Unit,
     modifier: Modifier = Modifier,
     onLockedInBottom: (Float) -> Unit = {},
-    resumeCountdown: Int? = null,
 ) {
     val m = remainingSec.coerceAtLeast(0) / 60
     val s = remainingSec.coerceAtLeast(0) % 60
@@ -251,12 +250,6 @@ internal fun PausedRecordingScreen(
                 if (dur > 0) progress = (pos.toFloat() / dur).coerceIn(0f, 1f)
             },
         )
-        // 3-2-1 before actually resuming. Declared above the top pill, X and
-        // bottom controls so those stay reachable to cancel, while the preview
-        // and record button underneath cannot be double-tapped.
-        if (resumeCountdown != null) {
-            RecordCountdownOverlay(secondsLeft = resumeCountdown)
-        }
         // Top countdown pill, center.
         Column(
             Modifier
@@ -337,7 +330,7 @@ internal fun PausedRecordingScreen(
         ) {
             RecordButton(
                 recording = false,
-                enabled = resumeCountdown == null,
+                enabled = true,
                 onClick = onResume,
                 modifier = Modifier.align(Alignment.Center),
             )

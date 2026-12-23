@@ -153,3 +153,4 @@ CI (`.github/workflows/ci.yml`) runs the unit tests on every push and PR.
 | Messaging / group chats | No backend contract implemented yet (RPCs exist; future work). |
 | Share-to-Instagram etc. inside an emulator | The emulator has no such app installed; row filters correctly. |
 | iOS-only app blocking (Screen Time) | Android has notification silencing + app-block screens only via accessibility; current build silences notifications only. |
+| Removing an attached song from an existing post | Local removal only: `sessions.songJson` is nullable with no explicit-removal marker, and null can also mean legacy or incompletely synced data. A push with null therefore preserves the server's `post_card.song` instead of deleting it; a non-destructive explicit-removal marker is needed before remote deletion is safe. |

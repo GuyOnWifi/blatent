@@ -12,6 +12,7 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
+import io.github.jan.supabase.postgrest.query.filter.FilterOperator
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -333,18 +334,21 @@ class SessionRepository(private val db: AppDatabase) {
                 workTypes.clear()
                 pushOwner = me
             }
-            for (row in dao.dirtyRowsFor(me)) {
-                if (!DraftRules.pushable(row.draft)) continue
-                try {
-                    push(me, row)
-                    // Clear only the flag: never upsert the old snapshot over newer edits.
-                    dao.markClean(row.id)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
+            pushDirtyRows(
+                rows = dao.dirtyRowsFor(me),
+                isPushable = { DraftRules.pushable(it.draft) },
+                push = { row -> push(me, row) },
+                markClean = { row ->
+                    // Only clear the flag if this exact snapshot is still current:
+                    // an edit saved while the network call ran must stay dirty.
+                    db.withTransaction {
+                        if (dao.byId(row.id) == row) dao.markClean(row.id)
+                    }
+                },
+                onFailure = { row, e ->
                     Log.w("SessionRepository", "push ${row.id} failed", e)
-                }
-            }
+                },
+            )
         }
     }
 
@@ -356,69 +360,63 @@ class SessionRepository(private val db: AppDatabase) {
         val publishedIso = Instant.ofEpochSecond(row.sharedAtSec ?: endSec).toString()
         // Native order (issue #5): save private first, attach post_card, then publish
         // with set_session_audience_v3. If the RPCs refuse, fall back to the old upsert
-        // so a post is never lost.
-        val viaRpc = runCatching {
-            Supabase.client.postgrest.rpc("save_session_v5", buildJsonObject {
-                put("p_session_id", row.id)
-                put("p_started_at", Instant.ofEpochSecond(row.startedAtSec).toString())
-                put("p_ended_at", endIso)
-                put("p_duration_secs", row.durationSec)
-                put("p_note", row.note?.takeIf { it.isNotBlank() })
-                put("p_aim", null as String?)
-                put("p_work_type_id", workTypeId)
-                put("p_capture_mode", if (row.videoLocalPath != null) "timelapse" else null)
-                put("p_time_zone", ZoneId.systemDefault().id)
-                put("p_visibility", "private")
-                put("p_friend_ids", kotlinx.serialization.json.JsonArray(emptyList()))
-                put("p_audience_group_ids", kotlinx.serialization.json.JsonArray(emptyList()))
-                put("p_tag_shares", kotlinx.serialization.json.JsonArray(emptyList()))
-                put("p_feed_published_at", null as String?)
-            })
-            // post_card is a blob the native app also writes layout into; only touch it
-            // when we have a song so we never clobber an iOS-authored card.
-            Song.parse(row.songJson)?.let { song ->
-                Supabase.client.from("sessions").update(buildJsonObject {
-                    put("post_card", buildJsonObject { put("song", song.toJson()) })
-                }) { filter { eq("id", row.id); eq("owner_id", me) } }
-            }
-            if (shared) {
-                Supabase.client.postgrest.rpc("set_session_audience_v3", buildJsonObject {
-                    put("p_session_id", row.id)
-                    put("p_visibility", row.privacy.wire)
-                    put("p_friend_ids", kotlinx.serialization.json.JsonArray(emptyList()))
-                    put("p_audience_group_ids", kotlinx.serialization.json.JsonArray(emptyList()))
-                    put("p_feed_published_at", publishedIso)
-                    put("p_touch_feed_published_at", true)
-                })
-            }
-        }.onFailure {
-            if (it is kotlinx.coroutines.CancellationException) throw it
-            Log.w("SessionRepository", "native save RPCs failed for ${row.id}, falling back", it)
-        }.isSuccess
-        if (!viaRpc) {
-            Supabase.client.from("sessions").upsert(buildJsonObject {
-                put("id", row.id)
-                put("owner_id", me)
-                put("work_type_id", workTypeId)
-                put("started_at", Instant.ofEpochSecond(row.startedAtSec).toString())
-                put("ended_at", endIso)
-                put("duration_secs", row.durationSec)
-                put("visibility", row.privacy.wire)
-                put("note", row.note?.takeIf { it.isNotBlank() })
-                put("capture_mode", if (row.videoLocalPath != null) "timelapse" else null)
-                put("time_zone", ZoneId.systemDefault().id)
-                put("feed_published_at", if (shared) publishedIso else null)
-            })
+        // so a post is never lost; both paths sync post_card.song via [SessionPushFlow].
+        // A null song is skipped there: local null may be legacy/incomplete data,
+        // not an explicit removal, so an existing server song is preserved.
+        val savePayload = buildJsonObject {
+            put("p_session_id", row.id)
+            put("p_started_at", Instant.ofEpochSecond(row.startedAtSec).toString())
+            put("p_ended_at", endIso)
+            put("p_duration_secs", row.durationSec)
+            put("p_note", row.note?.takeIf { it.isNotBlank() })
+            put("p_aim", null as String?)
+            put("p_work_type_id", workTypeId)
+            put("p_capture_mode", if (row.videoLocalPath != null) "timelapse" else null)
+            put("p_time_zone", ZoneId.systemDefault().id)
+            put("p_visibility", "private")
+            put("p_friend_ids", kotlinx.serialization.json.JsonArray(emptyList()))
+            put("p_audience_group_ids", kotlinx.serialization.json.JsonArray(emptyList()))
+            put("p_tag_shares", kotlinx.serialization.json.JsonArray(emptyList()))
+            put("p_feed_published_at", null as String?)
         }
-        Supabase.client.from("session_tags").delete { filter { eq("session_id", row.id) } }
-        row.tag?.takeIf { it.isNotBlank() }?.let { label ->
-            Supabase.client.from("session_tags").insert(buildJsonObject {
-                put("session_id", row.id)
-                put("label", label)
-                put("seconds", row.durationSec)
-                put("sort_order", 0)
-            })
+        val publishPayload = buildJsonObject {
+            put("p_session_id", row.id)
+            put("p_visibility", row.privacy.wire)
+            put("p_friend_ids", kotlinx.serialization.json.JsonArray(emptyList()))
+            put("p_audience_group_ids", kotlinx.serialization.json.JsonArray(emptyList()))
+            put("p_feed_published_at", publishedIso)
+            put("p_touch_feed_published_at", true)
         }
+        val fallbackPayload = buildJsonObject {
+            put("id", row.id)
+            put("owner_id", me)
+            put("work_type_id", workTypeId)
+            put("started_at", Instant.ofEpochSecond(row.startedAtSec).toString())
+            put("ended_at", endIso)
+            put("duration_secs", row.durationSec)
+            put("visibility", row.privacy.wire)
+            put("note", row.note?.takeIf { it.isNotBlank() })
+            put("capture_mode", if (row.videoLocalPath != null) "timelapse" else null)
+            put("time_zone", ZoneId.systemDefault().id)
+            put("feed_published_at", if (shared) publishedIso else null)
+        }
+        SessionPushFlow.push(
+            remote = SupabaseSessionPushRemote(
+                postCardSongSync = PostCardSongSync(SupabasePostCardStore),
+            ),
+            sessionId = row.id,
+            ownerId = me,
+            savePayload = savePayload,
+            publishPayload = publishPayload,
+            fallbackPayload = fallbackPayload,
+            shared = shared,
+            song = Song.parse(row.songJson),
+            tag = row.tag,
+            durationSec = row.durationSec,
+            onRpcFailure = { e ->
+                Log.w("SessionRepository", "native save RPCs failed for ${row.id}, falling back", e)
+            },
+        )
     }
 
     /** Your tag is a row in work_types; find it by label, or make it. */
@@ -548,4 +546,79 @@ private fun JsonObject.epochSec(key: String): Long? {
     s.toLongOrNull()?.let { return if (it > 100_000_000_000L) it / 1000 else it }
     return runCatching { java.time.OffsetDateTime.parse(s.replace(' ', 'T')).toEpochSecond() }.getOrNull()
         ?: runCatching { Instant.parse(s).epochSecond }.getOrNull()
+}
+
+/**
+ * `sessions.post_card` behind the CAS in [PostCardSongSync]. The read returns
+ * the blob as stored; the write filters on that exact blob (or SQL NULL), so a
+ * concurrent layout edit makes the write match nothing and forces a re-merge.
+ *
+ * PostgREST compares `post_card` (jsonb) by parsed value, so the compact JSON
+ * string from [JsonObject.toString] matches the stored object regardless of
+ * key order/whitespace; NULL uses the same PostgREST `IS` filter used elsewhere.
+ */
+private object SupabasePostCardStore : PostCardStore {
+    override suspend fun read(sessionId: String, ownerId: String): PostCardSnapshot? {
+        val rows = Supabase.client.from("sessions")
+            .select(Columns.raw("post_card")) {
+                filter { eq("id", sessionId); eq("owner_id", ownerId) }
+                limit(1)
+            }
+            .decodeList<JsonObject>()
+        val row = rows.firstOrNull() ?: return null
+        return PostCardSnapshot(row["post_card"] as? JsonObject)
+    }
+
+    override suspend fun compareAndSet(
+        sessionId: String,
+        ownerId: String,
+        expected: JsonObject?,
+        replacement: JsonObject,
+    ): Boolean {
+        val updated = Supabase.client.from("sessions").update(buildJsonObject {
+            put("post_card", replacement)
+        }) {
+            select(Columns.raw("id"))
+            filter {
+                eq("id", sessionId)
+                eq("owner_id", ownerId)
+                if (expected == null) filter("post_card", FilterOperator.IS, "null")
+                else eq("post_card", expected.toString())
+            }
+        }.decodeList<JsonObject>()
+        return updated.isNotEmpty()
+    }
+}
+
+private class SupabaseSessionPushRemote(
+    private val postCardSongSync: PostCardSongSync,
+) : SessionPushRemote {
+    override suspend fun saveSessionV5(payload: JsonObject) {
+        Supabase.client.postgrest.rpc("save_session_v5", payload)
+    }
+
+    override suspend fun publish(payload: JsonObject) {
+        Supabase.client.postgrest.rpc("set_session_audience_v3", payload)
+    }
+
+    override suspend fun upsertFallback(payload: JsonObject) {
+        Supabase.client.from("sessions").upsert(payload)
+    }
+
+    override suspend fun syncSong(sessionId: String, ownerId: String, song: Song?) {
+        if (song == null) return
+        postCardSongSync.sync(sessionId, ownerId, song)
+    }
+
+    override suspend fun replaceTags(sessionId: String, tag: String?, durationSec: Long) {
+        Supabase.client.from("session_tags").delete { filter { eq("session_id", sessionId) } }
+        tag?.takeIf { it.isNotBlank() }?.let { label ->
+            Supabase.client.from("session_tags").insert(buildJsonObject {
+                put("session_id", sessionId)
+                put("label", label)
+                put("seconds", durationSec)
+                put("sort_order", 0)
+            })
+        }
+    }
 }

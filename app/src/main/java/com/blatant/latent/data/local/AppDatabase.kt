@@ -65,7 +65,11 @@ data class SessionRow(
     val sharedAtSec: Long?,
     /** true while this session is an unposted phone-local draft. */
     val draft: Boolean = false,
-    /** `post_card.song` as JSON (see [com.blatant.latent.data.Song]); null = no song. */
+    /**
+     * `post_card.song` as JSON (see [com.blatant.latent.data.Song]). Null means
+     * no local song (or legacy/incompletely synced data), not an explicit remote
+     * removal; see [com.blatant.latent.data.PostCardSongSync].
+     */
     val songJson: String? = null,
     /**
      * Photos the author added on this phone before posting, as a JSON array of

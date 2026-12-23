@@ -643,9 +643,8 @@ private fun StoryRings(
     val screenW = LocalConfiguration.current.screenWidthDp.dp
     // Native measurements (fraction of screen width): ring 17.9%, label up to
     // 18.5%, centre-to-centre 21.5% in the opened row.
-    val d = screenW * 0.179f
-    val stackOffset = d * 0.2f
-    val third = screenW / 3
+    val d = screenW * STORY_RING_DIAMETER_FRACTION
+    val stackOffset = d * STORY_STACK_OFFSET_FRACTION
     val collapsedHeight = d + 26.dp
     // Name (13 sp) under the circle; live adds the mono timer line.
     val openedHeight = if (shown?.status == RingStatus.Live) d + 46.dp else d + 28.dp
@@ -659,13 +658,21 @@ private fun StoryRings(
     val openedWidth = openStart + backTouch + 6.dp + slotW * openedCount + openGap * (openedCount - 1) + 18.dp
     val contentWidth = if (open != null || p > 0.001f) maxOf(screenW, openedWidth) else screenW
 
-    fun stackLeftFor(status: RingStatus, size: Int): Dp {
-        val stackW = d + stackOffset * (minOf(3, size) - 1).coerceAtLeast(0).toFloat()
-        return when (status) {
-            RingStatus.Live -> 16.dp
-            RingStatus.Nudged -> third + (third - stackW) / 2
-            RingStatus.Done -> third * 2 + third - stackW - 16.dp
-        }
+    val stackSlots = layoutStoryStacks(
+        screenWidth = screenW.value,
+        diameter = d.value,
+        stackOffset = stackOffset.value,
+        stacks = groups.map { StoryStackRequest(it.status.key, it.people.size) },
+    )
+    val stackLeftByKey = stackSlots.associate { it.key to it.left }
+    fun stackLeftFor(key: String, size: Int): Dp {
+        val left = stackLeftByKey[key] ?: layoutStoryStacks(
+            screenWidth = screenW.value,
+            diameter = d.value,
+            stackOffset = stackOffset.value,
+            stacks = listOf(StoryStackRequest(key, size)),
+        ).single().left
+        return left.dp
     }
     Box(
         Modifier
@@ -678,11 +685,11 @@ private fun StoryRings(
                 .horizontalScroll(scroll),
         ) {
             Box(Modifier.width(contentWidth).height(rowHeight)) {
-                // Non-selected stacks stay in their fixed thirds and fade out.
+                // Non-selected stacks stay in their responsive slots and fade out.
                 groups.forEach { group ->
                     val selected = shown != null && group.status.key == shown.status.key
                     if (!selected && p < 0.999f) {
-                        val left = stackLeftFor(group.status, group.people.size)
+                        val left = stackLeftFor(group.status.key, group.people.size)
                         StackPreview(
                             group = group,
                             diameter = d,
@@ -694,16 +701,22 @@ private fun StoryRings(
                     }
                 }
                 // Selected group's same circles travel from their stack slots to
-                // the opened row. Live expands rightwards from the left third,
+                // the opened row. Live expands rightwards from the left edge,
                 // wave spreads both ways from the middle, done expands leftwards
-                // from the right third; closing retraces the same path.
+                // from the right edge (and from the quarter/centre slot when
+                // siblings are absent); closing retraces the same path.
                 if (shown != null) {
                     val g = shown
-                    val startLeft = stackLeftFor(g.status, g.people.size)
+                    val startLeft = stackLeftFor(g.status.key, g.people.size)
                     val endBaseSlot = openStart + backTouch + 6.dp
                     g.people.forEachIndexed { i, ring ->
-                        val stackIdx = if (i < 3) i else 2
-                        val startSlotLeft = startLeft + stackOffset * stackIdx.toFloat() - (slotW - d) / 2
+                        val startSlotLeft = storyStackPersonStartLeft(
+                            stackLeft = startLeft.value,
+                            layerIndex = i,
+                            stackOffset = stackOffset.value,
+                            slotWidth = slotW.value,
+                            diameter = d.value,
+                        ).dp
                         val endSlotLeft = endBaseSlot + (slotW + openGap) * i.toFloat()
                         val x = startSlotLeft + (endSlotLeft - startSlotLeft) * p
                         Box(
@@ -730,7 +743,7 @@ private fun StoryRings(
                     }
                     // Count label under the stack fades as the people spread.
                     if (p < 0.999f) {
-                        val countW = d + stackOffset * (minOf(3, g.people.size) - 1).coerceAtLeast(0).toFloat()
+                        val countW = storyStackWidth(d.value, stackOffset.value, g.people.size).dp
                         Box(
                             Modifier
                                 .offset(x = startLeft, y = d + 5.dp)
@@ -832,7 +845,7 @@ private fun StackPreview(
     onClick: () -> Unit,
 ) {
     val shown = group.people.take(3)
-    val stackW = diameter + stackOffset * (shown.size - 1).coerceAtLeast(0).toFloat()
+    val stackW = storyStackWidth(diameter.value, stackOffset.value, group.people.size).dp
     Column(
         Modifier
             .offset(x = left)

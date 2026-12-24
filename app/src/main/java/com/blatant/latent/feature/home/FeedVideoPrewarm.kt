@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import com.blatant.latent.data.remote.ClipCache
 import com.blatant.latent.feature.session.CoveredVideo
 
 /**
@@ -126,7 +127,10 @@ class FeedVideoPool internal constructor(context: Context) {
                     /* bufferForPlaybackAfterRebufferMs = */ 2_000,
                 )
                 .build()
-            val built = ExoPlayer.Builder(appContext).setLoadControl(loadControl).build()
+            val built = ExoPlayer.Builder(appContext)
+                .setMediaSourceFactory(ClipCache.mediaSourceFactory(appContext))
+                .setLoadControl(loadControl)
+                .build()
             player = built
             built.setMediaItem(MediaItem.fromUri(uri))
             built.repeatMode = Player.REPEAT_MODE_ALL

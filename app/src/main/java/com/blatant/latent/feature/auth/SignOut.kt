@@ -120,6 +120,7 @@ suspend fun signOutAndClear() {
     runCatching { com.blatant.latent.feature.activity.ActivityRepository.clear() }
     runCatching { com.blatant.latent.feature.messages.MessagesRepository.clear() }
     runCatching { SocialRepository.shared.clearLocal() }
+    runCatching { com.blatant.latent.data.remote.ClipCache.clear() }
     runCatching {
         AppDatabase.instance.profileDao().upsert(
             ProfileRow(

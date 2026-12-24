@@ -82,6 +82,7 @@ import com.blatant.latent.core.formatDuration
 import com.blatant.latent.core.ui.DoubleTapLikeOverlay
 import com.blatant.latent.data.FeedItem
 import com.blatant.latent.data.SocialRepository
+import com.blatant.latent.data.remote.ClipCache
 import com.blatant.latent.feature.session.CoveredVideo
 import com.blatant.latent.feature.session.SongAudio
 import com.blatant.latent.feature.session.SongMute
@@ -315,7 +316,10 @@ private fun FullscreenMediaContent(
                 val loadControl = DefaultLoadControl.Builder()
                     .setBufferDurationsMs(1_000, 15_000, 250, 250)
                     .build()
-                ExoPlayer.Builder(context.applicationContext).setLoadControl(loadControl).build().apply {
+                ExoPlayer.Builder(context.applicationContext)
+                    .setMediaSourceFactory(ClipCache.mediaSourceFactory(context))
+                    .setLoadControl(loadControl)
+                    .build().apply {
                     setMediaItem(MediaItem.fromUri(videoUri))
                     repeatMode = Player.REPEAT_MODE_ALL
                     volume = 0f

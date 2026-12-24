@@ -178,6 +178,8 @@ object CameraRecorder {
     private var preferredFpsRange: Range<Int>? = null
     private var lowPowerFpsRange: Range<Int>? = null
     private var appliedFpsRange: Range<Int>? = null
+    /** Longest frame duration this lens accepts; 0 while it has no manual sensor control. */
+    private var maxFrameDurationNs = 0L
     @Volatile private var fpsRequestSeq = 0
 
     /**
@@ -1040,6 +1042,12 @@ object CameraRecorder {
             val future = target.cameraControl.applyCamera2InteropAsync {
                 if (seq == fpsRequestSeq) {
                     setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, wanted)
+                    // The fps range only steers auto exposure. Under the manual short
+                    // shutter the sensor runs at this duration instead, so without it
+                    // the low-power cadence never takes effect while recording.
+                    frameDurationNs(wanted.upper, maxFrameDurationNs)?.let {
+                        setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION, it)
+                    }
                 }
             }
             future.addListener({
@@ -1185,6 +1193,9 @@ object CameraRecorder {
             ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES) ?: intArrayOf()
         }.getOrDefault(intArrayOf())
         val manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+        maxFrameDurationNs = if (manualSensor) {
+            runCatching { ch.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) }.getOrNull() ?: 0L
+        } else 0L
         val exposureRange = runCatching { ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) }.getOrNull()
         val isoRange = runCatching { ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) }.getOrNull()
         val exposureNs = if (manualSensor &&
@@ -1325,7 +1336,12 @@ object CameraRecorder {
                         CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON,
                     )
                 }
-                initialFpsRange?.let { setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                initialFpsRange?.let { range ->
+                    setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+                    frameDurationNs(range.upper, maxFrameDurationNs)?.let {
+                        setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION, it)
+                    }
+                }
 
                 // Keep scene overrides off: FACE_PRIORITY and Low Light Boost both
                 // change the AE/AWB response mid-recording and cause pumping.

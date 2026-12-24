@@ -46,7 +46,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
@@ -79,11 +82,16 @@ fun ActivityScreen(nav: NavHostController) {
     val signedIn = rememberSignedIn()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
-    LaunchedEffect(signedIn) {
-        while (signedIn == true) {
-            launch { FriendsRepository.refresh() }
-            ActivityRepository.refresh()
-            delay(30_000)
+    // Stops with the app or the screen off, and refreshes at once on return.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(signedIn, lifecycleOwner) {
+        if (signedIn != true) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                launch { FriendsRepository.refresh() }
+                ActivityRepository.refresh()
+                delay(30_000)
+            }
         }
     }
     // Opening the page reads it. Brief delay so the unread dot is visibly cleared

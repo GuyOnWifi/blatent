@@ -85,7 +85,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
@@ -141,11 +144,16 @@ fun FriendsScreen(nav: NavHostController) {
     val context = LocalContext.current
 
     // Fresh on open, then every 20s while the page is up (a request can arrive any time).
-    LaunchedEffect(signedIn) {
-        while (signedIn == true) {
-            FriendsRepository.refresh()
-            FriendsExtras.refresh()
-            delay(20_000)
+    // Stops with the app or the screen off, and refreshes at once on return.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(signedIn, lifecycleOwner) {
+        if (signedIn != true) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                FriendsRepository.refresh()
+                FriendsExtras.refresh()
+                delay(20_000)
+            }
         }
     }
     // Suggestions need the graph first (to leave out people you already know),
@@ -1094,10 +1102,14 @@ fun FriendRequestsScreen(nav: NavHostController) {
     val busy: SnapshotStateList<String> = remember { mutableStateListOf() }
     var note by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(signedIn) {
-        while (signedIn == true) {
-            FriendsRepository.refresh()
-            delay(20_000)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(signedIn, lifecycleOwner) {
+        if (signedIn != true) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                FriendsRepository.refresh()
+                delay(20_000)
+            }
         }
     }
 

@@ -15,6 +15,13 @@ on:
 permissions:
   contents: write
 
+# Only the newest commit on a branch needs an APK: a newer push stops the older
+# build, which also keeps a slow old run from overwriting a newer APK in the
+# rolling release. Tag builds each have their own group and are never cancelled.
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
 jobs:
   apk:
     runs-on: ubuntu-latest

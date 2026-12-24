@@ -5,6 +5,11 @@ on:
     branches: [ master, main ]
   pull_request:
 
+# A newer push to the same branch or PR replaces the run still testing the old one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   unit-tests:
     runs-on: ubuntu-latest

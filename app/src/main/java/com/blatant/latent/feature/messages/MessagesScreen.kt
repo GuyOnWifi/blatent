@@ -57,7 +57,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.blatant.latent.core.LatentColors
@@ -91,11 +94,15 @@ fun MessagesScreen(nav: NavHostController) {
     var showPicker by remember { mutableStateOf(false) }
     var composeTo by remember { mutableStateOf<Person?>(null) }
 
-    LaunchedEffect(signedIn, attempt) {
+    // Stops with the app or the screen off, and refreshes at once on return.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(signedIn, attempt, lifecycleOwner) {
         if (signedIn != true) return@LaunchedEffect
-        while (true) {
-            MessagesRepository.refresh()
-            delay(10_000)
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                MessagesRepository.refresh()
+                delay(10_000)
+            }
         }
     }
 

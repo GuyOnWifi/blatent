@@ -87,7 +87,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import com.blatant.latent.core.formatClock
 import com.blatant.latent.core.LatentColors
@@ -146,14 +149,21 @@ fun HomeScreen(nav: NavHostController) {
     var expandedGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var nudgeStatuses by remember { mutableStateOf<Map<String, String>?>(null) }
 
-    LaunchedEffect(signedIn) {
-        if (signedIn != true) nudgeStatuses = null
-        while (signedIn == true) {
-            FriendsRepository.refresh()
-            ActivityRepository.refresh()
-            MessagesRepository.refresh()
-            SocialRepository.shared.nudgeStatuses()?.let { nudgeStatuses = it }
-            delay(30_000)
+    // Stops with the app or the screen off, and refreshes at once on return.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(signedIn, lifecycleOwner) {
+        if (signedIn != true) {
+            nudgeStatuses = null
+            return@LaunchedEffect
+        }
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                FriendsRepository.refresh()
+                ActivityRepository.refresh()
+                MessagesRepository.refresh()
+                SocialRepository.shared.nudgeStatuses()?.let { nudgeStatuses = it }
+                delay(30_000)
+            }
         }
     }
 

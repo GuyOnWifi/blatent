@@ -121,8 +121,12 @@ fun SongAudio(
         }
     }
     val progressCallback = rememberUpdatedState(onProgress)
-    LaunchedEffect(player) {
+    // Only full-screen image posts draw song progress. Everywhere else there is no
+    // listener, so don't wake the main thread 20 times a second for nobody.
+    val wantsProgress = onProgress != null
+    LaunchedEffect(player, wantsProgress) {
         val p = player ?: return@LaunchedEffect
+        if (!wantsProgress) return@LaunchedEffect
         while (true) {
             val position = runCatching { p.currentPosition }.getOrDefault(0L)
             val duration = runCatching { p.duration }.getOrDefault(0L)

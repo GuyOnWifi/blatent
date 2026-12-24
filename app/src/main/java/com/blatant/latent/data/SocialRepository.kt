@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -1309,6 +1310,9 @@ class SocialRepository(private val db: AppDatabase) {
      * alone can silently go quiet. Polling runs only while this flow is collected, so
      * screens that stop it with collectAsStateWithLifecycle stop polling too. Our own
      * writes ping immediately, so a kudos shows up without waiting.
+     *
+     * Conflated: every ping means the same thing ("refetch"), so a burst that lands
+     * during a slow fetch costs one more fetch afterwards, not one per ping.
      */
     private fun changes(
         name: String,
@@ -1351,7 +1355,7 @@ class SocialRepository(private val db: AppDatabase) {
                 }
             }
         }
-    }
+    }.conflate()
 
     companion object {
         private const val POLL_MS = 30_000L

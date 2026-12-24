@@ -68,6 +68,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import com.blatant.latent.data.SessionRepository
 import com.blatant.latent.data.local.AppDatabase
+import com.blatant.latent.data.remote.ClipCache
 import com.blatant.latent.data.remote.Supabase
 import io.github.jan.supabase.auth.auth
 import com.blatant.latent.feature.auth.AuthPrompt
@@ -398,7 +399,10 @@ internal fun VideoSurface(
             // min, max, buffer-for-playback, buffer-after-rebuffer (ms)
             .setBufferDurationsMs(1_000, 15_000, 250, 250)
             .build()
-        ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(ClipCache.mediaSourceFactory(context))
+            .setLoadControl(loadControl)
+            .build().apply {
             setMediaItem(MediaItem.fromUri(uri))
             repeatMode = Player.REPEAT_MODE_ALL
             playWhenReady = true

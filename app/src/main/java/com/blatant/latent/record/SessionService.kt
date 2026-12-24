@@ -231,13 +231,20 @@ class SessionService : Service() {
         }
     }
 
-    private fun openApp(): PendingIntent = PendingIntent.getActivity(
-        this,
-        0,
-        Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
+    // The notification is rebuilt every second while recording and these never
+    // change, so ask the system for each one once instead of three times a second.
+    private val openApp: PendingIntent by lazy {
+        PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+    private val pauseIntent: PendingIntent by lazy { action(1, ACTION_PAUSE) }
+    private val resumeIntent: PendingIntent by lazy { action(1, ACTION_RESUME) }
+    private val finishIntent: PendingIntent by lazy { action(2, ACTION_FINISH) }
 
     private fun action(code: Int, action: String) = PendingIntent.getService(
         this, code,
@@ -269,7 +276,7 @@ class SessionService : Service() {
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(text)
-            .setContentIntent(openApp())
+            .setContentIntent(openApp)
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
@@ -284,12 +291,12 @@ class SessionService : Service() {
                 .addAction(
                     0,
                     if (paused) "Resume" else "Pause",
-                    action(1, if (paused) ACTION_RESUME else ACTION_PAUSE),
+                    if (paused) resumeIntent else pauseIntent,
                 )
         }
         if (s != null) {
             val finishLabel = if (rw != null) "Save" else "Finish"
-            builder.addAction(0, finishLabel, action(2, ACTION_FINISH))
+            builder.addAction(0, finishLabel, finishIntent)
         }
         return builder.build()
     }

@@ -85,6 +85,11 @@ Sentry project); frame names in the report are minified until it is applied.
 ./gradlew :app:installDebug         # onto a connected device or emulator
 ```
 
+`scripts/phone install` builds, runs the unit tests, installs and launches in one
+call. It skips R8, so use `scripts/phone install --release` before shipping, for
+performance numbers, and for changes that R8 rules could break. It refuses to
+install while a session is recording.
+
 `scripts/phone connect` finds the phone over USB, mDNS or, across a VPN, a port
 scan of `LATENT_PHONE_HOST`. Per-machine paths go in `~/.config/latent/phone.env`.
 

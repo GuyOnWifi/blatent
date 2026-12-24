@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# Find the phone and connect adb to it, in one blocking call.
+# One blocking call for the edit -> build -> phone loop. Prints a few lines, not a log.
 #
 #   scripts/phone connect            find the phone (USB, mDNS, then a port scan)
+#   scripts/phone build [--release] [--no-test]
+#   scripts/phone install [--release] [--no-test] [--force]   build, install, launch
+#
+# The default build is nonMinifiedRelease: release behaviour (not debuggable)
+# without R8. Use --release before shipping, for performance numbers, or for
+# anything R8/proguard could break.
 #
 # Per-machine settings come from the environment or ~/.config/latent/phone.env:
-#   ANDROID_HOME, ANDROID_USER_HOME
+#   JAVA_HOME, ANDROID_HOME, GRADLE_USER_HOME, ANDROID_USER_HOME
 #   LATENT_PHONE_HOST   address to scan when mDNS cannot see the phone (Tailscale/VPN)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PKG=com.blatant.latent
 CONFIG="${LATENT_PHONE_ENV:-$HOME/.config/latent/phone.env}"
 if [ -f "$CONFIG" ]; then set -a; . "$CONFIG"; set +a; fi
 
@@ -22,6 +29,13 @@ setup_android() {
     fi
   done
   die "no Android SDK found; set ANDROID_HOME in $CONFIG"
+}
+
+setup_java() {
+  [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ] && return
+  [ -x /usr/libexec/java_home ] && JAVA_HOME="$(/usr/libexec/java_home -v 17 2>/dev/null)" || true
+  [ -n "${JAVA_HOME:-}" ] || die "no JDK 17 found; set JAVA_HOME in $CONFIG"
+  export JAVA_HOME
 }
 
 online() { "$ADB" devices | awk 'NR > 1 && $2 == "device" { print $1; exit }'; }
@@ -54,7 +68,59 @@ connect() {
   die "no phone. Turn on Wireless debugging (or plug in USB); re-pair with: adb pair HOST:PORT CODE"
 }
 
-case "${1:-}" in
+build() {
+  setup_java
+  local task=assembleNonMinifiedRelease dir=nonMinifiedRelease log lock start
+  if [ "$RELEASE" = 1 ]; then task=assembleRelease; dir=release; fi
+  APK="$ROOT/app/build/outputs/apk/$dir/app-$dir.apk"
+  local args=(--console=plain -Platent.debugSign ":app:$task")
+  [ "$TEST" = 1 ] && args+=(:app:testDebugUnitTest)
+
+  mkdir -p "$ROOT/build" "${GRADLE_USER_HOME:-$HOME/.gradle}"
+  log="$ROOT/build/phone-build.log"
+  lock="${GRADLE_USER_HOME:-$HOME/.gradle}/latent-build.lock"
+  start=$SECONDS
+  # Every checkout shares this lock: concurrent Gradle builds run the Mac out of RAM.
+  local run=()
+  if command -v lockf >/dev/null; then run=(lockf -k "$lock")
+  elif command -v flock >/dev/null; then run=(flock "$lock"); fi
+  if ! (cd "$ROOT" && ${run[@]+"${run[@]}"} ./gradlew "${args[@]}") >"$log" 2>&1; then
+    grep -E '^e: |^error:|FAILED|went wrong' -A2 "$log" | head -40 >&2 || true
+    die "build failed after $((SECONDS - start))s; full log: $log"
+  fi
+  echo "built $dir in $((SECONDS - start))s: ${APK#"$ROOT"/}"
+}
+
+install() {
+  # Reinstalling kills the app, which would cut a session that is recording.
+  # Captured first: piping into grep -q under pipefail could report "not recording".
+  local services
+  services="$("$ADB" -s "$SERIAL" shell dumpsys activity services "$PKG")"
+  if [ "$FORCE" != 1 ] && [[ "$services" == *ServiceRecord*SessionService* ]]; then
+    die "a session is recording on the phone; not installing (--force overrides)"
+  fi
+  "$ADB" -s "$SERIAL" install -r "$APK" | tail -1
+  "$ADB" -s "$SERIAL" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+  sleep 2
+  [ -n "$("$ADB" -s "$SERIAL" shell pidof "$PKG")" ] || die "installed, but the app is not running: check logcat"
+  echo "installed and running"
+}
+
+CMD="${1:-}"; [ $# -gt 0 ] && shift
+RELEASE=0 TEST=1 FORCE=0
+for a in "$@"; do
+  case "$a" in
+    --release) RELEASE=1 ;;
+    --no-test) TEST=0 ;;
+    --force) FORCE=1 ;;
+    *) die "unknown option $a" ;;
+  esac
+done
+
+case "$CMD" in
   connect) setup_android; connect ;;
-  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  build) setup_android; build ;;
+  # Connect first: a missing phone should fail in seconds, not after the build.
+  install) setup_android; connect; build; install ;;
+  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

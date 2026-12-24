@@ -14,6 +14,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          # Gradle, plugins and dependencies. This file is part of the key so the
+          # APK and test jobs, which resolve different artifacts, don't share one.
+          cache: gradle
+          cache-dependency-path: |
+            **/*.gradle*
+            **/gradle-wrapper.properties
+            .github/workflows/ci.yml
 
       # ubuntu-latest ships the Android SDK + cmdline-tools. The setup-android
       # action is not used: it tries to install the retired 'tools' package and

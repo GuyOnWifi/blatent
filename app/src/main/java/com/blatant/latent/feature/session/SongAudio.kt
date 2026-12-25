@@ -19,6 +19,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.blatant.latent.data.Song
+import com.blatant.latent.feature.edit.DEFAULT_CLIP_LENGTH_SEC
 import kotlinx.coroutines.delay
 
 /**
@@ -34,7 +35,7 @@ object SongMute {
 /** The poster's chosen window in ms: `start` for `length` seconds (at least 1 s). */
 internal fun songWindowMs(song: Song): Pair<Long, Long> {
     val start = song.startSec.takeIf { it.isFinite() } ?: 0.0
-    val length = song.lengthSec.takeIf { it.isFinite() } ?: 15.0
+    val length = song.lengthSec.takeIf { it.isFinite() } ?: DEFAULT_CLIP_LENGTH_SEC
     val startMs = (start * 1000).toLong().coerceAtLeast(0)
     val endMs = startMs + (length * 1000).toLong().coerceAtLeast(1000)
     return startMs to endMs

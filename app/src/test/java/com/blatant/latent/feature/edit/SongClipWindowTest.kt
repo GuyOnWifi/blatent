@@ -120,6 +120,53 @@ class SongClipWindowTest {
         assertEquals(15, reset.lengthRoundedSec)
     }
 
+    @Test fun clipLengthButtonCyclesFiveTenFifteenThirty() {
+        assertEquals(10.0, nextClipLength(5.0), 0.0001)
+        assertEquals(15.0, nextClipLength(10.0), 0.0001)
+        assertEquals(30.0, nextClipLength(15.0), 0.0001)
+        assertEquals(5.0, nextClipLength(30.0), 0.0001)
+        // Non-option lengths move to the next larger option, wrapping past 30.
+        assertEquals(10.0, nextClipLength(8.0), 0.0001)
+        assertEquals(30.0, nextClipLength(20.0), 0.0001)
+        assertEquals(5.0, nextClipLength(31.0), 0.0001)
+        assertEquals(30.0, nextClipLength(Double.NaN), 0.0001)
+    }
+
+    @Test fun withLengthKeepsStartWhileClampingIntoPreview() {
+        val base = defaultClipWindow(30.0).resizeStart(10.0).resizeEnd(26.0) // 10..26, length 16
+        val sameStartLonger = base.withLength(15.0)
+        assertEquals(10.0, sameStartLonger.startSec, 0.0001)
+        assertEquals(15.0, sameStartLonger.lengthSec, 0.0001)
+        assertEquals(25.0, sameStartLonger.endSec, 0.0001)
+
+        val shorter = base.withLength(5.0)
+        assertEquals(10.0, shorter.startSec, 0.0001)
+        assertEquals(5.0, shorter.lengthSec, 0.0001)
+
+        val tooLong = base.withLength(30.0)
+        assertEquals(0.0, tooLong.startSec, 0.0001)
+        assertEquals(30.0, tooLong.lengthSec, 0.0001)
+        assertEquals(30.0, tooLong.endSec, 0.0001)
+
+        val nearEnd = defaultClipWindow(30.0).resizeStart(20.0).resizeEnd(30.0) // 20..30
+        val grown = nearEnd.withLength(15.0)
+        assertEquals(15.0, grown.startSec, 0.0001)
+        assertEquals(15.0, grown.lengthSec, 0.0001)
+        assertEquals(30.0, grown.endSec, 0.0001)
+    }
+
+    @Test fun withLengthSafelyClampsWhenPreviewIsShorterThanChoice() {
+        val shortPreview = defaultClipWindow(12.0).resizeStart(4.0).resizeEnd(10.0) // 4..10
+        val thirty = shortPreview.withLength(30.0)
+        assertEquals(0.0, thirty.startSec, 0.0001)
+        assertEquals(12.0, thirty.lengthSec, 0.0001)
+        assertEquals(12.0, thirty.endSec, 0.0001)
+
+        val tiny = clampClipWindow(0.0, 5.0, 0.4).withLength(30.0)
+        assertEquals(0.4, tiny.lengthSec, 0.0001)
+        assertEquals(0.4, tiny.endSec, 0.0001)
+    }
+
     @Test fun applyToSetsStartAndLengthOnSong() {
         val window = defaultClipWindow(30.0).resizeStart(4.0).resizeEnd(12.0) // 4..12
         val picked = window.applyTo(song())
@@ -127,6 +174,16 @@ class SongClipWindowTest {
         assertEquals(8.0, picked.lengthSec, 0.0001)
         assertEquals("1", picked.id)
         assertEquals("https://example.com/p.m4a", picked.preview)
+    }
+
+    @Test fun applyToSavesCycledThirtySecondLength() {
+        val window = defaultClipWindow(30.0).withLength(nextClipLength(15.0)) // 30 s
+        val picked = window.applyTo(song())
+        assertEquals(0.0, picked.startSec, 0.0001)
+        assertEquals(30.0, picked.lengthSec, 0.0001)
+        val restored = Song.parse(picked.toJson().toString())!!
+        assertEquals(0.0, restored.startSec, 0.0001)
+        assertEquals(30.0, restored.lengthSec, 0.0001)
     }
 
     @Test fun initialWindowPreservesCurrentSongWindowOnlyForSameTrack() {

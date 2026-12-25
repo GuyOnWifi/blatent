@@ -2,6 +2,7 @@ package com.blatant.latent.feature.edit
 
 import com.blatant.latent.data.Song
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -9,6 +10,9 @@ import kotlin.math.sin
 internal const val DEFAULT_CLIP_START_SEC = 1.0
 internal const val DEFAULT_CLIP_LENGTH_SEC = 15.0
 internal const val MIN_CLIP_LENGTH_SEC = 1.0
+
+/** Clip-length button options, cycled in this order. */
+internal val CLIP_LENGTH_OPTIONS: List<Double> = listOf(5.0, 10.0, 15.0, 30.0)
 
 /** iTunes previews are ~30 s; used until the player reports the exact clip length. */
 internal const val FALLBACK_PREVIEW_DURATION_SEC = 30.0
@@ -92,6 +96,25 @@ internal fun ClipWindow.withDuration(newDurationSec: Double): ClipWindow =
 
 /** Resets the length to the 15 s default while keeping the current start when possible. */
 internal fun ClipWindow.resetLength(lengthSec: Double = DEFAULT_CLIP_LENGTH_SEC): ClipWindow =
+    withLength(lengthSec)
+
+/**
+ * The next clip-length option for the circular button: 5 -> 10 -> 15 -> 30 -> 5.
+ * A length between options moves to the next larger one (wrapping past 30 to 5).
+ */
+internal fun nextClipLength(currentLengthSec: Double): Double {
+    val current = currentLengthSec.takeIf { it.isFinite() && it > 0.0 } ?: DEFAULT_CLIP_LENGTH_SEC
+    val exactIndex = CLIP_LENGTH_OPTIONS.indexOfFirst { abs(it - current) < 0.01 }
+    if (exactIndex >= 0) return CLIP_LENGTH_OPTIONS[(exactIndex + 1) % CLIP_LENGTH_OPTIONS.size]
+    return CLIP_LENGTH_OPTIONS.firstOrNull { it > current } ?: CLIP_LENGTH_OPTIONS.first()
+}
+
+/**
+ * Changes the window length while keeping the start when possible, clamping the
+ * start/length into the preview duration. A chosen length longer than the preview
+ * safely shrinks to the preview instead of overflowing it.
+ */
+internal fun ClipWindow.withLength(lengthSec: Double): ClipWindow =
     clampClipWindow(startSec, lengthSec, durationSec)
 
 /** Attaches the chosen window to the song returned to the caller. */

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -917,16 +918,23 @@ private fun PickerStepTwo(
     var window by remember(track.key) {
         mutableStateOf(initialClipWindow(track.song, current))
     }
+    var lengthChoiceSec by remember(track.key) { mutableStateOf(window.lengthSec) }
+    var previewRestartToken by remember(track.key) { mutableStateOf(0) }
     val canPlay = track.song.hasPlayablePreview()
     var playing by remember(track.key) { mutableStateOf(canPlay) }
     var progress by remember(track.key) { mutableStateOf(0f) }
     val waveformId = track.song.id.ifBlank { track.song.preview.orEmpty() }
     val waveform = remember(waveformId) { waveformFor(waveformId) }
+    val restartPreview = {
+        if (canPlay) playing = true
+        previewRestartToken++
+    }
 
     SongWindowPreview(
         song = track.song,
         window = window,
         playing = playing && canPlay,
+        restartToken = previewRestartToken,
         onDurationKnown = { duration ->
             if (duration.isFinite() && duration > 0.5 && abs(duration - window.durationSec) > 0.05) {
                 window = window.withDuration(duration)
@@ -1022,8 +1030,13 @@ private fun PickerStepTwo(
                     .border(1.dp, LatentColors.Border, CircleShape)
                     .clickable(
                         role = Role.Button,
-                        onClickLabel = "Reset clip length to 15 seconds",
-                    ) { window = window.resetLength() }
+                        onClickLabel = "Cycle clip length",
+                    ) {
+                        val nextLength = nextClipLength(lengthChoiceSec)
+                        lengthChoiceSec = nextLength
+                        window = window.withLength(nextLength)
+                        restartPreview()
+                    }
                     .semantics { contentDescription = "Clip length ${window.lengthRoundedSec} seconds" },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1072,7 +1085,11 @@ private fun PickerStepTwo(
             window = window,
             progress = if (canPlay) progress else 0f,
             waveform = waveform,
-            onWindowChange = { window = it },
+            onWindowChange = { updated ->
+                window = updated
+                lengthChoiceSec = updated.lengthSec
+            },
+            onScrubEnd = { restartPreview() },
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(12.dp))
@@ -1092,12 +1109,14 @@ private fun WaveformSelector(
     progress: Float,
     waveform: List<Float>,
     onWindowChange: (ClipWindow) -> Unit,
+    onScrubEnd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val handleTouchPx = with(density) { 26.dp.toPx() }
     val latestWindow by rememberUpdatedState(window)
     val latestOnWindowChange by rememberUpdatedState(onWindowChange)
+    val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
 
     BoxWithConstraints(
         modifier
@@ -1120,6 +1139,17 @@ private fun WaveformSelector(
             Modifier
                 .fillMaxSize()
                 .clip(RoundedCornerShape(14.dp))
+                .pointerInput(widthPx) {
+                    if (widthPx <= 0f) return@pointerInput
+                    detectTapGestures { offset ->
+                        val base = latestWindow
+                        val duration = base.durationSec.coerceAtLeast(0.001)
+                        val tappedSec = (offset.x / widthPx).toDouble() * duration
+                        val updated = clampClipWindow(tappedSec, base.lengthSec, base.durationSec)
+                        if (updated != base) latestOnWindowChange(updated)
+                        latestOnScrubEnd()
+                    }
+                }
                 .pointerInput(widthPx) {
                     if (widthPx <= 0f) return@pointerInput
                     var target = DragTarget.None
@@ -1167,10 +1197,12 @@ private fun WaveformSelector(
                         onDragEnd = {
                             target = DragTarget.None
                             dragWindow = null
+                            latestOnScrubEnd()
                         },
                         onDragCancel = {
                             target = DragTarget.None
                             dragWindow = null
+                            latestOnScrubEnd()
                         },
                     )
                 },

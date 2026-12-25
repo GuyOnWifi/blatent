@@ -31,7 +31,9 @@ private fun Song?.previewUrl(): String? =
  * Plays the song's public preview through a single ExoPlayer and loops the
  * selected [window] live: moving a handle while playing seeks only when the
  * playhead falls outside the new window, so drags don't restart the audio on
- * every frame. Progress is reported as 0..1 across the current window.
+ * every frame. Bumping [restartToken] (after a drag ends, a tap, or a length
+ * change) seeks to the current clip start and starts playing again. Progress is
+ * reported as 0..1 across the current window.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -39,6 +41,7 @@ internal fun SongWindowPreview(
     song: Song?,
     window: ClipWindow,
     playing: Boolean,
+    restartToken: Int = 0,
     onDurationKnown: (Double) -> Unit,
     onProgress: (Float) -> Unit,
 ) {
@@ -69,15 +72,15 @@ internal fun SongWindowPreview(
         onDispose { runCatching { player?.release() } }
     }
 
-    LaunchedEffect(player, url) {
+    LaunchedEffect(player, url, restartToken) {
         val exo = player
         if (exo == null) {
             progressCallback(0f)
             return@LaunchedEffect
         }
-        val initialWindow = currentWindow
+        val startWindow = currentWindow
         runCatching {
-            exo.seekTo((initialWindow.startSec * 1000.0).roundToLong())
+            exo.seekTo((startWindow.startSec * 1000.0).roundToLong())
             exo.playWhenReady = currentPlaying
         }
         progressCallback(0f)

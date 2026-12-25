@@ -14,6 +14,8 @@ class SongPlaybackTest {
 
     @Test fun windowUsesStartAndLength() {
         assertEquals(12_500L to 27_500L, songWindowMs(song(start = 12.5, length = 15.0)))
+        assertEquals(5_000L to 35_000L, songWindowMs(song(start = 5.0, length = 30.0)))
+        assertEquals(2_000L to 7_000L, songWindowMs(song(start = 2.0, length = 5.0)))
     }
 
     @Test fun windowClampsBadValues() {

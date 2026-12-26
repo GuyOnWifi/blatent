@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Find the phone and connect adb to it, in one blocking call.
+#
+#   scripts/phone connect            find the phone (USB, mDNS, then a port scan)
+#
+# Per-machine settings come from the environment or ~/.config/latent/phone.env:
+#   ANDROID_HOME, ANDROID_USER_HOME
+#   LATENT_PHONE_HOST   address to scan when mDNS cannot see the phone (Tailscale/VPN)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CONFIG="${LATENT_PHONE_ENV:-$HOME/.config/latent/phone.env}"
+if [ -f "$CONFIG" ]; then set -a; . "$CONFIG"; set +a; fi
+
+die() { echo "phone: $*" >&2; exit 1; }
+
+setup_android() {
+  local d
+  for d in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
+    if [ -n "$d" ] && [ -x "$d/platform-tools/adb" ]; then
+      export ANDROID_HOME="$d"; ADB="$d/platform-tools/adb"; return
+    fi
+  done
+  die "no Android SDK found; set ANDROID_HOME in $CONFIG"
+}
+
+online() { "$ADB" devices | awk 'NR > 1 && $2 == "device" { print $1; exit }'; }
+
+try_connect() {
+  "$ADB" connect "$1" >/dev/null 2>&1 || true
+  local _
+  for _ in 1 2 3 4 5 6; do
+    SERIAL="$(online)"; [ -n "$SERIAL" ] && return 0
+    sleep 0.5
+  done
+  "$ADB" disconnect "$1" >/dev/null 2>&1 || true
+  return 1
+}
+
+connect() {
+  SERIAL="$(online)"
+  [ -n "$SERIAL" ] && { echo "phone: $SERIAL"; return; }
+  local addr port
+  for addr in $("$ADB" mdns services 2>/dev/null | awk '/_adb-tls-connect/ { print $NF }'); do
+    try_connect "$addr" && { echo "phone: $SERIAL (mDNS)"; return; }
+  done
+  if [ -n "${LATENT_PHONE_HOST:-}" ]; then
+    # An offline phone drops every probe, so the scan would only time out.
+    ping -c 2 "$LATENT_PHONE_HOST" >/dev/null 2>&1 || die "$LATENT_PHONE_HOST does not answer; is the phone awake and on the VPN?"
+    for port in $(python3 "$ROOT/scripts/scan_ports.py" "$LATENT_PHONE_HOST"); do
+      try_connect "$LATENT_PHONE_HOST:$port" && { echo "phone: $SERIAL (scan)"; return; }
+    done
+  fi
+  die "no phone. Turn on Wireless debugging (or plug in USB); re-pair with: adb pair HOST:PORT CODE"
+}
+
+case "${1:-}" in
+  connect) setup_android; connect ;;
+  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

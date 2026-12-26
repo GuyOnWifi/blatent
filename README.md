@@ -85,6 +85,9 @@ Sentry project); frame names in the report are minified until it is applied.
 ./gradlew :app:installDebug         # onto a connected device or emulator
 ```
 
+`scripts/phone connect` finds the phone over USB, mDNS or, across a VPN, a port
+scan of `LATENT_PHONE_HOST`. Per-machine paths go in `~/.config/latent/phone.env`.
+
 Kotlin 2.3.21 · Jetpack Compose · Material 3 · CameraX · Room · supabase-kt ·
 Media3 · Coil3 · DataStore. Dark-only, ink canvas `#0E0D0C`, one warm white,
 one butter accent — the palette mirrors the iPhone app's `Theme.swift`.
